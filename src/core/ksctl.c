@@ -201,21 +201,59 @@ mw_err mw_ksctl_init(mw_ksctl *c, mw_fw_backend *fw, const mw_nft_config *cfg,
     return MW_OK;
 }
 
+/* A failed transition sync may have mutated the backend before returning an
+ * error, so restoring the state machine and pending target alone is not
+ * enough: the backend snapshot and applied flags must be restored too
+ * (BUG-120), exactly like rollback_snapshot does for config changes. The
+ * target is the logical pre-call snapshot even when no resync was pending,
+ * because the failed apply may have left a table behind. */
+static void restore_failed_transition(mw_ksctl *c, const mw_ksctl *old,
+                                      int old_applied, int old_rules)
+{
+    mw_err restore;
+
+    *c = *old;
+    if (!c->fw)
+        return;
+    restore = apply_backend_snapshot(c->fw, &old->cfg, old->rules,
+                                     old_applied, old_rules);
+    if (restore == MW_OK) {
+        c->applied = old_applied;
+        c->rules_applied = old_rules;
+        /* Keep an explicit old pending target for daemon retry bookkeeping;
+         * a transition only replaces it when state actually changed. */
+        if (old->resync_pending) {
+            c->resync_pending = 1;
+            c->resync_target = old->resync_target;
+        } else {
+            clear_resync_pending(c);
+        }
+    } else {
+        /* Could not restore: fail closed with an explicit retry target. */
+        c->applied = 0;
+        c->rules_applied = 0;
+        set_resync_pending(c, target_for_snapshot(old_applied, old_rules));
+    }
+}
+
 mw_err mw_ksctl_observe(mw_ksctl *c, const mw_public_ip *ip,
                         unsigned long long now, mw_ks_result *out)
 {
-    mw_ks_state before;
+    mw_ksctl old;
     mw_ks_result step;
     mw_public_ip observed;
+    int old_applied;
+    int old_rules;
     mw_err rc;
 
     if (!c || !ip || !out)
         return MW_ERR_INVALID;
     observed = *ip; /* copy before out writes in case ip aliases out */
 
-    before = c->ks.state;
-    out->from = before;
-    out->to = before;
+    old = *c;
+    logical_snapshot_flags(c, &old_applied, &old_rules);
+    out->from = old.ks.state;
+    out->to = old.ks.state;
     out->changed = 0;
 
     /* INIT only leaves on ARMED; monitoring starting is that signal. */
@@ -233,94 +271,83 @@ mw_err mw_ksctl_observe(mw_ksctl *c, const mw_public_ip *ip,
 
     out->to = c->ks.state;
     out->changed = out->from != out->to;
-    return sync_fw(c, c->ks.state != before);
-}
-
-static void restore_failed_transition(mw_ksctl *c, const mw_ks *before,
-                                      int pending_before,
-                                      mw_ks_resync_target target_before)
-{
-    c->ks = *before;
-    if (pending_before) {
-        c->resync_pending = 1;
-        c->resync_target = target_before;
-    }
+    rc = sync_fw(c, c->ks.state != old.ks.state);
+    if (rc != MW_OK)
+        restore_failed_transition(c, &old, old_applied, old_rules);
+    return rc;
 }
 
 mw_err mw_ksctl_pause(mw_ksctl *c, unsigned seconds, unsigned long long now,
                       mw_ks_result *out)
 {
-    mw_ks before;
-    int pending_before;
-    mw_ks_resync_target target_before;
+    mw_ksctl old;
+    int old_applied;
+    int old_rules;
     mw_err rc;
 
     if (!c || !out)
         return MW_ERR_INVALID;
-    before = c->ks;
-    pending_before = c->resync_pending;
-    target_before = c->resync_target;
+    old = *c;
+    logical_snapshot_flags(c, &old_applied, &old_rules);
     rc = mw_ks_pause(&c->ks, seconds, now, out);
     if (rc != MW_OK)
         return rc;
-    rc = sync_fw(c, c->ks.state != before.state);
+    rc = sync_fw(c, c->ks.state != old.ks.state);
     if (rc != MW_OK)
-        restore_failed_transition(c, &before, pending_before, target_before);
+        restore_failed_transition(c, &old, old_applied, old_rules);
     return rc;
 }
 
 mw_err mw_ksctl_resume(mw_ksctl *c, unsigned long long now,
                        mw_ks_result *out)
 {
-    mw_ks before;
-    int pending_before;
-    mw_ks_resync_target target_before;
+    mw_ksctl old;
+    int old_applied;
+    int old_rules;
     mw_err rc;
 
     if (!c || !out)
         return MW_ERR_INVALID;
     if (c->ks.state == MW_KS_INIT)
         return MW_ERR_INVALID;
-    before = c->ks;
-    pending_before = c->resync_pending;
-    target_before = c->resync_target;
+    old = *c;
+    logical_snapshot_flags(c, &old_applied, &old_rules);
     rc = mw_ks_step(&c->ks, MW_KS_EV_USER_RESUME, now, out);
     if (rc != MW_OK)
         return rc;
-    rc = sync_fw(c, c->ks.state != before.state);
+    rc = sync_fw(c, c->ks.state != old.ks.state);
     if (rc != MW_OK)
-        restore_failed_transition(c, &before, pending_before, target_before);
+        restore_failed_transition(c, &old, old_applied, old_rules);
     return rc;
 }
 
 mw_err mw_ksctl_panic(mw_ksctl *c, unsigned long long now,
                       mw_ks_result *out)
 {
-    mw_ks before;
-    int pending_before;
-    mw_ks_resync_target target_before;
+    mw_ksctl old;
+    int old_applied;
+    int old_rules;
     mw_err rc;
 
     if (!c || !out)
         return MW_ERR_INVALID;
-    before = c->ks;
-    pending_before = c->resync_pending;
-    target_before = c->resync_target;
+    old = *c;
+    logical_snapshot_flags(c, &old_applied, &old_rules);
     rc = mw_ks_step(&c->ks, MW_KS_EV_PANIC, now, out);
     if (rc != MW_OK)
         return rc;
-    rc = sync_fw(c, c->ks.state != before.state);
+    rc = sync_fw(c, c->ks.state != old.ks.state);
     if (rc != MW_OK)
-        restore_failed_transition(c, &before, pending_before, target_before);
+        restore_failed_transition(c, &old, old_applied, old_rules);
     return rc;
 }
 
 mw_err mw_ksctl_expire_pause(mw_ksctl *c, unsigned long long now,
                               mw_ks_result *out)
 {
-    mw_ks before;
-    int pending_before;
-    mw_ks_resync_target target_before;
+    mw_ksctl old;
+    int old_applied;
+    int old_rules;
     mw_err rc;
 
     if (!c || !out)
@@ -331,15 +358,14 @@ mw_err mw_ksctl_expire_pause(mw_ksctl *c, unsigned long long now,
     if (c->ks.state != MW_KS_PAUSED_BY_USER ||
         now < mw_ks_pause_until(&c->ks))
         return MW_OK;
-    before = c->ks;
-    pending_before = c->resync_pending;
-    target_before = c->resync_target;
+    old = *c;
+    logical_snapshot_flags(c, &old_applied, &old_rules);
     rc = mw_ks_step(&c->ks, MW_KS_EV_PAUSE_EXPIRED, now, out);
     if (rc != MW_OK)
         return rc;
-    rc = sync_fw(c, c->ks.state != before.state);
+    rc = sync_fw(c, c->ks.state != old.ks.state);
     if (rc != MW_OK)
-        restore_failed_transition(c, &before, pending_before, target_before);
+        restore_failed_transition(c, &old, old_applied, old_rules);
     return rc;
 }
 

@@ -5252,6 +5252,27 @@ static int prepare_runtime_dir(int *out_fd)
  * system DNS/timezone state already applied (system_changed). The process is
  * exiting, so unresolved restore handles are logged and then released to stay
  * leak-free; the on-disk backup/state remains the next start's retry handle. */
+/* Leaving firewall rules is the fail-closed choice; disarm is local.
+ * Check the controller flags even if ks_enabled is inconsistent so a
+ * failed/partial state never exits silently. Shared by shutdown and startup
+ * failure cleanup (BUG-132): a later startup error must not close the
+ * backend while blocking rules stay installed without saying so. */
+static void warn_firewall_left(struct daemon *d)
+{
+    if (mw_ksctl_applied(&d->ksctl))
+        log_line(d, MW_LOG_WARN,
+                 "kill switch: blocked rules left in place; run"
+                 " '%sctl disarm'", MW_PRODUCT_SLUG);
+    else if (mw_ksctl_rules_applied(&d->ksctl))
+        log_line(d, MW_LOG_WARN,
+                 "kill switch: user-rules table left in place; run"
+                 " '%sctl disarm'", MW_PRODUCT_SLUG);
+    else if (d->ksctl.resync_pending)
+        log_line(d, MW_LOG_WARN,
+                 "kill switch: firewall table state unverified (resync"
+                 " pending); run '%sctl disarm'", MW_PRODUCT_SLUG);
+}
+
 static void startup_cleanup(struct daemon *d, int lock_fd, int signal_fd,
                             int system_changed)
 {
@@ -5287,6 +5308,7 @@ static void startup_cleanup(struct daemon *d, int lock_fd, int signal_fd,
         d->runtime_dir_fd = -1;
     }
     if (d->fw) {
+        warn_firewall_left(d);
         mw_fw_close(d->fw);
         d->fw = NULL;
     }
@@ -6355,21 +6377,7 @@ int main(int argc, char **argv)
     dns_active_clear(&d);
     mw_ipc_server_close(d.server);
     mw_geodb_close(d.geodb);
-    /* Leaving firewall rules is the fail-closed choice; disarm is local.
-     * Check the controller flags even if ks_enabled is inconsistent so a
-     * failed/partial state never exits silently. */
-    if (mw_ksctl_applied(&d.ksctl))
-        log_line(&d, MW_LOG_WARN,
-                 "kill switch: blocked rules left in place; run"
-                 " '%sctl disarm'", MW_PRODUCT_SLUG);
-    else if (mw_ksctl_rules_applied(&d.ksctl))
-        log_line(&d, MW_LOG_WARN,
-                 "kill switch: user-rules table left in place; run"
-                 " '%sctl disarm'", MW_PRODUCT_SLUG);
-    else if (d.ksctl.resync_pending)
-        log_line(&d, MW_LOG_WARN,
-                 "kill switch: firewall table state unverified (resync"
-                 " pending); run '%sctl disarm'", MW_PRODUCT_SLUG);
+    warn_firewall_left(&d);
     if (d.fw)
         mw_fw_close(d.fw);
     close(signal_fd);

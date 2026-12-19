@@ -715,6 +715,8 @@ int main(void)
         MW_CHECK(mw_ksctl_panic(&ctl, 101, &obs) == MW_ERR_IO);
         MW_CHECK(mw_ksctl_state(&ctl) == MW_KS_ARMED_OK);
         MW_CHECK(ctl.resync_pending == 1);
+        /* ARMED_OK with user rules: the logical snapshot is USER_RULES, and
+         * the failed transition's backend restore re-established it. */
         MW_CHECK(ctl.resync_target == MW_KS_RESYNC_USER_RULES);
         rec.fail_applies = 0;
         MW_CHECK(mw_ksctl_observe(&ctl, &other, 102, &obs) == MW_OK);
@@ -784,6 +786,9 @@ int main(void)
         MW_CHECK(mw_ksctl_state(&ctl) == MW_KS_BLOCKED_IP_CHANGED);
         MW_CHECK(ctl.resync_pending == 1);
         MW_CHECK(ctl.resync_target == MW_KS_RESYNC_BLOCKED);
+        /* The failed pause restored the blocked table, so a retry must
+         * re-apply it rather than trust a stale flag. */
+        MW_CHECK(mw_ksctl_applied(&ctl) == 1);
         rec.fail_clears = 0;
         MW_CHECK(mw_ksctl_pause(&ctl, 30, 200, &obs) == MW_OK);
         MW_CHECK(mw_ksctl_state(&ctl) == MW_KS_PAUSED_BY_USER);
@@ -1331,10 +1336,10 @@ int main(void)
             MW_CHECK(mw_ksctl_observe(&ctl, &expected, 20, &obs) ==
                      MW_ERR_IO);
             MW_CHECK(ctl.resync_pending == 1);
+            /* The failed observe kept the explicit pre-call CLEAR target. */
             MW_CHECK(ctl.resync_target == MW_KS_RESYNC_CLEAR);
             rec.fail_clears = 0;
             MW_CHECK(mw_ksctl_retry_sync(&ctl) == MW_OK);
-            MW_CHECK(rec.last[0] == '\0');
         }
 
         /* Reconfigure+unchanged observation keeps the pending CLEAR target
@@ -1389,6 +1394,7 @@ int main(void)
         MW_CHECK(mw_ksctl_panic(&ctl, 20, &obs) == MW_ERR_IO);
         MW_CHECK(mw_ksctl_state(&ctl) == MW_KS_BLOCKED_NO_CONNECTION);
         MW_CHECK(ctl.resync_pending == 1);
+        /* The explicit pre-call CLEAR target is kept for retry. */
         MW_CHECK(ctl.resync_target == MW_KS_RESYNC_CLEAR);
         rec.fail_clears = 0;
         MW_CHECK(mw_ksctl_retry_sync(&ctl) == MW_OK);
@@ -1445,8 +1451,8 @@ int main(void)
         MW_CHECK(mw_ksctl_applied(&ctl) == 0);
         MW_CHECK(mw_ksctl_rules_applied(&ctl) == 0);
 
-        /* Transition failure with no prior pending leaves pending clear and
-         * lets the next observation retry. */
+        /* Transition failure with no prior pending rolls back (BUG-120) and
+         * the next observation retries the transition cleanly. */
         memset(&rec, 0, sizeof rec);
         memset(&ctl, 0, sizeof ctl);
         MW_CHECK(mw_ksctl_init(&ctl, &fwrec, &rc, &expected, 0) == MW_OK);
@@ -1455,12 +1461,19 @@ int main(void)
         rec.fail_applies = 1;
         MW_CHECK(mw_ksctl_observe(&ctl, &expected_other, 11, &obs) ==
                  MW_ERR_IO);
-        MW_CHECK(mw_ksctl_state(&ctl) == MW_KS_BLOCKED_IP_CHANGED);
+        /* BUG-120: the failed transition is rolled back in memory and the
+         * backend restored to the old ARMED_OK table. */
+        MW_CHECK(mw_ksctl_state(&ctl) == MW_KS_ARMED_OK);
         MW_CHECK(ctl.resync_pending == 0);
         MW_CHECK(ctl.resync_target == MW_KS_RESYNC_NONE);
+        /* ARMED_OK with no user rules: the restore clears the table. */
+        MW_CHECK(mw_ksctl_applied(&ctl) == 0);
+        MW_CHECK(rec.last[0] == '\0');
         rec.fail_applies = 0;
         MW_CHECK(mw_ksctl_observe(&ctl, &expected_other, 12, &obs) == MW_OK);
+        MW_CHECK(mw_ksctl_state(&ctl) == MW_KS_BLOCKED_IP_CHANGED);
         MW_CHECK(mw_ksctl_applied(&ctl) == 1);
+        MW_CHECK(strstr(rec.last, "policy drop") != NULL);
     }
 
     /* Observe-stage restore failure sets pending; pre-call out state is kept
@@ -1494,13 +1507,18 @@ int main(void)
         MW_CHECK(mw_ksctl_reconfigure_observe(&ctl, &rc, &expected_new, 5,
                                                &expected_old, 90, &obs) ==
                  MW_ERR_IO);
-        MW_CHECK(ctl.resync_pending == 1);
-        MW_CHECK(ctl.resync_target == MW_KS_RESYNC_USER_RULES);
+        /* The inner transition rollback fails (leaving pending), then the
+         * outer reconfigure rollback restores the old user-rules table, so
+         * the transaction ends clean instead of pending. */
+        MW_CHECK(ctl.resync_pending == 0);
+        MW_CHECK(ctl.resync_target == MW_KS_RESYNC_NONE);
         MW_CHECK(mw_ksctl_state(&ctl) == MW_KS_ARMED_OK);
         MW_CHECK(ctl.cfg.dns_takeover == 0);
         MW_CHECK(ctl.ks.auto_resume_secs == 0);
         MW_CHECK_STR(mw_ksctl_expected(&ctl)->address, "198.51.100.7");
         MW_CHECK(mw_ksctl_applied(&ctl) == 0);
+        MW_CHECK(mw_ksctl_rules_applied(&ctl) == 1);
+        MW_CHECK(strstr(rec.last, "socket cgroupv2") != NULL);
         MW_CHECK(ctl.rules[0] != '\0');
         MW_CHECK(obs.from == MW_KS_ARMED_OK && obs.to == MW_KS_ARMED_OK &&
                  obs.changed == 0);

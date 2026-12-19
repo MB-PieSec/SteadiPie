@@ -230,6 +230,29 @@ static pid_t start_daemon(const char *socket_path, const char *log_path,
     _exit(127);
 }
 
+/* Starts the daemon with stderr redirected to err_path, for startup-failure
+ * paths that must report retained firewall rules (BUG-132). */
+static pid_t start_daemon_stderr(const char *socket_path, const char *log_path,
+                                const char *config_path, const char *err_path)
+{
+    pid_t pid = fork();
+
+    if (pid != 0)
+        return pid;
+    {
+        int fd = open(err_path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+
+        if (fd >= 0) {
+            (void)dup2(fd, STDERR_FILENO);
+            (void)close(fd);
+        }
+    }
+    execl(MW_DAEMON_PATH, MW_DAEMON_PATH, "--socket", socket_path, "--log",
+          log_path, "--config", config_path, "--kill-switch", "--expect-ip",
+          "198.51.100.7", "--fw-backend", "mock", (char *)NULL);
+    _exit(127);
+}
+
 static int stop_daemon(pid_t pid)
 {
     int status = 0;
@@ -340,7 +363,7 @@ int main(int argc, char **argv)
     char dir[] = MW_TEST_TMP_DIR "/daemon-killswitch-XXXXXX";
     char socket_path[256], log_path[256], profiles_path[256];
     char rules_path[256], apps_path[256], history_path[256];
-    char config_path[256], fail_path[256], state_path[256];
+    char config_path[256], fail_path[256], state_path[256], err_path[256];
     char cert_path[256], key_path[256], answer_path[256], server_log[256];
     char endpoint[300], addr[64], buf[16384];
     const char *old_fail = getenv("MW_FW_MOCK_FAIL_FILE");
@@ -380,7 +403,8 @@ int main(int argc, char **argv)
         !path_at(cert_path, sizeof cert_path, dir, "cert.pem") ||
         !path_at(key_path, sizeof key_path, dir, "key.pem") ||
         !path_at(answer_path, sizeof answer_path, dir, "ip") ||
-        !path_at(server_log, sizeof server_log, dir, "server.log")) {
+        !path_at(server_log, sizeof server_log, dir, "server.log") ||
+        !path_at(err_path, sizeof err_path, dir, "stderr")) {
         (void)rmdir(dir);
         return 1;
     }
@@ -683,6 +707,29 @@ int main(int argc, char **argv)
     (void)unlink(state_path);
     (void)unlink(fail_path);
 
+    /* 3d. A later startup failure after the kill switch applied blocking rules
+     * warns instead of closing the backend silently (BUG-132). The event-log
+     * path is a directory, so mw_eventlog_open fails after mw_ksctl_init. */
+    pid = start_daemon_stderr(socket_path, dir, config_path, err_path);
+    MW_CHECK(pid > 0);
+    if (pid > 0) {
+        int failed;
+
+        do {
+            failed = waitpid(pid, &status, 0);
+        } while (failed < 0 && errno == EINTR);
+        MW_CHECK(failed == pid && WIFEXITED(status) &&
+                 WEXITSTATUS(status) != 0);
+        len = read_file(err_path, buf, sizeof buf);
+        MW_CHECK(len > 0 && strstr(buf, "blocked rules left in place") != NULL);
+        len = read_file(state_path, buf, sizeof buf);
+        MW_CHECK(len > 0 && strstr(buf, "policy drop") != NULL);
+    }
+    (void)unlink(socket_path);
+    (void)unlink(config_path);
+    (void)unlink(state_path);
+    (void)unlink(err_path);
+
     /* 4. Live expected-IP change success/failure with a known public IP from
      * a local HTTPS endpoint (skipped cleanly if CMake found no openssl or
      * openssl req -addext is unusable). */
@@ -846,6 +893,7 @@ int main(int argc, char **argv)
     (void)unlink(config_path);
     (void)unlink(fail_path);
     (void)unlink(state_path);
+    (void)unlink(err_path);
     if (had_fail)
         MW_CHECK(setenv("MW_FW_MOCK_FAIL_FILE", old_fail_val, 1) == 0);
     else

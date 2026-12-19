@@ -94,13 +94,18 @@ mw_err mw_ksctl_reconfigure_observe(mw_ksctl *c, const mw_nft_config *cfg,
 mw_err mw_ksctl_retry_sync(mw_ksctl *c);
 
 /* Feeds one observation. The first observation also arms the machine when it
- * is still in INIT. Applies or clears the blocking ruleset as needed; on a
- * backend error the state still reflects reality and the next observation
- * retries. out is always filled. */
+ * is still in INIT. Applies or clears the blocking ruleset as needed. On a
+ * backend error the state machine and backend snapshot are rolled back to the
+ * pre-call state (restoring its ruleset, or setting resync_pending with an
+ * explicit target when that restore also fails), so the next observation
+ * retries from a consistent state. out is always filled. */
 mw_err mw_ksctl_observe(mw_ksctl *c, const mw_public_ip *ip,
                         unsigned long long now, mw_ks_result *out);
 
-/* User actions always synchronize the firewall before returning. Panic stays
+/* User actions always synchronize the firewall before returning. A failed
+ * sync is transactional: the controller (state, pending target, flags) and
+ * the backend ruleset are restored to their pre-call snapshot, or pending is
+ * set with an explicit restore target if that restore fails. Panic stays
  * blocked until an explicit resume, even when automatic resume is configured. */
 mw_err mw_ksctl_pause(mw_ksctl *c, unsigned seconds, unsigned long long now,
                       mw_ks_result *out);

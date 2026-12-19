@@ -154,6 +154,7 @@ Defined by `TestPhase.md` (process authority for this phase). Reports go to `bug
 | Fix-T6 | Fix batch T6 (assertion sweep): strong reply/manifest checks, focus-advance and derived switch ids, full key/salt wipe, tab/NULL split args, host-independent reconnect/fake_run, hour-bracket and stale-generated-file checks (BUG-099/002) | confirmed |
 | Fix-U | Fix batch U [rework 1] (docs & branding): post-M13.2 docs/quickstart/daemon.conf steps, current threat model, present-tense DNS/FIREWALL with honest DoH gap, screenshot counts, extension branding templates, ui_shots slug derivation, consistent help exits/synopses, mem comment; rework: mem rationale, reboot guidance, kill-switch wording, Windows subcommand help (BUG-101/102/103/003/004/071/072/079/014; BUG-011 already confirmed) | confirmed |
 | Fix-G | Fix batch G (resolver correctness): shared UDP/DoT/DoH DNS reply validation, total monotonic deadlines for DNS/DoT/dnsquery and 2 s DoH POST timeouts, slow-drip/silent/event-loop regressions; BUG-119 closed as Batch H overlap (BUG-043/044; BUG-119 already confirmed via Batch H) | awaiting-confirmation |
+| Fix-G2b | Fix batch G2-b (backend state rollback): observe/pause/resume/panic/expire restore full pre-call controller snapshot and backend ruleset (pending target on restore failure); startup cleanup warns about retained firewall rules via shared helper (BUG-120/132) | confirmed |
 | Fix-B | Fix batch B: packaged service starts (BUG-073/074/075, BUG-106)         | confirmed |
 | Fix-B1 | Batch B rework 1: daemon-reload, ProtectSystem decision, deb test (BUG-111..115) | confirmed |
 | Fix-B2 | Batch B rework 2: strict deb inspection, anchored order checks, owner-confirmed decisions (BUG-116/117) | confirmed |
@@ -218,7 +219,8 @@ Reviewer statuses for fix batches on `fixes-lane1`. All statuses except
 | Batch T5 | confirmed |
 | Batch T6 | confirmed |
 | Batch U | confirmed |
-| Batch G | unreviewed |
+| Batch G | confirmed |
+| Batch G2b | confirmed |
 
 ## Open decisions
 
