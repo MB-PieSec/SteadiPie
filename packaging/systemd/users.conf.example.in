@@ -4,10 +4,8 @@
 # allowed. Lines starting with # are comments. The daemon reads this file
 # once at startup; restart it after editing. The file must be owned by
 # root (or the daemon user) and not group/world-writable.
-# Also add each allowed user to the socket group -- the daemon socket is
-# only reachable by group members:
-#   sudo usermod -aG @MW_PRODUCT_SLUG@ <user>
-# (then log out and back in). Without group membership connections fail
-# with EACCES even when the uid below is correct.
+# No group membership is needed: /run/@MW_PRODUCT_SLUG@ is 0755 and the
+# daemon socket is 0666 so every local user can connect; this uid allow-list
+# is checked from SO_PEERCRED credentials before any request is parsed.
 # Example (replace 1000 with your uid from `id -u`):
 # 1000

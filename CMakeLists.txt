@@ -311,10 +311,6 @@ configure_file(
     ${CMAKE_BINARY_DIR}/${MW_PRODUCT_SLUG}-native-host.firefox.json
     @ONLY)
 configure_file(
-    packaging/systemd/sysusers.in
-    ${CMAKE_BINARY_DIR}/${MW_PRODUCT_SLUG}.sysusers
-    @ONLY)
-configure_file(
     packaging/systemd/users.conf.example.in
     ${CMAKE_BINARY_DIR}/${MW_PRODUCT_SLUG}-users.conf.example
     @ONLY)
@@ -470,9 +466,6 @@ install(TARGETS ${MW_PRODUCT_SLUG}-native-host
         RUNTIME DESTINATION ${CMAKE_INSTALL_LIBEXECDIR})
 install(FILES ${CMAKE_BINARY_DIR}/${MW_PRODUCT_SLUG}.service
         DESTINATION lib/systemd/system)
-install(FILES ${CMAKE_BINARY_DIR}/${MW_PRODUCT_SLUG}.sysusers
-        DESTINATION lib/sysusers.d
-        RENAME ${MW_PRODUCT_SLUG}.conf)
 install(FILES ${CMAKE_BINARY_DIR}/${MW_PRODUCT_SLUG}-users.conf.example
         DESTINATION /etc/${MW_PRODUCT_SLUG}
         RENAME users.conf.example)

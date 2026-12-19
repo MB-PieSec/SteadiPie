@@ -162,8 +162,8 @@ static inline void mw_test_sandbox_enter(int argc, char **argv)
         errno = ENAMETOOLONG;
         mw_test_sandbox_fail("slug path");
     }
-    mw_test_sandbox_mkdir(slug_dir, 0750);
-    if (chmod(slug_dir, 0750) != 0)
+    mw_test_sandbox_mkdir(slug_dir, 0755);
+    if (chmod(slug_dir, 0755) != 0)
         mw_test_sandbox_fail("chmod slug dir");
 
     fd = socket(AF_INET, SOCK_DGRAM, 0);

@@ -69,6 +69,12 @@ machine with `--dev-revert-after`.
 
 ## Named-pipe IPC, timezone and service (M12.3)
 
+The server also checks the client process token before the service reads a
+request (`mw_ipc_win_token_trusted` / `mw_ipc_conn_peer_trusted`, BUG-108):
+trusted tokens are SYSTEM, an enabled Administrators group, or an enabled
+INTERACTIVE group SID (S-1-5-4); disabled/deny-only entries and query failures
+are rejected (connection closed before `recv`).
+
 The IPC library (`mw_ipc_*`, `src/daemon/ipc_win32.c`) keeps the same 6-byte
 version+length framing and 64 KiB body cap as the Unix-socket version. The
 default endpoint is `\\.\pipe\<slug>-daemon`. The pipe is created first-instance

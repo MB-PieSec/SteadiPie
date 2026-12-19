@@ -1327,7 +1327,7 @@ static void test_recovery_lock_fail_closed(void)
         got = read_text(path);
         MW_CHECK(got && strstr(got, "DNS takeover") != NULL);
         free(got);
-        MW_CHECK(chmod(rundir, 0750) == 0);
+        MW_CHECK(chmod(rundir, 0755) == 0);
     }
 
     /* A non-directory runtime path also fails closed for every uid. */
@@ -1342,8 +1342,8 @@ static void test_recovery_lock_fail_closed(void)
     MW_CHECK(recovered == 0);
     MW_CHECK(access(backup, F_OK) == 0);
     (void)unlink(rundir);
-    MW_CHECK(mkdir(rundir, 0750) == 0);
-    MW_CHECK(chmod(rundir, 0750) == 0);
+    MW_CHECK(mkdir(rundir, 0755) == 0);
+    MW_CHECK(chmod(rundir, 0755) == 0);
 
     /* With the runtime directory usable again recovery completes. */
     recovered = 0;
@@ -1365,24 +1365,24 @@ static void test_recovery_lock_fail_closed(void)
         } \
     } while (0)
 
-    /* Legacy 0755 runtime dir migrates to 0750 during recovery. */
+    /* Legacy group-gated 0750 runtime dir migrates to 0755 during recovery. */
     PREPARE_TAKEOVER();
-    MW_CHECK(chmod(rundir, 0755) == 0);
+    MW_CHECK(chmod(rundir, 0750) == 0);
     recovered = 0;
     MW_CHECK(mw_rc_recover(path, &recovered) == MW_OK && recovered == 1);
     {
         struct stat ds;
 
-        MW_CHECK(stat(rundir, &ds) == 0 && (ds.st_mode & 0777) == 0750);
+        MW_CHECK(stat(rundir, &ds) == 0 && (ds.st_mode & 0777) == 0755);
     }
 
-    /* Permissive runtime dir mode (group write/world access) fails closed. */
+    /* Non-0755 runtime dir modes fail closed. */
     PREPARE_TAKEOVER();
     MW_CHECK(chmod(rundir, 0777) == 0);
     recovered = 0;
     MW_CHECK(mw_rc_recover(path, &recovered) == MW_ERR_IO);
     MW_CHECK(recovered == 0 && access(backup, F_OK) == 0);
-    MW_CHECK(chmod(rundir, 0750) == 0);
+    MW_CHECK(chmod(rundir, 0755) == 0);
     recovered = 0;
     MW_CHECK(mw_rc_recover(path, &recovered) == MW_OK && recovered == 1);
     MW_CHECK(access(backup, F_OK) != 0);

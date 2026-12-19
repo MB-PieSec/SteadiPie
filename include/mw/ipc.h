@@ -32,8 +32,9 @@ typedef struct mw_ipc_peer {
 mw_err mw_ipc_default_path(char *buf, size_t len);
 
 /* Server: binds a Unix stream socket at path (removing a stale one first),
- * mode 0660, and listens, or creates a named pipe with an explicit ACL on
- * Windows. The caller owns the containing directory. */
+ * mode 0666 (runtime dir 0755; the daemon's SO_PEERCRED uid allow-list is the
+ * authorization gate), and listens, or creates a named pipe with an explicit
+ * ACL on Windows. The caller owns the containing directory. */
 mw_err mw_ipc_server_open(const char *path, mw_ipc_server **out);
 #ifndef _WIN32
 /* Linux descriptor-relative variant for the default runtime-directory
@@ -61,6 +62,12 @@ mw_err mw_ipc_client_connect(const char *path, mw_ipc_conn **out);
  * stall the daemon. fd is -1 on Windows. */
 int mw_ipc_conn_fd(const mw_ipc_conn *conn);
 const mw_ipc_peer *mw_ipc_conn_peer(const mw_ipc_conn *conn);
+/* Platform peer-identity check. Windows: 1 when the server-side client
+ * process token is SYSTEM, in Administrators, or carries the INTERACTIVE
+ * group SID (S-1-5-4), 0 otherwise or when the token could not be queried;
+ * the Windows service rejects 0 before reading a request. Linux: always 1,
+ * because authorization is the daemon's SO_PEERCRED uid allow-list. */
+int mw_ipc_conn_peer_trusted(const mw_ipc_conn *conn);
 /* On a nonblocking connection: MW_OK = the whole frame was written;
  * MW_ERR_TIMEOUT = the frame was queued but the flush is still pending (call
  * mw_ipc_conn_flush when the fd is writable); MW_ERR_BUSY = a frame was

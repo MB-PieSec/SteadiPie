@@ -48,9 +48,9 @@ This restores the saved `/etc/resolv.conf` from
 works only when the daemon is stopped or at least not holding
 `/run/steadipie/daemon.lock`). It refuses with `MW_ERR_BUSY` while a live
 daemon holds the product lock, so stop the daemon first if needed. It creates
-a missing `0750` runtime directory and lock file, migrates an owned `0755`
-runtime directory to `0750` and legacy/restrictive `0640`/`0660`/`0400`/`0200`
-lock modes to `0600`, but fails closed with `MW_ERR_IO` if the runtime
+a missing `0755` runtime directory and lock file, migrates an owned legacy
+`0750` runtime directory to `0755` and legacy/restrictive
+`0640`/`0660`/`0400`/`0200` lock modes to `0600`, but fails closed with `MW_ERR_IO` if the runtime
 directory or lock cannot be created, opened, validated or acquired; it never
 falls back to an unlocked restore. Recovery keeps the runtime directory fd
 open through lock acquisition, re-checks the locked path with `fstatat` after
@@ -107,10 +107,9 @@ timedatectl set-timezone <original-zone-from-the-UI>
 1. Is the daemon running (`steadipiectl status`, needs the user socket)?
    If connections fail with permission errors, check daemon authorization:
    your uid must be listed in `/etc/steadipie/users.conf` (root-owned, not
-   group/world-writable; see the shipped `.example`) **and** you must be in
-   the `steadipie` socket group (`id -Gn` shows it; otherwise
-   `sudo usermod -aG steadipie <user>` and log in again). The daemon checks
-   the uid on every connection before parsing.
+   group/world-writable; see the shipped `.example`). The daemon socket is
+   reachable by any local user and the daemon checks the uid on every
+   connection before parsing; no socket group membership is needed.
 2. Does the native host exist where the manifest points? Compare the
    installed manifests — its `path` must be the installed
    `steadipie-native-host`:

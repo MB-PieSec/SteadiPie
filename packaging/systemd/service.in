@@ -31,13 +31,13 @@ RestartSec=1
 # (BUG-074). nft only needs netlink and the private /tmp for its atomic
 # ruleset file.
 RuntimeDirectory=@MW_PRODUCT_SLUG@
-RuntimeDirectoryMode=0750
+RuntimeDirectoryMode=0755
 LogsDirectory=@MW_PRODUCT_SLUG@
 StateDirectory=@MW_PRODUCT_SLUG@
-# Socket group (BUG-021): the daemon keeps euid root for nft but runs with
-# this egid (created by the sysusers.d fragment), so the 0660 socket is
-# reachable by group members. Per-uid authorization is --users/TD2.
-Group=@MW_PRODUCT_SLUG@
+# Socket access (TD2/BUG-109): /run/<slug> is 0755 and daemon.sock is 0666,
+# so any local client can connect; SO_PEERCRED + --users authorization is the
+# sole gate and rejects unauthorized uids before parsing any message. No
+# socket group is needed.
 PrivateTmp=yes
 ProtectSystem=full
 ProtectHome=yes

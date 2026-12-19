@@ -7,6 +7,7 @@
 #include <mw/ipc.h>
 #include <mw/tz.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <windows.h>
 
@@ -16,6 +17,7 @@ typedef struct server_job {
     mw_ipc_server *server;
     mw_err rc;
     long peer_pid;
+    int peer_trusted;
 } server_job;
 
 typedef struct trickle_job {
@@ -55,6 +57,7 @@ static DWORD WINAPI server_thread(void *arg)
     if (job->rc != MW_OK)
         return 1;
     job->peer_pid = (long)mw_ipc_conn_peer(peer)->pid;
+    job->peer_trusted = mw_ipc_conn_peer_trusted(peer);
     if (mw_ipc_conn_recv(peer, &body, &len) != MW_OK || len != 5 ||
         memcmp(body, "hello", 5) != 0)
         job->rc = MW_ERR_PARSE;
@@ -78,8 +81,87 @@ static DWORD WINAPI server_thread(void *arg)
     return job->rc == MW_OK ? 0 : 1;
 }
 
+int mw_ipc_win_token_trusted(HANDLE token);
+int mw_ipc_win_groups_trusted(const TOKEN_GROUPS *groups);
+
+/* BUG-108 token-model checks: an interactive process token is admitted; a
+ * restricted token that disables INTERACTIVE and Administrators is rejected
+ * (the rejection path the service applies before reading a request). */
+/* Disabled-but-present group entries must not count (BUG-108 review finding);
+ * Wine lacks AdjustTokenGroups, so exercise the group-list decision directly
+ * with synthetic TOKEN_GROUPS for INTERACTIVE and Administrators entries. */
+static void test_group_attributes(void)
+{
+    BYTE inter[SECURITY_MAX_SID_SIZE], admin[SECURITY_MAX_SID_SIZE];
+    DWORD inter_len = sizeof inter, admin_len = sizeof admin;
+    TOKEN_GROUPS tg;
+    SID_AND_ATTRIBUTES g;
+
+    MW_CHECK(CreateWellKnownSid(WinInteractiveSid, NULL, (PSID)inter,
+                                &inter_len));
+    MW_CHECK(CreateWellKnownSid(WinBuiltinAdministratorsSid, NULL,
+                                (PSID)admin, &admin_len));
+    memset(&tg, 0, sizeof tg);
+    memset(&g, 0, sizeof g);
+    tg.GroupCount = 1;
+    tg.Groups[0] = g;
+    tg.Groups[0].Sid = (PSID)inter;
+    tg.Groups[0].Attributes = SE_GROUP_ENABLED;
+    MW_CHECK(mw_ipc_win_groups_trusted(&tg) == 1);
+    tg.Groups[0].Attributes = 0; /* disabled, not deny-only: must reject */
+    MW_CHECK(mw_ipc_win_groups_trusted(&tg) == 0);
+    tg.Groups[0].Attributes = SE_GROUP_USE_FOR_DENY_ONLY;
+    MW_CHECK(mw_ipc_win_groups_trusted(&tg) == 0);
+    tg.Groups[0].Attributes = SE_GROUP_ENABLED | SE_GROUP_USE_FOR_DENY_ONLY;
+    MW_CHECK(mw_ipc_win_groups_trusted(&tg) == 0);
+    tg.Groups[0].Sid = (PSID)admin;
+    tg.Groups[0].Attributes = SE_GROUP_ENABLED;
+    MW_CHECK(mw_ipc_win_groups_trusted(&tg) == 1);
+    tg.Groups[0].Attributes = 0;
+    MW_CHECK(mw_ipc_win_groups_trusted(&tg) == 0);
+}
+
+static void test_token_trust(void)
+{
+    HANDLE proc = GetCurrentProcess();
+    HANDLE token = NULL;
+    HANDLE restricted = NULL;
+    BYTE inter[SECURITY_MAX_SID_SIZE], admin[SECURITY_MAX_SID_SIZE];
+    DWORD inter_len = sizeof inter, admin_len = sizeof admin;
+    SID_AND_ATTRIBUTES disable[2];
+    BOOL ok;
+
+    MW_CHECK(OpenProcessToken(proc, TOKEN_QUERY | TOKEN_DUPLICATE, &token));
+    if (!token)
+        return;
+    MW_CHECK(mw_ipc_win_token_trusted(token) == 1);
+    ok = CreateWellKnownSid(WinInteractiveSid, NULL, (PSID)inter, &inter_len);
+    MW_CHECK(ok);
+    if (ok)
+        MW_CHECK(CreateWellKnownSid(WinBuiltinAdministratorsSid, NULL,
+                                    (PSID)admin, &admin_len));
+    if (!ok)
+        return;
+    memset(disable, 0, sizeof disable);
+    disable[0].Sid = (PSID)inter;
+    disable[0].Attributes = SE_GROUP_USE_FOR_DENY_ONLY;
+    disable[1].Sid = (PSID)admin;
+    disable[1].Attributes = SE_GROUP_USE_FOR_DENY_ONLY;
+    if (CreateRestrictedToken(token, 0, 2, disable, 0, NULL, 0, NULL,
+                              &restricted)) {
+        MW_CHECK(mw_ipc_win_token_trusted(restricted) == 0);
+        CloseHandle(restricted);
+    } else {
+        /* Tokens that cannot be restricted cannot test the reject path. */
+        MW_CHECK(0);
+    }
+    CloseHandle(token);
+}
+
 int main(void)
 {
+    test_group_attributes();
+
     char path[256];
     char missing[256];
     mw_ipc_server *server = NULL;
@@ -91,6 +173,8 @@ int main(void)
     char current[MW_TZ_ID_MAX];
     mw_tz_state tz;
     mw_err rc;
+
+    test_token_trust();
 
     /* Pipe defaults and a missing pipe are distinguishable. */
     MW_CHECK(mw_ipc_default_path(path, sizeof path) == MW_OK);
@@ -122,6 +206,8 @@ int main(void)
 
     MW_CHECK(mw_ipc_client_connect(path, &conn) == MW_OK);
     MW_CHECK(conn != NULL);
+    /* The client side does not perform the server's token check. */
+    MW_CHECK(mw_ipc_conn_peer_trusted(conn) == 0);
     /* Oversize bodies are refused before anything is written. */
     MW_CHECK(mw_ipc_conn_send(conn, "x", (size_t)MW_IPC_MAX_BODY + 1) ==
              MW_ERR_RANGE);
@@ -137,6 +223,9 @@ int main(void)
     CloseHandle(thread);
     MW_CHECK(job.rc == MW_OK);
     MW_CHECK(job.peer_pid == (long)GetCurrentProcessId());
+    /* BUG-108: the loopback test token is interactive, so the server's
+     * SYSTEM/Administrators/INTERACTIVE token check admits it. */
+    MW_CHECK(job.peer_trusted == 1);
     mw_ipc_server_close(server);
 
     /* BUG-085: repeated start/stop cycles with a pending connect exercise

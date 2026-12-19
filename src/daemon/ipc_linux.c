@@ -339,11 +339,11 @@ static mw_err server_open_common(const char *bind_path,
             goto fail;
         }
     }
-    /* Bind under a restrictive umask so the socket is never visible with
-     * wider permissions than 0660, then set the mode on the fd itself
-     * (never by path: a swapped symlink must not redirect a root chmod).
-     * Any failure after bind removes the entry again. */
-    old_umask = umask(0117);
+    /* The default AF_UNIX socket mode is 0777; umask 0111 creates the exact
+     * 0666 mode at bind (Linux socket-fd fchmod does not update the
+     * filesystem inode, but the checked call below stays as a failure point,
+     * never a path chmod). Any failure after bind removes the entry again. */
+    old_umask = umask(0111);
     if (bind(fd, (struct sockaddr *)&addr, addr_len) != 0) {
         fprintf(stderr, "%s-ipc: bind %s: %s\n",
                 MW_PRODUCT_SLUG, display_path, strerror(errno));
@@ -366,7 +366,7 @@ static mw_err server_open_common(const char *bind_path,
         server->sock_ino = pst.st_ino;
         server->sock_ino_set = 1;
     }
-    if (fchmod(fd, 0660) != 0) {
+    if (fchmod(fd, 0666) != 0) {
         fprintf(stderr, "%s-ipc: fchmod %s: %s\n",
                 MW_PRODUCT_SLUG, display_path, strerror(errno));
         goto fail;
@@ -559,7 +559,7 @@ mw_err mw_ipc_server_open_at(int dir_fd, const char *name,
         if (n <= 0 || (size_t)n >= sizeof bind_tmp)
             goto fail;
         make_addr(bind_tmp, (size_t)n, &addr, &addr_len);
-        old_umask = umask(0117);
+        old_umask = umask(0111); /* 0777 masked -> exact 0666 at bind */
         ret = bind(fd, (struct sockaddr *)&addr, addr_len);
         (void)umask(old_umask);
         if (ret == 0) {
@@ -587,7 +587,7 @@ mw_err mw_ipc_server_open_at(int dir_fd, const char *name,
                 MW_PRODUCT_SLUG, disp);
         goto fail;
     }
-    if (fchmod(fd, 0660) != 0) {
+    if (fchmod(fd, 0666) != 0) {
         fprintf(stderr, "%s-ipc: fchmod %s: %s\n",
                 MW_PRODUCT_SLUG, disp, strerror(errno));
         goto fail;
@@ -1078,6 +1078,12 @@ mw_err mw_ipc_conn_recv_nonblocking(mw_ipc_conn *conn, const void **body,
 const mw_ipc_peer *mw_ipc_conn_peer(const mw_ipc_conn *conn)
 {
     return conn ? &conn->peer : NULL;
+}
+
+int mw_ipc_conn_peer_trusted(const mw_ipc_conn *conn)
+{
+    (void)conn;
+    return 1; /* Linux uses the daemon uid allow-list on peer.uid */
 }
 
 mw_err mw_ipc_conn_send(mw_ipc_conn *conn, const void *body, size_t len)

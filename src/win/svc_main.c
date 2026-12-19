@@ -116,6 +116,12 @@ static void handle_conn(mw_tz_state *tz, mw_ipc_conn *conn)
     const char *cmd;
     uint64_t id = 0;
 
+    /* Reject tokens outside the interactive-user parity model (SYSTEM,
+     * Administrators, interactive logon) before reading any request bytes
+     * (BUG-108). The pipe DACL already restricts local interactive users and
+     * rejects remote clients; this is the explicit peer-identity check. */
+    if (!mw_ipc_conn_peer_trusted(conn))
+        return;
     if (mw_ipc_conn_recv(conn, &body, &len) != MW_OK)
         return;
     if (mw_json_parse(body, len, &req) != MW_OK) {

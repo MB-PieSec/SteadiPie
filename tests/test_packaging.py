@@ -65,12 +65,12 @@ def main():
     check(re.search(r"^ProtectSystem=full$", unit, re.M) is not None,
           "unit must declare ProtectSystem=full (approved tradeoff)")
 
-    # BUG-021 (Batch A, must not regress): socket group wiring.
-    check("Group=" in unit, "unit must set Group= for the socket group")
-    # Batch A rework (BUG-110): runtime dir must not be group-writable,
-    # or any group member can replace the daemon socket.
-    check("RuntimeDirectoryMode=0750" in unit,
-          "unit RuntimeDirectoryMode must be 0750 (not group-writable)")
+    # BUG-109 (supersedes the BUG-021 group gate): any local user may reach
+    # the socket; SO_PEERCRED + users.conf is the sole authorization gate.
+    check(re.search(r"^Group=", unit, re.M) is None,
+          "unit must not use a socket Group= gate")
+    check("RuntimeDirectoryMode=0755" in unit,
+          "unit RuntimeDirectoryMode must be 0755 (reachable, not writable)")
 
     # BUG-075: DEB metadata must declare runtime dependencies.
     cpack_path = build / "CPackConfig.cmake"
@@ -83,14 +83,14 @@ def main():
     check('CPACK_DEBIAN_PACKAGE_SECTION "net"' in cpack,
           "CPack DEB Section must be net")
 
-    # BUG-106 (Batch B half): postinst creates the group via sysusers and
-    # restarts an already-running service; it must never enable/start a
-    # fresh install (installing the package must not arm anything).
+    # BUG-106 (Batch B half): postinst restarts an already-running service; it
+    # must never enable/start a fresh install (installing the package must not
+    # arm anything). BUG-109: no socket group/sysusers step remains.
     postinst_path = build / "postinst"
     check(postinst_path.exists(), f"generated postinst missing: {postinst_path}")
     postinst = postinst_path.read_text() if postinst_path.exists() else ""
-    check("systemd-sysusers" in postinst,
-          "postinst must run systemd-sysusers for the socket group")
+    check("systemd-sysusers" not in postinst,
+          "postinst must not create a socket group (BUG-109)")
     check(cmd_order(postinst),
           "postinst must daemon-reload before try-restart (upgrade path)")
     check("systemctl enable" not in postinst

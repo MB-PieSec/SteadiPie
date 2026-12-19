@@ -26,7 +26,7 @@ base=${1##*/}
 slug=${base%-daemon}
 [ -n "$slug" ] || slug=$base
 mkdir -p "/run/$slug" || exit 97
-chmod 0750 "/run/$slug" || exit 97
+chmod 0755 "/run/$slug" || exit 97
 if command -v ip >/dev/null 2>&1; then
     ip link set lo up || exit 97
 elif command -v ifconfig >/dev/null 2>&1; then

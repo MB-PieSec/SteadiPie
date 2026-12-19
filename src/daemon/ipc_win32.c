@@ -1,7 +1,10 @@
 /* Windows named-pipe IPC (M12.3). Same 6-byte framing and body cap as the
  * Unix-socket implementation, with a protected DACL that only admits System,
  * Administrators and interactive users, remote clients rejected, and the
- * client process id read on the server side.
+ * client process id read on the server side. The server also verifies the
+ * client token identity (BUG-108): SYSTEM, Administrators, or a token bearing
+ * the INTERACTIVE group SID (S-1-5-4); the service rejects other tokens before
+ * reading any request bytes.
  *
  * A single pipe instance is kept for the server lifetime so another process
  * cannot create a competing instance of the same pipe name. Overlapped I/O
@@ -38,6 +41,7 @@ struct mw_ipc_conn {
     int from_server;
     mw_ipc_server *server;
     mw_ipc_peer peer;
+    int peer_trusted;
     uint8_t *buf;
     size_t cap;
 };
@@ -172,6 +176,70 @@ static mw_err io_write(HANDLE h, HANDLE event, const void *buf, size_t len,
     return MW_OK;
 }
 
+/* Interactive-user parity model (BUG-108): a client token is trusted when its
+ * user is SYSTEM, it carries an enabled Administrators group, or it carries
+ * an enabled INTERACTIVE well-known group S-1-5-4. Disabled or deny-only
+ * group entries do not count; token-query failures fail closed. */
+/* Group-list half of the interactive-user parity model (BUG-108): only
+ * enabled, non-deny-only Administrators or INTERACTIVE group entries count.
+ * Exported for the Windows test harness so disabled-but-present entries can
+ * be exercised directly (Wine lacks AdjustTokenGroups). */
+int mw_ipc_win_groups_trusted(const TOKEN_GROUPS *groups)
+{
+    DWORD i;
+
+    if (!groups)
+        return 0;
+    for (i = 0; i < groups->GroupCount; i++) {
+        const SID_AND_ATTRIBUTES *g = &groups->Groups[i];
+
+        if ((g->Attributes & SE_GROUP_USE_FOR_DENY_ONLY) != 0 ||
+            (g->Attributes & SE_GROUP_ENABLED) == 0)
+            continue;
+        if (IsWellKnownSid(g->Sid, WinBuiltinAdministratorsSid) ||
+            IsWellKnownSid(g->Sid, WinInteractiveSid))
+            return 1;
+    }
+    return 0;
+}
+
+int mw_ipc_win_token_trusted(HANDLE token)
+{
+    DWORD len = 0;
+    int trusted;
+    TOKEN_USER *user = NULL;
+    TOKEN_GROUPS *groups = NULL;
+
+    if (!GetTokenInformation(token, TokenUser, NULL, 0, &len) &&
+        GetLastError() != ERROR_INSUFFICIENT_BUFFER)
+        return 0;
+    if (len == 0 || (user = malloc(len)) == NULL)
+        return 0;
+    if (!GetTokenInformation(token, TokenUser, user, len, &len)) {
+        free(user);
+        return 0;
+    }
+    if (IsWellKnownSid(user->User.Sid, WinLocalSystemSid)) {
+        free(user);
+        return 1;
+    }
+    free(user);
+
+    len = 0;
+    if (!GetTokenInformation(token, TokenGroups, NULL, 0, &len) &&
+        GetLastError() != ERROR_INSUFFICIENT_BUFFER)
+        return 0;
+    if (len == 0 || (groups = malloc(len)) == NULL)
+        return 0;
+    if (!GetTokenInformation(token, TokenGroups, groups, len, &len)) {
+        free(groups);
+        return 0;
+    }
+    trusted = mw_ipc_win_groups_trusted(groups);
+    free(groups);
+    return trusted;
+}
+
 static int conn_alloc(HANDLE handle, int from_server, mw_ipc_server *server,
                       mw_ipc_conn **out)
 {
@@ -190,11 +258,25 @@ static int conn_alloc(HANDLE handle, int from_server, mw_ipc_server *server,
     conn->peer.pid = (pid_t)-1;
     conn->peer.uid = -1;
     conn->peer.gid = -1;
+    conn->peer_trusted = 0;
     if (from_server) {
         ULONG pid = 0;
 
-        if (GetNamedPipeClientProcessId(handle, &pid))
+        if (GetNamedPipeClientProcessId(handle, &pid)) {
+            HANDLE proc;
+
             conn->peer.pid = (pid_t)pid;
+            proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+            if (proc) {
+                HANDLE token = NULL;
+
+                if (OpenProcessToken(proc, TOKEN_QUERY, &token)) {
+                    conn->peer_trusted = mw_ipc_win_token_trusted(token);
+                    CloseHandle(token);
+                }
+                CloseHandle(proc);
+            }
+        }
     }
     *out = conn;
     return 1;
@@ -440,6 +522,11 @@ mw_err mw_ipc_conn_flush(mw_ipc_conn *conn)
 const mw_ipc_peer *mw_ipc_conn_peer(const mw_ipc_conn *conn)
 {
     return conn ? &conn->peer : NULL;
+}
+
+int mw_ipc_conn_peer_trusted(const mw_ipc_conn *conn)
+{
+    return conn ? conn->peer_trusted : 0;
 }
 
 mw_err mw_ipc_conn_send(mw_ipc_conn *conn, const void *body, size_t len)

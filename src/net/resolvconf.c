@@ -817,7 +817,7 @@ static mw_err product_lock_acquire(int *out_fd)
         if (run_fd < 0)
             return MW_ERR_IO;
         old_mask = umask(0);
-        n = mkdirat(run_fd, MW_PRODUCT_SLUG, 0750);
+        n = mkdirat(run_fd, MW_PRODUCT_SLUG, 0755);
         (void)umask(old_mask);
         if (n != 0 && errno != EEXIST) {
             (void)close(run_fd);
@@ -834,21 +834,22 @@ static mw_err product_lock_acquire(int *out_fd)
     }
     if (dfd < 0)
         return MW_ERR_IO;
-    /* Match the daemon's runtime-directory contract: owner root/euid, no
-     * special bits, owned 0755 migrated to 0750, no group write/other access. */
+    /* Match the daemon's runtime-directory contract (BUG-109): owner
+     * root/euid, no special bits, mode 0755 (migrating legacy 0750), so the
+     * 0666 socket is reachable and the uid allow-list is the sole gate. */
     if (fstat(dfd, &st) != 0 || !S_ISDIR(st.st_mode) ||
         (st.st_uid != 0 && st.st_uid != geteuid()) ||
         (st.st_mode & 07000) != 0) {
         (void)close(dfd);
         return MW_ERR_IO;
     }
-    if ((st.st_mode & 07777) == 0755) {
-        if (fchmod(dfd, 0750) != 0 || fstat(dfd, &st) != 0) {
+    if ((st.st_mode & 07777) == 0750) {
+        if (fchmod(dfd, 0755) != 0 || fstat(dfd, &st) != 0) {
             (void)close(dfd);
             return MW_ERR_IO;
         }
     }
-    if ((st.st_mode & 0027) != 0) {
+    if ((st.st_mode & 07777) != 0755) {
         (void)close(dfd);
         return MW_ERR_IO;
     }

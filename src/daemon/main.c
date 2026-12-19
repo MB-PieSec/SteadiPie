@@ -5227,7 +5227,8 @@ static void reap_pending(struct daemon *d)
 /* Creates /run/<slug> when missing (direct/manual starts), opens it
  * descriptor-relative and validates the directory before returning the open
  * fd for lock setup: a directory, not a symlink, owned by root or the daemon
- * user, no group write and no access for others (0750 or tighter). */
+ * user, mode 0755 so any local client can reach the 0666 socket and be
+ * rejected pre-parse by the uid allow-list (BUG-109). */
 static int prepare_runtime_dir(int *out_fd)
 {
     struct stat st;
@@ -5242,7 +5243,7 @@ static int prepare_runtime_dir(int *out_fd)
         return -1;
     {
         mode_t old_mask = umask(0);
-        int mrc = mkdirat(run_fd, MW_PRODUCT_SLUG, 0750);
+        int mrc = mkdirat(run_fd, MW_PRODUCT_SLUG, 0755);
         int saved = errno;
 
         (void)umask(old_mask);
@@ -5269,16 +5270,16 @@ static int prepare_runtime_dir(int *out_fd)
         errno = EPERM;
         return -1;
     }
-    /* Migrate a directory created by older builds with mode 0755 to 0750,
-     * then enforce the current no-other-access/no-group-write contract. */
-    if ((st.st_mode & 07777) == 0755) {
-        if (fchmod(dir_fd, 0750) != 0 || fstat(dir_fd, &st) != 0) {
+    /* Migrate an older group-gated 0750 directory (and accept 0755) to the
+     * world-traversable, non-writable 0755 contract (BUG-109). */
+    if ((st.st_mode & 07777) == 0750) {
+        if (fchmod(dir_fd, 0755) != 0 || fstat(dir_fd, &st) != 0) {
             (void)close(dir_fd);
             errno = EPERM;
             return -1;
         }
     }
-    if ((st.st_mode & 0027) != 0) {
+    if ((st.st_mode & 07777) != 0755) {
         (void)close(dir_fd);
         errno = EPERM;
         return -1;
@@ -5685,7 +5686,7 @@ int main(int argc, char **argv)
         if (prepare_runtime_dir(&runtime_fd) != 0) {
             fprintf(stderr,
                     "%s-daemon: cannot prepare runtime directory %s: %s"
-                    " (create it as root or the daemon user with mode 0750)\n",
+                    " (create it as root or the daemon user with mode 0755)\n",
                     MW_PRODUCT_SLUG, run_dir, strerror(errno));
             mw_geodb_close(d.geodb);
             return EXIT_FAILURE;

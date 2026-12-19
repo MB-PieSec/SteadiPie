@@ -127,7 +127,7 @@ int main(void)
 
         MW_CHECK(stat(path, &st) == 0);
         MW_CHECK(S_ISSOCK(st.st_mode));
-        MW_CHECK((st.st_mode & 0777) == 0660);
+        MW_CHECK((st.st_mode & 0777) == 0666);
     }
 
     child = fork();

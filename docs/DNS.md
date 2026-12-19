@@ -219,8 +219,9 @@ steadipie-daemon --dns-listen 127.0.0.1:53 --dns-upstream 203.0.113.9:53 \
   `steadipiectl dns-restore` (root, works only with the daemon stopped or not
   holding `/run/<slug>/daemon.lock`), or `steadipiectl dns-restore
   /path/to/resolv.conf` for `--resolvconf` runs.
-  `dns-restore` uses `mw_rc_recover`: it takes (creating the 0750 runtime
-  directory/lock file when absent) and holds the product lock for the
+  `dns-restore` uses `mw_rc_recover`: it takes (creating the 0755 runtime
+  directory/lock file when absent, migrating legacy 0750 dirs to 0755) and
+  holds the product lock for the
   recovery, refuses with `MW_ERR_BUSY` while a live daemon holds it, and fails
   closed with `MW_ERR_IO` whenever the runtime directory/lock cannot be
   created, opened, validated or acquired (no unlocked fallback). Without a
@@ -412,8 +413,8 @@ independent of whether a forwarder is configured, and avoids a bootstrap loop.
   including backup recreation when dir fsync fails after unlink), and
   `mw_rc_recover` no-op/restore/corrupt-backup/fail-closed `MW_ERR_IO` on
   inaccessible/non-directory/permissive runtime directory or lock behavior,
-  0755 directory migration, permissive lock rejection and legacy 0640/0400 lock
-  migration. Busy-lock refusal and `dns-restore --help|-h` exit status are
+  0750 directory migration to 0755, permissive lock rejection and legacy
+  0640/0400 lock migration. Busy-lock refusal and `dns-restore --help|-h` exit status are
   covered by the sandboxed `daemon_controls` test with a live product lock.
   Not fixture-injected here: a concurrent path swap racing between the
   post-flock anchor check and later operations.

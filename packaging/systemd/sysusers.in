@@ -1,4 +1,0 @@
-# IPC socket group (BUG-021): the daemon runs with this as its egid so the
-# 0660 daemon socket under /run/<slug> is reachable by group members.
-# Per-uid authorization is enforced by the daemon from users.conf (TD2).
-g @MW_PRODUCT_SLUG@ -

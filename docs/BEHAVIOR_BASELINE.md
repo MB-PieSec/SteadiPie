@@ -63,7 +63,7 @@ marker; resolver marker writes classify one `O_NOFOLLOW` fd, reject hardlinked
 regular targets, sweep stale product temps with 128-bit names, recreate a
 backup if directory `fsync` fails after unlink, and `mw_rc_recover`/`dns-restore`
 create or open and hold the product lock; runtime directory/lock validation
-migrates legacy 0755 dirs and 0640/0660/0400/0200 locks; empty `SSL_CERT_FILE`
+migrates legacy 0750 dirs and 0640/0660/0400/0200 locks; empty `SSL_CERT_FILE`
 and any `SSL_CERT_DIR` fail closed, libcurl CAPATH is disabled under an
 override, and DoH validates the override at startup.
 
@@ -509,8 +509,19 @@ Wire format (both directions):
 N bytes  JSON object body
 ```
 
-- Linux socket path default `/run/<slug>/daemon.sock`; socket mode `0660`.
-  Accepted daemon IPC sockets request a small kernel `SO_SNDBUF` (4096 bytes;
+- Windows named-pipe IPC: explicit peer-identity token check before reading a
+  request (BUG-108): client process token must be SYSTEM, carry an enabled
+  Administrators group, or carry an enabled INTERACTIVE group SID (S-1-5-4);
+  disabled or deny-only group entries do not count; token query failures fail
+  closed and the connection is closed without a reply.
+  The DACL still restricts the pipe to SYSTEM/Administrators/INTERACTIVE and
+  `PIPE_REJECT_REMOTE_CLIENTS` rejects remote clients (interactive-user parity
+  model, no separate Windows SID allow-list file).
+- Linux socket path default `/run/<slug>/daemon.sock`; runtime dir mode
+  `0755` and socket mode `0666`, so any local user can connect and the
+  `SO_PEERCRED` uid allow-list (TD2) is the sole authorization gate (rejects
+  before parsing). Accepted daemon IPC sockets request a small kernel
+  `SO_SNDBUF` (4096 bytes;
   the kernel may round/double/min-clamp it, so this is an approximate cap)
   so queued replies quickly apply `POLLOUT` backpressure instead of sitting
   in a large kernel buffer while the userspace one-frame queue stays empty.
@@ -526,22 +537,21 @@ N bytes  JSON object body
   rejected. A second daemon with any `--socket` value is rejected before those
   effects; only `EWOULDBLOCK`/`EAGAIN` is reported as "another instance is
   already running", other `flock` errors report the errno. `/run/<slug>` is
-  created by systemd `RuntimeDirectory` (0750), by a test's private `/run`
+  created by systemd `RuntimeDirectory` (0755), by a test's private `/run`
   namespace, or by the daemon itself (`mkdirat` under `/run` with a temporary
-  `umask(0)` so the mode is exactly `0750` regardless of the process umask)
+  `umask(0)` so the mode is exactly `0755` regardless of the process umask)
   when direct/manual startup finds it missing; an existing directory is opened
   with `O_DIRECTORY|O_NOFOLLOW`, must be owned by root or the daemon user and
-  have no special bits (`mode & 07000 == 0`); an owned `0755` directory is
-  migrated to `0750` with `fchmod`, and group write or any access for others
-  (`mode & 0027 == 0`) is rejected, otherwise startup fails with a recovery
-  hint. For the default socket path the daemon uses
+  have no special bits (`mode & 07000 == 0`); an owned legacy `0750` directory
+  is migrated to `0755` with `fchmod`, and any other mode is rejected,
+  otherwise startup fails with a recovery hint. For the default socket path the daemon uses
   `mw_ipc_server_open_at(runtime_dir_fd, "daemon.sock", ...)`: it takes a
   nonblocking exclusive directory flock to serialize cooperating creators,
   binds a private temp socket in the validated directory
   (`/proc/self/fd/N/.<slug>-sock-<pid>-<random>`), captures the temp path
   inode with `fstatat` immediately after bind (not `fstat(fd)`, because a
   Linux socket fd reports the sockfs inode) behind a `have_ours` guard so
-  failure cleanup never compares uninitialized identity, sets mode `0660`
+  failure cleanup never compares uninitialized identity, sets mode `0666`
   with `fchmod`, listens, then publishes atomically with
   `renameat2(RENAME_NOREPLACE)` when absent or `RENAME_EXCHANGE` over a stale
   socket. Temp and published paths are
@@ -1035,10 +1045,10 @@ changed in A4):
   rules apply, or IPC bind. `/run/<slug>` is opened/created relative to
   `/run` with `O_DIRECTORY|O_NOFOLLOW`, must be owned by root or the daemon
   user and have no special bits (`mode & 07000 == 0`); missing direct-start
-  directories are created `0750` with a temporary `umask(0)` so the mode is
-  exact regardless of the caller's umask. An existing owned `0755` directory
-  is migrated to `0750` with `fchmod`, then group write and any access for
-  others are rejected (`mode & 0027 == 0`). The lock is opened with
+  directories are created `0755` with a temporary `umask(0)` so the mode is
+  exact regardless of the caller's umask. An existing owned legacy `0750`
+  directory is migrated to `0755` with `fchmod`, then any other mode is
+  rejected. The lock is opened with
   `openat(runtime_dir_fd, "daemon.lock",
   O_CREAT|O_RDWR|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK, 0600)` under a temporary
   `umask(0)` so creation yields mode `0600`; `fstat` must report a regular
@@ -1053,7 +1063,7 @@ changed in A4):
   a private temp socket (`/proc/self/fd/N/.<slug>-sock-<pid>-<random>`),
   capture the temp path inode with `fstatat` immediately after bind (not the
   socket fd's sockfs inode) behind a `have_ours` guard so failure cleanup never
-  compares uninitialized identity, `fchmod 0660`, `listen`, then
+  compares uninitialized identity, `fchmod 0666`, `listen`, then
   `renameat2(RENAME_NOREPLACE)` when absent or
   `RENAME_EXCHANGE` over a stale socket. Temp and published paths are verified
   against the captured `ours` socket dev/ino before any rename/unlink; after
@@ -1095,9 +1105,9 @@ changed in A4):
   fsynced; if that directory fsync fails after the unlink, the backup is
   recreated from retained state and `MW_ERR_IO` is returned so the backup
   remains and a retry is possible. `mw_rc_recover`/`steadipiectl dns-restore`
-  creates/locks `/run/<slug>/daemon.lock` (and its validated 0750 directory
-  when absent, migrating owned 0755 dirs and legacy 0640/0660/0400/0200 locks
-  to 0750/0600 while rejecting group-write/world-access or other broad modes)
+  creates/locks `/run/<slug>/daemon.lock` (and its validated 0755 directory
+  when absent, migrating owned legacy 0750 dirs and legacy 0640/0660/0400/0200
+  locks to 0755/0600 while rejecting other broad modes)
   for the recovery. It keeps the runtime dir fd open through lock acquisition;
   after `flock` it re-checks the anchored `daemon.lock` path with `fstatat`
   (regular type, dev/ino matching the locked fd, owner, `nlink == 1`, no

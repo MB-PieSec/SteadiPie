@@ -120,7 +120,7 @@ public IP. It does not change the IP; it aligns everything around it.
   from retained state and `MW_ERR_IO` is returned so it remains for a retry.
   The backup contains the nameservers that were configured, not secrets, but
   it does confirm what DNS was in use; `mw_rc_recover`/`dns-restore` creates
-  or opens the product lock file (and a missing 0750 runtime directory) and
+  or opens the product lock file (and a missing 0755 runtime directory) and
   holds it for the recovery, fails closed with `MW_ERR_IO` if the runtime
   directory or lock cannot be created, opened, validated or acquired (no
   unlocked fallback), refuses with `MW_ERR_BUSY` while the lock is held by a
@@ -235,6 +235,12 @@ public IP. It does not change the IP; it aligns everything around it.
   the failure and recovery command (for example `dns-restore` and the
   retained backup) and cannot guarantee the OS accepted the change.
 
+- Windows named-pipe IPC enforces an explicit client token check before
+  reading a request (BUG-108): SYSTEM, an enabled Administrators group, or an
+  enabled INTERACTIVE group SID (S-1-5-4) are admitted (interactive-user
+  parity); disabled or deny-only entries do not count and token query failures
+  fail closed. The pipe DACL still limits local access to
+  SYSTEM/Administrators/interactive users and rejects remote clients.
 - The daemon takes an exclusive lock on the product-wide fixed path
   `/run/<slug>/daemon.lock` before opening DNS, initializing firewall state,
   capturing or changing timezone state, applying rules, or binding the IPC
@@ -244,10 +250,11 @@ public IP. It does not change the IP; it aligns everything around it.
   `/run/<slug>` is created by the service's `RuntimeDirectory` or, in tests,
   by the test's private `/run` namespace; a direct/manual startup creates it
   relative to `/run` via `mkdirat` under a temporary `umask(0)` (mode
-  exactly 0750) when missing. An existing directory is opened with
+  exactly 0755) when missing. An existing directory is opened with
   `O_DIRECTORY|O_NOFOLLOW` and must be owned by root or the daemon user and
-  have no special bits; an owned `0755` directory is migrated to `0750` with
-  `fchmod`, and group write or any access for others is then rejected;
+  have no special bits; an owned legacy `0750` directory is migrated to `0755`
+  with `fchmod`, and any other mode is rejected (0755 is reachable but not
+  writable by other local users);
   otherwise startup fails before any lock state with a recovery hint. The
   lock file is opened with `openat` relative to that validated directory fd
   with `O_CREAT|O_RDWR|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK` under a temporary
@@ -262,7 +269,7 @@ public IP. It does not change the IP; it aligns everything around it.
   the directory (`/proc/self/fd/N/.<slug>-sock-<pid>-<random>`), captures the
   temp path inode with `fstatat` immediately after bind (not the socket fd's
   sockfs inode) behind a `have_ours` guard so failure cleanup never compares
-  uninitialized identity, `fchmod` 0660, listens, then publishes atomically
+  uninitialized identity, `fchmod` 0666, listens, then publishes atomically
   with `renameat2(RENAME_NOREPLACE)` when absent or `RENAME_EXCHANGE` over a
   stale socket; cooperating calls serialize on a nonblocking exclusive
   directory flock. Temp and published paths are re-verified against the
@@ -282,7 +289,7 @@ public IP. It does not change the IP; it aligns everything around it.
   runtime dir fd open through acquisition, re-anchoring the lock path with
   `fstatat` after `flock` (type/dev/ino/nlink/owner/mode against the locked
   fd), performing full metadata checks after `fchmod`, and migrating legacy
-  0755 dirs and 0640/0660/0400/0200 locks; it fails closed with `MW_ERR_IO`
+  0750 dirs and 0640/0660/0400/0200 locks; it fails closed with `MW_ERR_IO`
   when the runtime dir/lock cannot be created, opened, validated or acquired
   (no unlocked fallback), and refuses with `MW_ERR_BUSY` while a live daemon
   holds it. Every
@@ -333,8 +340,8 @@ public IP. It does not change the IP; it aligns everything around it.
   no key material exists in the daemon and the resolver enforces no site
   policy. What this does not cover: the passphrase travels hex-encoded over the
   local IPC socket (the daemon authenticates the peer uid against
-  `/etc/<slug>/users.conf` / `--users` before parsing, TD2; socket mode
-  0660 in the `<slug>` group) and the daemon holds
+  `/etc/<slug>/users.conf` / `--users` before parsing, TD2; runtime dir 0755
+  and socket mode 0666 make the allow-list the sole gate) and the daemon holds
   the derived key in memory until it locks, so a privileged attacker on the
   host, or one who can read the daemon's memory, is outside its protection. A
   forgotten passphrase means the history cannot be recovered.

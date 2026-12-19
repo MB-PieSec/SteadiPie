@@ -503,7 +503,7 @@ int main(int argc, char **argv)
             MW_CHECK(snprintf(rt_paths[i], 256, "%s%s", dir, rt_names[i]) > 0);
         }
 
-        /* Restrictive umask direct startup still creates 0750 and works,
+        /* Restrictive umask direct startup still creates 0755 and works,
          * with a 0600 lock that a clean exit leaves behind for reuse. */
         MW_CHECK(access(run_dir, F_OK) != 0);
         pid2 = start_daemon_extra(rt_sock, rt_log, rt_prof, rt_rules, rt_apps,
@@ -513,7 +513,7 @@ int main(int argc, char **argv)
             MW_CHECK(wait_listen(rt_sock));
             MW_CHECK(status(rt_sock, &reply) == 1);
             MW_CHECK(stat(run_dir, &st) == 0 && S_ISDIR(st.st_mode));
-            MW_CHECK((st.st_mode & 0777) == 0750);
+            MW_CHECK((st.st_mode & 0777) == 0755);
             MW_CHECK(stat(lock_file, &st) == 0 && S_ISREG(st.st_mode));
             MW_CHECK((st.st_mode & 0777) == 0600 && st.st_nlink == 1);
             (void)kill(pid2, SIGTERM);
@@ -556,10 +556,10 @@ int main(int argc, char **argv)
                                     "cannot prepare runtime directory");
         MW_CHECK(unlink(run_dir) == 0);
 
-        /* Group-writable or other-accessible runtime dirs are rejected. */
-        MW_CHECK(mkdir(run_dir, 0750) == 0);
+        /* Non-0755 runtime dirs (group/lockdown/world-writable) are rejected. */
+        MW_CHECK(mkdir(run_dir, 0755) == 0);
         {
-            static const mode_t bad_modes[] = { 0770, 0705, 0777 };
+            static const mode_t bad_modes[] = { 0700, 0770, 0705, 0777 };
             size_t mi;
 
             for (mi = 0; mi < sizeof bad_modes / sizeof bad_modes[0]; mi++) {
@@ -569,7 +569,7 @@ int main(int argc, char **argv)
                     rt_cfg, rt_err, "cannot prepare runtime directory");
             }
         }
-        MW_CHECK(chmod(run_dir, 0750) == 0);
+        MW_CHECK(chmod(run_dir, 0755) == 0);
 
         /* Lock path symlink, FIFO and directory are rejected without hang. */
         {
@@ -661,7 +661,7 @@ int main(int argc, char **argv)
     }
 
     /* Upgrade/migration and restrictive-umask checks for the runtime dir and
-     * lock. Older builds left 0640/0660 locks and 0755 runtime dirs. */
+     * lock. Older builds left 0640/0660 locks. */
     {
         char run_dir[64], lock_file[96];
         char mig_sock[256], mig_log[256], mig_prof[256], mig_rules[256];
@@ -688,8 +688,8 @@ int main(int argc, char **argv)
 
             (void)unlink(lock_file);
             (void)rmdir(run_dir);
-            MW_CHECK(mkdir(run_dir, 0750) == 0);
-            MW_CHECK(chmod(run_dir, 0750) == 0);
+            MW_CHECK(mkdir(run_dir, 0755) == 0);
+            MW_CHECK(chmod(run_dir, 0755) == 0);
             fd = open(lock_file, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
             MW_CHECK(fd >= 0);
             if (fd < 0)
@@ -712,7 +712,7 @@ int main(int argc, char **argv)
             MW_CHECK(rmdir(run_dir) == 0);
         }
 
-        /* Fresh creation under a restrictive umask still yields 0750 + 0600. */
+        /* Fresh creation under a restrictive umask still yields 0755 + 0600. */
         MW_CHECK(access(run_dir, F_OK) != 0);
         {
             pid_t pid2 = start_daemon_extra(mig_sock, mig_log, mig_prof, mig_rules,
@@ -725,7 +725,7 @@ int main(int argc, char **argv)
                 MW_CHECK(wait_listen(mig_sock));
                 MW_CHECK(status(mig_sock, &reply) == 1);
                 MW_CHECK(stat(run_dir, &st) == 0 && S_ISDIR(st.st_mode) &&
-                         (st.st_mode & 0777) == 0750);
+                         (st.st_mode & 0777) == 0755);
                 MW_CHECK(stat(lock_file, &st) == 0 && S_ISREG(st.st_mode) &&
                          (st.st_mode & 0777) == 0600);
                 (void)kill(pid2, SIGTERM);
@@ -736,9 +736,9 @@ int main(int argc, char **argv)
         MW_CHECK(unlink(lock_file) == 0);
         MW_CHECK(rmdir(run_dir) == 0);
 
-        /* A previous 0755 runtime dir migrates to 0750 on startup. */
-        MW_CHECK(mkdir(run_dir, 0755) == 0);
-        MW_CHECK(chmod(run_dir, 0755) == 0);
+        /* A previous group-gated 0750 runtime dir migrates to 0755. */
+        MW_CHECK(mkdir(run_dir, 0750) == 0);
+        MW_CHECK(chmod(run_dir, 0750) == 0);
         {
             pid_t pid2 = start_daemon_extra(mig_sock, mig_log, mig_prof, mig_rules,
                                             mig_apps, mig_hist, mig_cfg, NULL, 0,
@@ -750,7 +750,7 @@ int main(int argc, char **argv)
                 MW_CHECK(wait_listen(mig_sock));
                 MW_CHECK(status(mig_sock, &reply) == 1);
                 MW_CHECK(stat(run_dir, &st) == 0 && S_ISDIR(st.st_mode) &&
-                         (st.st_mode & 0777) == 0750);
+                         (st.st_mode & 0777) == 0755);
                 (void)kill(pid2, SIGTERM);
                 MW_CHECK(waitpid(pid2, &wst, 0) == pid2);
                 MW_CHECK(WIFEXITED(wst) && WEXITSTATUS(wst) == 0);
@@ -778,7 +778,7 @@ int main(int argc, char **argv)
         (void)snprintf(run_dir, sizeof run_dir, "/run/%s", MW_PRODUCT_SLUG);
         (void)snprintf(lock_file, sizeof lock_file, "/run/%s/daemon.lock",
                        MW_PRODUCT_SLUG);
-        if (mkdir(run_dir, 0750) != 0 && errno != EEXIST)
+        if (mkdir(run_dir, 0755) != 0 && errno != EEXIST)
             MW_CHECK(0);
         lock_fd = open(lock_file, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
         MW_CHECK(lock_fd >= 0);
@@ -914,7 +914,7 @@ int main(int argc, char **argv)
 
         (void)snprintf(run_dir, sizeof run_dir, "/run/%s", MW_PRODUCT_SLUG);
         MW_CHECK(stat(run_dir, &st) == 0 && S_ISDIR(st.st_mode));
-        MW_CHECK((st.st_mode & 0777) == 0750);
+        MW_CHECK((st.st_mode & 0777) == 0755);
     }
 
     /* A subscribed connection remains owned by the poll loop after its ack;
@@ -2617,7 +2617,7 @@ int main(int argc, char **argv)
     {
         struct stat st;
         MW_CHECK(stat(socket_path, &st) == 0);
-        MW_CHECK((st.st_mode & 0777) == 0660);
+        MW_CHECK((st.st_mode & 0777) == 0666);
     }
     /* The daemon lock is product-wide, so stop the main instance before
      * starting the alternate-socket peer-authorization fixtures. */

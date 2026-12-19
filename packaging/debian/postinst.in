@@ -1,16 +1,12 @@
 #!/bin/sh
-# @MW_PRODUCT_NAME@ maintainer script: create the IPC socket group and
-# restart an already-running service so a new binary, unit or
-# /etc/@MW_PRODUCT_SLUG@/users.conf takes effect (BUG-106). A fresh
-# install is never enabled or started here — enabling the service (and
-# thus arming anything) stays a deliberate operator action.
+# @MW_PRODUCT_NAME@ maintainer script: restart an already-running service so
+# a new binary, unit or /etc/@MW_PRODUCT_SLUG@/users.conf takes effect
+# (BUG-106). A fresh install is never enabled or started here — enabling the
+# service (and thus arming anything) stays a deliberate operator action.
 set -e
 
 case "$1" in
   configure|abort-upgrade|abort-remove|abort-deinstall)
-    if command -v systemd-sysusers >/dev/null 2>&1; then
-        systemd-sysusers @MW_PRODUCT_SLUG@.conf >/dev/null 2>&1 || true
-    fi
     if command -v systemctl >/dev/null 2>&1; then
         systemctl daemon-reload >/dev/null 2>&1 || true
         systemctl try-restart @MW_PRODUCT_SLUG@.service >/dev/null 2>&1 || true

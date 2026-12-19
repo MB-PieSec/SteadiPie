@@ -78,9 +78,10 @@ logrotate snippet in `/etc/logrotate.d/steadipie`, and the docs under
 Before enabling the service, authorize your user for the daemon socket:
 copy `/etc/steadipie/users.conf.example` to `/etc/steadipie/users.conf`,
 add your uid (`id -u`), keep the file root-owned and not group/world-
-writable, and add yourself to the socket group (`sudo usermod -aG
-steadipie <user>`, then log out and back in). Restart the service after
-changing `users.conf` — it is read once at startup.
+writable. No socket group membership is needed: the daemon socket is
+reachable by any local user and the uid allow-list is checked on every
+connection before parsing. Restart the service after changing `users.conf`
+— it is read once at startup.
 
 The unit always passes `--kill-switch` and reads `MW_DAEMON_ARGS` from
 `/etc/steadipie/daemon.conf`. Create that file (root-owned) before enabling,
