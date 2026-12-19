@@ -3,10 +3,33 @@
 #include "mw_test.h"
 #include <mw/eventlog.h>
 #include <mw/log.h>
+#include <errno.h>
+#include <signal.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
+
+/* Fault injection for pread calls from mw_eventlog_tail/read: first call
+ * reports EINTR, later calls return short reads (BUG-128). */
+ssize_t __real_pread(int fd, void *buf, size_t count, off_t offset);
+static int pread_fault;
+static int pread_injected;
+
+ssize_t __wrap_pread(int fd, void *buf, size_t count, off_t offset)
+{
+    if (pread_fault) {
+        if (!pread_injected) {
+            pread_injected = 1;
+            errno = EINTR;
+            return -1;
+        }
+        if (count > 1)
+            count = count > 2 ? count / 2 : 1;
+    }
+    return __real_pread(fd, buf, count, offset);
+}
 
 static char test_log[512];
 static char test_partial[512];
@@ -54,6 +77,20 @@ int main(void)
                  MW_ERR_INVALID);
         MW_CHECK(mw_eventlog_write(log, MW_LOG_INFO, "line1\rline2") ==
                  MW_ERR_INVALID);
+        /* BUG-124: embedded NUL is invalid (never a silent truncation), and
+         * an overlong message containing a newline reports INVALID before
+         * the RANGE check. */
+        MW_CHECK(mw_eventlog_write(log, MW_LOG_INFO, "a%cb", 0) ==
+                 MW_ERR_INVALID);
+        {
+            char over[600];
+
+            memset(over, 'x', sizeof over - 1);
+            over[550] = '\n'; /* past MW_EVENTLOG_LINE_MAX: still INVALID */
+            over[sizeof over - 1] = '\0';
+            MW_CHECK(mw_eventlog_write(log, MW_LOG_INFO, "%s", over) ==
+                     MW_ERR_INVALID);
+        }
         MW_CHECK(stat(TEST_LOG, &after) == 0);
         MW_CHECK(before.st_size == after.st_size);
     }
@@ -248,9 +285,8 @@ int main(void)
         MW_CHECK(strcmp(tbuf, "line2\n") == 0);
         mw_eventlog_close(log);
 
-        /* The window begins on the newline that terminated a cut older line:
-         * that newline belongs to the partial line and must not become a
-         * returned empty complete line. */
+        /* The newest unterminated "bbb" is ignored; the earlier complete
+         * line still fits and is returned (BUG-126). */
         f = fopen(TEST_PARTIAL, "w");
         MW_CHECK(f != NULL);
         if (f) {
@@ -259,7 +295,8 @@ int main(void)
         }
         MW_CHECK(mw_eventlog_open(TEST_PARTIAL, &log) == MW_OK);
         MW_CHECK(mw_eventlog_tail(log, tbuf, 5, &used) == MW_OK);
-        MW_CHECK(used == 0 && tbuf[0] == '\0');
+        MW_CHECK(used == strlen("aaa\n"));
+        MW_CHECK(strcmp(tbuf, "aaa\n") == 0);
         mw_eventlog_close(log);
 
         /* More cut-newline boundaries: a 5-byte window ending at the final
@@ -278,6 +315,95 @@ int main(void)
         MW_CHECK(mw_eventlog_tail(log, tbuf, 4, &used) == MW_OK);
         MW_CHECK(used == 0 && tbuf[0] == '\0');
         mw_eventlog_close(log);
+
+        /* BUG-126: an unterminated newest line larger than the window must
+         * not hide earlier complete lines. */
+        f = fopen(TEST_PARTIAL, "w");
+        MW_CHECK(f != NULL);
+        if (f) {
+            int i;
+
+            fputs("first\nsecond\n", f);
+            for (i = 0; i < 1000; i++)
+                fputs("z", f);
+            fclose(f);
+        }
+        MW_CHECK(mw_eventlog_open(TEST_PARTIAL, &log) == MW_OK);
+        MW_CHECK(mw_eventlog_tail(log, tbuf, 32, &used) == MW_OK);
+        MW_CHECK(used == strlen("first\nsecond\n"));
+        MW_CHECK(strcmp(tbuf, "first\nsecond\n") == 0);
+        mw_eventlog_close(log);
+
+        /* BUG-128: EINTR and short pread reads are retried until the full
+         * window is read. */
+        f = fopen(TEST_PARTIAL, "w");
+        MW_CHECK(f != NULL);
+        if (f) {
+            fputs("alpha\nbeta\n", f);
+            fclose(f);
+        }
+        MW_CHECK(mw_eventlog_open(TEST_PARTIAL, &log) == MW_OK);
+        pread_fault = 1;
+        pread_injected = 0;
+        MW_CHECK(mw_eventlog_tail(log, tbuf, sizeof tbuf, &used) == MW_OK);
+        MW_CHECK(used == strlen("alpha\nbeta\n"));
+        MW_CHECK(strcmp(tbuf, "alpha\nbeta\n") == 0);
+        MW_CHECK(pread_injected == 1);
+        {
+            char rbuf[128];
+            uint64_t next = 0;
+
+            MW_CHECK(mw_eventlog_read(log, 0, rbuf, sizeof rbuf, &used,
+                                      &next) == MW_OK);
+            MW_CHECK(used == strlen("alpha\nbeta\n") && next == 11);
+            MW_CHECK(strcmp(rbuf, "alpha\nbeta\n") == 0);
+        }
+        pread_fault = 0;
+        mw_eventlog_close(log);
+
+        /* BUG-125: a short write followed by a write error must truncate the
+         * partial record back off EOF so the next append stays its own line. */
+        {
+            struct rlimit old_lim, lim;
+            struct sigaction sa, old_sa;
+            char chk[1024];
+            size_t got;
+            FILE *rf;
+
+            f = fopen(TEST_PARTIAL, "w");
+            MW_CHECK(f != NULL);
+            if (f) {
+                fputs("one\n", f);
+                fclose(f);
+            }
+            MW_CHECK(mw_eventlog_open(TEST_PARTIAL, &log) == MW_OK);
+            MW_CHECK(getrlimit(RLIMIT_FSIZE, &old_lim) == 0);
+            lim = old_lim;
+            lim.rlim_cur = 5; /* existing 4 bytes: only a 1-byte partial fits */
+            memset(&sa, 0, sizeof sa);
+            sa.sa_handler = SIG_IGN;
+            sigemptyset(&sa.sa_mask);
+            MW_CHECK(sigaction(SIGXFSZ, &sa, &old_sa) == 0);
+            MW_CHECK(setrlimit(RLIMIT_FSIZE, &lim) == 0);
+            MW_CHECK(mw_eventlog_write(log, MW_LOG_INFO,
+                                       "second entry that cannot fit") ==
+                     MW_ERR_IO);
+            MW_CHECK(setrlimit(RLIMIT_FSIZE, &old_lim) == 0);
+            MW_CHECK(sigaction(SIGXFSZ, &old_sa, NULL) == 0);
+            MW_CHECK(stat(TEST_PARTIAL, &st) == 0 && st.st_size == 4);
+            MW_CHECK(mw_eventlog_write(log, MW_LOG_INFO, "after") == MW_OK);
+            mw_eventlog_close(log);
+            rf = fopen(TEST_PARTIAL, "r");
+            MW_CHECK(rf != NULL);
+            if (rf) {
+                got = fread(chk, 1, sizeof chk - 1, rf);
+                chk[got] = '\0';
+                fclose(rf);
+                MW_CHECK(strstr(chk, "second") == NULL);
+                MW_CHECK(strstr(chk, " INFO  after\n") != NULL);
+                MW_CHECK(chk[0] != '\0' && chk[got - 1] == '\n');
+            }
+        }
         unlink(TEST_PARTIAL);
     }
 

@@ -55,6 +55,8 @@ add_test(NAME leakcheck COMMAND test_leakcheck)
 
 add_executable(test_eventlog test_eventlog.c)
 target_link_libraries(test_eventlog PRIVATE mw_common mw_hardening)
+# Fault injection for EINTR/short pread retry coverage (BUG-128).
+target_link_options(test_eventlog PRIVATE -Wl,--wrap=pread)
 target_compile_definitions(test_eventlog PRIVATE
     MW_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}")
 add_test(NAME eventlog COMMAND test_eventlog)

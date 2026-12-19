@@ -47,6 +47,28 @@ static mw_err write_all(int fd, const char *buf, size_t len)
     return MW_OK;
 }
 
+/* Reads up to len bytes at off, retrying EINTR and continuing after a short
+ * non-EOF read (BUG-128). Returns bytes read (0 at true EOF) or -1 on error. */
+static ssize_t pread_full(int fd, void *buf, size_t len, off_t off)
+{
+    size_t done = 0;
+
+    while (done < len) {
+        ssize_t n = pread(fd, (char *)buf + done, len - done,
+                          off + (off_t)done);
+
+        if (n < 0) {
+            if (errno == EINTR)
+                continue;
+            return -1;
+        }
+        if (n == 0)
+            break;
+        done += (size_t)n;
+    }
+    return (ssize_t)done;
+}
+
 mw_err mw_eventlog_open(const char *path, mw_eventlog **out)
 {
     mw_eventlog *log;
@@ -86,19 +108,54 @@ mw_err mw_eventlog_write(mw_eventlog *log, mw_log_level level,
     char stamp[32];
     struct tm tm;
     time_t now;
-    va_list ap;
+    va_list ap, ap2;
     int n;
 
     if (!log || !fmt)
         return MW_ERR_INVALID;
 
     va_start(ap, fmt);
+    va_copy(ap2, ap);
     n = vsnprintf(msg, sizeof msg, fmt, ap);
     va_end(ap);
-    if (n < 0 || (size_t)n >= sizeof msg)
-        return MW_ERR_RANGE; /* refuse to log a silently truncated entry */
-    if (strpbrk(msg, "\r\n"))
-        return MW_ERR_INVALID; /* one API write must be one record */
+    if (n < 0) {
+        va_end(ap2);
+        return MW_ERR_RANGE;
+    }
+    {
+        size_t written = (size_t)n >= sizeof msg ? sizeof msg - 1 : (size_t)n;
+        int overlong = (size_t)n >= sizeof msg;
+        const char *check = msg;
+        char *full = NULL;
+        size_t check_len = written;
+        mw_err rc;
+
+        /* Check record-boundary bytes before the length refusal (BUG-124):
+         * a newline/CR (even in an overlong message) is MW_ERR_INVALID, and
+         * an embedded NUL must not silently shorten the record. Format the
+         * full overlong output once more so a newline past the stack buffer
+         * still wins over MW_ERR_RANGE. */
+        if (overlong) {
+            full = malloc((size_t)n + 1);
+            if (full) {
+                (void)vsnprintf(full, (size_t)n + 1, fmt, ap2);
+                check = full;
+                check_len = (size_t)n;
+            }
+        }
+        va_end(ap2);
+        if (memchr(check, '\0', check_len) != NULL ||
+            memchr(check, '\n', check_len) != NULL ||
+            memchr(check, '\r', check_len) != NULL)
+            rc = MW_ERR_INVALID; /* one API write must be one record */
+        else if (overlong)
+            rc = MW_ERR_RANGE; /* refuse to log a silently truncated entry */
+        else
+            rc = MW_OK;
+        free(full);
+        if (rc != MW_OK)
+            return rc;
+    }
 
     now = time(NULL);
     if (!gmtime_r(&now, &tm))
@@ -110,13 +167,59 @@ mw_err mw_eventlog_write(mw_eventlog *log, mw_log_level level,
                  msg);
     if (n < 0 || (size_t)n >= sizeof line)
         return MW_ERR_RANGE;
-    return write_all(log->fd, line, (size_t)n);
+    /* A short write followed by an error must not leave half a record at
+     * EOF for the next append to merge into (BUG-125). Single-writer log:
+     * remember the pre-append end and truncate back to it on failure. */
+    {
+        off_t start = lseek(log->fd, 0, SEEK_END);
+        mw_err rc;
+
+        if (start < 0)
+            return MW_ERR_IO;
+        rc = write_all(log->fd, line, (size_t)n);
+        if (rc != MW_OK) {
+            if (ftruncate(log->fd, start) != 0)
+                return MW_ERR_IO;
+        }
+        return rc;
+    }
+}
+
+/* Returns the offset just past the file's last newline (0 when none), read
+ * backwards in chunks so an unterminated newest line longer than the tail
+ * buffer cannot hide earlier complete lines (BUG-126). */
+static mw_err find_last_line_end(int fd, off_t end, off_t *line_end)
+{
+    char scan[512];
+    off_t pos = end;
+
+    *line_end = 0;
+    while (pos > 0) {
+        size_t chunk = pos < (off_t)sizeof scan ? (size_t)pos : sizeof scan;
+        off_t off = pos - (off_t)chunk;
+        ssize_t got = pread_full(fd, scan, chunk, off);
+        ssize_t i;
+
+        if (got < 0)
+            return MW_ERR_IO;
+        if (got == 0)
+            break;
+        for (i = got; i > 0; i--) {
+            if (scan[i - 1] == '\n') {
+                *line_end = off + (off_t)i;
+                return MW_OK;
+            }
+        }
+        pos = off;
+    }
+    return MW_OK;
 }
 
 mw_err mw_eventlog_tail(mw_eventlog *log, char *buf, size_t buf_size,
                         size_t *used)
 {
     off_t end;
+    off_t lines_end;
     off_t start_off;
     size_t take;
     ssize_t got;
@@ -131,12 +234,16 @@ mw_err mw_eventlog_tail(mw_eventlog *log, char *buf, size_t buf_size,
     end = lseek(log->fd, 0, SEEK_END);
     if (end < 0)
         return MW_ERR_IO;
-    take = (size_t)end > buf_size - 1 ? buf_size - 1 : (size_t)end;
+    if (find_last_line_end(log->fd, end, &lines_end) != MW_OK)
+        return MW_ERR_IO;
+    if (lines_end <= 0)
+        return MW_OK; /* no complete line yet */
+    take = lines_end > (off_t)(buf_size - 1) ? buf_size - 1 : (size_t)lines_end;
     if (take == 0)
         return MW_OK;
-    start_off = end - (off_t)take;
+    start_off = lines_end - (off_t)take;
 
-    got = pread(log->fd, buf, take, start_off);
+    got = pread_full(log->fd, buf, take, start_off);
     if (got < 0)
         return MW_ERR_IO;
     if (got == 0) {
@@ -162,7 +269,7 @@ mw_err mw_eventlog_tail(mw_eventlog *log, char *buf, size_t buf_size,
      * stays intact and a cut newline cannot become a bogus empty line. */
     if (start_off > 0 && got > 0) {
         char prev = '\0';
-        ssize_t pn = pread(log->fd, &prev, 1, start_off - 1);
+        ssize_t pn = pread_full(log->fd, &prev, 1, start_off - 1);
 
         if (pn != 1)
             return MW_ERR_IO;
@@ -207,7 +314,7 @@ mw_err mw_eventlog_read(mw_eventlog *log, uint64_t start, char *buf,
 
     left = (size_t)end - (size_t)start;
     take = left > buf_size ? buf_size : left;
-    got = pread(log->fd, buf, take, (off_t)start);
+    got = pread_full(log->fd, buf, take, (off_t)start);
     if (got < 0)
         return MW_ERR_IO;
     if (got == 0)
