@@ -532,7 +532,9 @@ static void log_durability_warning(struct daemon *d, const char *what,
         log_line(d, MW_LOG_WARN, "%s: %s", what, mw_strerror(rc));
 }
 
-static void save_config(struct daemon *d);
+static mw_err save_config(struct daemon *d);
+static int persist_config_reply(struct daemon *d, mw_ipc_conn *conn,
+                                uint64_t id);
 static mw_err tz_restore_logged(struct daemon *d, const char *why);
 static void tz_follow_profile(struct daemon *d, const char *why);
 
@@ -1136,7 +1138,8 @@ static void handle_settings(struct daemon *d, mw_ipc_conn *conn,
     log_line(d, MW_LOG_INFO,
              "settings changed over ipc: %zu endpoint(s), interval %llu s",
              d->endpoint_count, (unsigned long long)interval);
-    save_config(d);
+    if (!persist_config_reply(d, conn, id))
+        return;
     reply_ok(d, conn, id);
 }
 
@@ -1271,7 +1274,8 @@ static void handle_kill_switch_settings(struct daemon *d, mw_ipc_conn *conn,
              "kill switch settings changed over ipc: enabled=%llu, pins=%zu,"
              " exempt=%zu", (unsigned long long)enabled, cfg.pin_count,
              cfg.exempt_count);
-    save_config(d);
+    if (!persist_config_reply(d, conn, id))
+        return;
     reply_ok(d, conn, id);
 }
 
@@ -1306,7 +1310,8 @@ static void handle_reconnect_settings(struct daemon *d, mw_ipc_conn *conn,
     log_line(d, MW_LOG_INFO,
              "reconnect command changed over ipc: enabled=%llu, %llu arg(s)",
              (unsigned long long)enabled, (unsigned long long)count);
-    save_config(d);
+    if (!persist_config_reply(d, conn, id))
+        return;
     reply_ok(d, conn, id);
 }
 
@@ -2163,9 +2168,10 @@ static void handle_set_browser_mode(struct daemon *d, mw_ipc_conn *conn,
         return;
     }
     d->browser_mode = (int)mode;
-    save_config(d);
     log_line(d, MW_LOG_INFO, "browser mode changed over ipc: %llu",
              (unsigned long long)mode);
+    if (!persist_config_reply(d, conn, id))
+        return;
     reply_ok(d, conn, id);
 }
 
@@ -2420,7 +2426,7 @@ static void tz_persist(struct daemon *d)
                    d->tz.original);
     (void)snprintf(d->tz_saved_applied, sizeof d->tz_saved_applied, "%s",
                    d->tz.applied);
-    save_config(d);
+    (void)save_config(d);
 }
 
 /* Reverts an applied zone and persists the result. Returns MW_OK also when
@@ -2545,7 +2551,6 @@ static void handle_tz_settings(struct daemon *d, mw_ipc_conn *conn,
         d->tz_revert_on_exit = (int)revert;
     if (have_follow)
         d->tz_follow_profile = (int)follow;
-    save_config(d);
     log_line(d, MW_LOG_INFO,
              "timezone settings changed over ipc: revert_on_exit %s, "
              "follow_profile %s",
@@ -2553,6 +2558,8 @@ static void handle_tz_settings(struct daemon *d, mw_ipc_conn *conn,
              d->tz_follow_profile ? "on" : "off");
     if (have_follow && follow)
         tz_follow_profile(d, "tz-settings");
+    if (!persist_config_reply(d, conn, id))
+        return;
     reply_ok(d, conn, id);
 }
 
@@ -4177,16 +4184,25 @@ static void load_config(struct daemon *d, int flags_interval,
 }
 
 /* Rewrites config_path with the current settings. A failure is logged, never
- * fatal: saving must not stop the daemon from protecting. */
-static void save_config(struct daemon *d)
+ * fatal: saving must not stop the daemon from protecting. Returns MW_OK when
+ * written (or when no config path is configured), MW_ERR_DURABILITY when the
+ * file was replaced but its durability was not confirmed, or the pre-commit
+ * error so IPC handlers can tell the caller the settings were not persisted
+ * (BUG-127). */
+static mw_err save_config(struct daemon *d)
 {
     mw_config *cfg = NULL;
     char nbuf[32];
     size_t i;
     mw_err rc;
 
-    if (!d->config_path[0] || mw_config_new(&cfg) != MW_OK)
-        return;
+    if (!d->config_path[0])
+        return MW_OK;
+    if (mw_config_new(&cfg) != MW_OK) {
+        log_line(d, MW_LOG_ERROR, "cannot save settings to %s: out of memory",
+                 d->config_path);
+        return MW_ERR_NOMEM;
+    }
 
     (void)snprintf(nbuf, sizeof nbuf, "%zu", d->endpoint_count);
     (void)mw_config_set(cfg, "endpoint_count", nbuf);
@@ -4276,11 +4292,26 @@ static void save_config(struct daemon *d)
 
     rc = mw_config_save(d->config_path, cfg);
     if (!mw_err_committed(rc))
-        log_line(d, MW_LOG_ERROR, "cannot save settings to %s",
-                 d->config_path);
+        log_line(d, MW_LOG_ERROR, "cannot save settings to %s: %s",
+                 d->config_path, mw_strerror(rc));
     else
         log_durability_warning(d, "settings", rc);
     mw_config_free(cfg);
+    return rc;
+}
+
+/* Saves settings for an IPC handler and replies on a pre-commit failure, so
+ * success is only reported when the settings reached disk (BUG-127). Returns
+ * 1 when the caller should reply ok (including durability-warning commits). */
+static int persist_config_reply(struct daemon *d, mw_ipc_conn *conn,
+                                uint64_t id)
+{
+    mw_err rc = save_config(d);
+
+    if (mw_err_committed(rc))
+        return 1;
+    reply_error(d, conn, id, "cannot save settings");
+    return 0;
 }
 
 
@@ -4870,7 +4901,8 @@ static void handle_dns_settings(struct daemon *d, mw_ipc_conn *conn,
             reply_dns_error(d, conn, id, "cannot stop dns forwarder");
             return;
         }
-        save_config(d);
+        if (!persist_config_reply(d, conn, id))
+            return;
         reply_ok(d, conn, id);
         return;
     }
@@ -4892,7 +4924,8 @@ static void handle_dns_settings(struct daemon *d, mw_ipc_conn *conn,
         reply_dns_error(d, conn, id, "cannot change dns settings");
         return;
     }
-    save_config(d);
+    if (!persist_config_reply(d, conn, id))
+        return;
     reply_ok(d, conn, id);
 }
 
@@ -4929,7 +4962,10 @@ static mw_err set_geo_runtime(struct daemon *d, int mode, const char *url,
 
 static void reply_geo_settings(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
 {
-    char buf[MW_GEO_URL_MAX * 2 + 512];
+    /* Both strings max out at 256 bytes and every escaped byte is at most two
+     * bytes, so 2*max + 2 (NUL) covers the worst case; the JSON scaffolding
+     * adds well under a hundred bytes (BUG-134). */
+    char buf[2 * (MW_GEO_URL_MAX * 2 + MW_GEO_PATH_MAX * 2) + 256];
     size_t used;
     int n;
 
@@ -4992,7 +5028,8 @@ static void handle_geo_settings(struct daemon *d, mw_ipc_conn *conn,
         reply_error(d, conn, id, "cannot change geo source");
         return;
     }
-    save_config(d);
+    if (!persist_config_reply(d, conn, id))
+        return;
     reply_ok(d, conn, id);
 }
 
@@ -5077,7 +5114,8 @@ static void handle_reputation_settings(struct daemon *d, mw_ipc_conn *conn,
     log_line(d, MW_LOG_INFO,
              "reputation check changed over ipc: enabled=%llu, %llu source(s)",
              (unsigned long long)enabled, (unsigned long long)count);
-    save_config(d);
+    if (!persist_config_reply(d, conn, id))
+        return;
     reply_ok(d, conn, id);
     /* After the reply: fetching every source can take seconds, longer than
      * the client's 2 s IPC timeout, and the save must not look failed. The
@@ -5153,7 +5191,8 @@ static void handle_appearance_settings(struct daemon *d, mw_ipc_conn *conn,
              "appearance changed over ipc: theme=%d, accent=%d,"
              " reduce_motion=%d", d->ui_theme, d->ui_accent,
              d->ui_reduce_motion);
-    save_config(d);
+    if (!persist_config_reply(d, conn, id))
+        return;
     reply_ok(d, conn, id);
 }
 
@@ -5937,7 +5976,7 @@ int main(int argc, char **argv)
                          "timezone: restored %s left over from a previous run",
                          d.tz_saved_original);
                 d.tz_saved_applied[0] = '\0';
-                save_config(&d);
+                (void)save_config(&d);
             } else {
                 restored = 0;
                 log_line(&d, MW_LOG_ERROR,

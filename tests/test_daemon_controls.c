@@ -4,6 +4,7 @@
 #include "mw_test.h"
 #include "test_sandbox.h"
 #include <mw/branding.h>
+#include <mw/geo.h>
 #include <mw/history.h>
 #include <mw/ipc.h>
 #include <mw/json.h>
@@ -2001,6 +2002,44 @@ int main(int argc, char **argv)
         MW_CHECK(send_json(socket_path,
                            "{\"id\":44,\"cmd\":\"set-geo\",\"mode\":0,"
                            "\"url\":\"\",\"path\":\"\"}", 44, &reply) == 1);
+
+        /* BUG-134: maximum-length strings that each expand to 2x when JSON
+         * escaped must still fit the geo-settings reply. */
+        {
+            char big_url[MW_GEO_URL_MAX], big_path[MW_GEO_PATH_MAX];
+            char req[2048], *q;
+            const char *got_url, *got_path;
+
+            MW_CHECK(sizeof big_url == 256 && sizeof big_path == 256);
+            memset(big_url, '"', sizeof big_url - 1);
+            big_url[sizeof big_url - 1] = '\0';
+            memset(big_path, '\\', sizeof big_path - 1);
+            big_path[sizeof big_path - 1] = '\0';
+            q = req;
+            q += sprintf(q, "{\"id\":44,\"cmd\":\"set-geo\",\"mode\":0,"
+                            "\"url\":\"");
+            for (size_t gi = 0; big_url[gi]; gi++) {
+                *q++ = '\\';
+                *q++ = big_url[gi];
+            }
+            q += sprintf(q, "\",\"path\":\"");
+            for (size_t gi = 0; big_path[gi]; gi++) {
+                *q++ = '\\';
+                *q++ = big_path[gi];
+            }
+            (void)sprintf(q, "\"}");
+            MW_CHECK(send_json(socket_path, req, 44, &reply) == 1);
+            MW_CHECK(send_json(socket_path,
+                               "{\"id\":8,\"cmd\":\"geo-settings\"}",
+                               8, &reply) == 1);
+            got_url = mw_json_str(&reply, "url");
+            got_path = mw_json_str(&reply, "path");
+            MW_CHECK(got_url && strcmp(got_url, big_url) == 0);
+            MW_CHECK(got_path && strcmp(got_path, big_path) == 0);
+        }
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":44,\"cmd\":\"set-geo\",\"mode\":0,"
+                           "\"url\":\"\",\"path\":\"\"}", 44, &reply) == 1);
     }
 
     {
@@ -3718,6 +3757,57 @@ int main(int argc, char **argv)
             MW_CHECK(setenv("MW_FW_MOCK_STATE_FILE", old_state_val, 1) == 0);
         else
             MW_CHECK(unsetenv("MW_FW_MOCK_STATE_FILE") == 0);
+    }
+
+    /* BUG-127: a pre-commit config save failure must reject the settings
+     * command instead of replying success while disk is unchanged. */
+    {
+        char sf_cfg[512], sf_log[512], sf_buf[8192];
+        long len2;
+
+        MW_CHECK(snprintf(sf_cfg, sizeof sf_cfg, "%s/missing/settings.conf",
+                          dir) > 0);
+        MW_CHECK(snprintf(sf_log, sizeof sf_log, "%s/savefail.log", dir) > 0);
+        (void)unlink(socket_path);
+        (void)unlink(sf_log);
+        pid = start_daemon_with_config(socket_path, sf_log, profiles_path,
+                                       rules_path, apps_path, history_path,
+                                       sf_cfg);
+        MW_CHECK(pid > 0);
+        if (pid > 0) {
+            MW_CHECK(wait_listen(socket_path));
+            MW_CHECK(send_json(socket_path,
+                               "{\"id\":40,\"cmd\":\"set-settings\","
+                               "\"interval\":77,\"endpoint_count\":0}",
+                               40, &reply) == -1);
+            MW_CHECK_STR(mw_json_str(&reply, "error"),
+                         "cannot save settings");
+            MW_CHECK(send_json(socket_path,
+                               "{\"id\":47,\"cmd\":\"set-appearance\","
+                               "\"theme\":1,\"accent\":2,"
+                               "\"reduce_motion\":0}",
+                               47, &reply) == -1);
+            MW_CHECK(send_json(socket_path,
+                               "{\"id\":42,\"cmd\":\"set-reconnect\","
+                               "\"enabled\":0,\"argc\":0}",
+                               42, &reply) == -1);
+            MW_CHECK(send_json(socket_path,
+                               "{\"id\":44,\"cmd\":\"set-geo\","
+                               "\"mode\":0,\"url\":\"\",\"path\":\"\"}",
+                               44, &reply) == -1);
+            MW_CHECK(send_json(socket_path,
+                               "{\"id\":25,\"cmd\":\"tz-settings\","
+                               "\"revert_on_exit\":1}",
+                               25, &reply) == -1);
+            (void)kill(pid, SIGTERM);
+            MW_CHECK(waitpid(pid, &status_code, 0) == pid);
+            MW_CHECK(WIFEXITED(status_code) && WEXITSTATUS(status_code) == 0);
+            len2 = read_file(sf_log, sf_buf, sizeof sf_buf);
+            MW_CHECK(len2 > 0 &&
+                     strstr(sf_buf, "cannot save settings to") != NULL);
+        }
+        (void)unlink(socket_path);
+        (void)unlink(sf_log);
     }
 
 cleanup_outer:

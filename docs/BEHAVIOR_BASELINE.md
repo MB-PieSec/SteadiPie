@@ -652,6 +652,16 @@ Notation: fields are exact JSON keys. "req" = request; "rep" = reply beyond
 | `browser-status` | none | `mode` 0..3, `last_seen` epoch s, `contexts` count, `visits` count | |
 | `set-browser-mode` | `mode` 0..3 | none | `invalid browser mode`; saves config |
 
+All settings-mutating commands above (`set-settings`, `set-kill-switch`,
+`set-reconnect`, `set-browser-mode`, `set-dns`, `set-geo`, `set-reputation`,
+`set-appearance`, `tz-settings`) reply `cannot save settings` when the
+pre-commit config write fails, instead of reporting success with unchanged
+disk (a committed-with-warning `MW_ERR_DURABILITY` save still replies ok).
+In-memory/runtime changes already applied before that save failure are not
+rolled back by this error path; the daemon logs the save error. Timezone
+persistence from `tz-set`/`tz-restore` only logs a pre-commit save failure
+because the timezone change itself already succeeded.
+
 #### Site history (encrypted)
 
 | Command | Request | Reply | Notes |
