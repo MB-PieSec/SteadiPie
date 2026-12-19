@@ -22,6 +22,8 @@
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <stdarg.h>
+#include <sys/syscall.h>
 
 #ifndef MW_TEST_TMP_DIR
 #error "MW_TEST_TMP_DIR must be defined by CMake"
@@ -39,6 +41,36 @@ int __wrap_fchmod(int fd, mode_t mode)
         return -1;
     }
     return __real_fchmod(fd, mode);
+}
+
+/* renameat2 fault injection for the EOPNOTSUPP legacy fallback (BUG-121).
+ * ipc_linux.c is the only linked caller of the variadic syscall() wrapper. */
+long __real_syscall(long number, ...);
+static int mw_test_renameat2_errno;
+
+long __wrap_syscall(long number, ...)
+{
+    va_list ap;
+    int olddfd, newdfd;
+    const char *oldname, *newname;
+    unsigned flags;
+
+    if (number != SYS_renameat2) {
+        errno = ENOSYS;
+        return -1;
+    }
+    va_start(ap, number);
+    olddfd = va_arg(ap, int);
+    oldname = va_arg(ap, const char *);
+    newdfd = va_arg(ap, int);
+    newname = va_arg(ap, const char *);
+    flags = va_arg(ap, unsigned);
+    va_end(ap);
+    if (mw_test_renameat2_errno) {
+        errno = mw_test_renameat2_errno;
+        return -1;
+    }
+    return __real_syscall(number, olddfd, oldname, newdfd, newname, flags);
 }
 
 int __real_listen(int fd, int backlog);
@@ -425,6 +457,37 @@ int main(void)
                          after.st_ino == before.st_ino);
                 (void)close(sfd);
                 MW_CHECK(unlinkat(dfd, "daemon.sock", 0) == 0);
+            }
+
+            /* BUG-121: renameat2 EOPNOTSUPP must take the legacy fallback
+             * path and still publish a working listening socket. */
+            {
+                mw_ipc_server *fallback = NULL;
+                mw_ipc_conn *fc = NULL;
+                mw_ipc_conn *fp = NULL;
+
+                mw_test_renameat2_errno = EOPNOTSUPP;
+                MW_CHECK(mw_ipc_server_open_at(dfd, "fallback.sock", shown,
+                                               &fallback) == MW_OK);
+                mw_test_renameat2_errno = 0;
+                MW_CHECK(fallback != NULL);
+                if (fallback) {
+                    (void)snprintf(sock_path, sizeof sock_path,
+                                   "%s/fallback.sock", dpath);
+                    MW_CHECK(mw_ipc_client_connect(sock_path, &fc) == MW_OK);
+                    MW_CHECK(mw_ipc_server_accept(fallback, &fp) == MW_OK);
+                    MW_CHECK(mw_ipc_conn_send(fc, "fb", 2) == MW_OK);
+                    MW_CHECK(mw_ipc_conn_recv(fp, &body, &len) == MW_OK &&
+                             len == 2 && memcmp(body, "fb", 2) == 0);
+                    mw_ipc_conn_close(fc);
+                    mw_ipc_conn_close(fp);
+                    mw_ipc_server_close(fallback);
+                    MW_CHECK(fstatat(dfd, "fallback.sock", &st,
+                                     AT_SYMLINK_NOFOLLOW) != 0 &&
+                             errno == ENOENT);
+                }
+                (void)snprintf(sock_path, sizeof sock_path, "%s/daemon.sock",
+                               dpath);
             }
 
             /* The retained runtime-directory fd is close-on-exec: an exec'd

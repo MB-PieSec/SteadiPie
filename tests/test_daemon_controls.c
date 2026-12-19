@@ -3810,6 +3810,76 @@ int main(int argc, char **argv)
         (void)unlink(sf_log);
     }
 
+    /* BUG-107: daemon-created state, log and history files stay 0600 even
+     * with a permissive umask (002), independent of any socket-group egid. */
+    {
+        char p_sock[512], p_log[512], p_prof[512], p_rules[512], p_apps[512];
+        char p_hist[512], p_cfg[512];
+        struct stat st;
+        pid_t ppid;
+
+        MW_CHECK(snprintf(p_sock, sizeof p_sock, "%s/priv.sock", dir) > 0);
+        MW_CHECK(snprintf(p_log, sizeof p_log, "%s/priv.log", dir) > 0);
+        MW_CHECK(snprintf(p_prof, sizeof p_prof, "%s/priv-profiles.conf",
+                          dir) > 0);
+        MW_CHECK(snprintf(p_rules, sizeof p_rules, "%s/priv-rules.conf",
+                          dir) > 0);
+        MW_CHECK(snprintf(p_apps, sizeof p_apps, "%s/priv-apps.conf",
+                          dir) > 0);
+        MW_CHECK(snprintf(p_hist, sizeof p_hist, "%s/priv-history.bin",
+                          dir) > 0);
+        MW_CHECK(snprintf(p_cfg, sizeof p_cfg, "%s/priv-settings.conf",
+                          dir) > 0);
+        ppid = start_daemon_extra(p_sock, p_log, p_prof, p_rules, p_apps,
+                                  p_hist, p_cfg, NULL, 1, 0002);
+        MW_CHECK(ppid > 0);
+        if (ppid > 0) {
+            MW_CHECK(wait_listen(p_sock));
+            MW_CHECK(send_json(p_sock,
+                               "{\"id\":40,\"cmd\":\"set-settings\","
+                               "\"interval\":33,\"endpoint_count\":0}",
+                               40, &reply) == 1);
+            MW_CHECK(send_json(p_sock,
+                               "{\"id\":28,\"cmd\":\"set-profiles\","
+                               "\"profiles\":\"p1||US|follow-ip||\\n\"}",
+                               28, &reply) == 1);
+            MW_CHECK(send_json(p_sock,
+                               "{\"id\":48,\"cmd\":\"set-rules\","
+                               "\"rules\":\"site|example.org|block|\\n\"}",
+                               48, &reply) == 1);
+            MW_CHECK(send_json(p_sock,
+                               "{\"id\":30,\"cmd\":\"set-apps\","
+                               "\"apps\":\"browser|/bin/true||p1|0\\n\"}",
+                               30, &reply) == 1);
+            MW_CHECK(send_json(p_sock,
+                               "{\"id\":15,\"cmd\":\"create-history\","
+                               "\"passphrase_hex\":\"746573742070617373706872617365\"}",
+                               15, &reply) == 1);
+            MW_CHECK(stat(p_log, &st) == 0 && S_ISREG(st.st_mode) &&
+                     (st.st_mode & 0777) == 0600);
+            MW_CHECK(stat(p_cfg, &st) == 0 && S_ISREG(st.st_mode) &&
+                     (st.st_mode & 0777) == 0600);
+            MW_CHECK(stat(p_prof, &st) == 0 && S_ISREG(st.st_mode) &&
+                     (st.st_mode & 0777) == 0600);
+            MW_CHECK(stat(p_rules, &st) == 0 && S_ISREG(st.st_mode) &&
+                     (st.st_mode & 0777) == 0600);
+            MW_CHECK(stat(p_apps, &st) == 0 && S_ISREG(st.st_mode) &&
+                     (st.st_mode & 0777) == 0600);
+            MW_CHECK(stat(p_hist, &st) == 0 && S_ISREG(st.st_mode) &&
+                     (st.st_mode & 0777) == 0600);
+            (void)kill(ppid, SIGTERM);
+            MW_CHECK(waitpid(ppid, &status_code, 0) == ppid);
+            MW_CHECK(WIFEXITED(status_code) && WEXITSTATUS(status_code) == 0);
+        }
+        (void)unlink(p_sock);
+        (void)unlink(p_log);
+        (void)unlink(p_prof);
+        (void)unlink(p_rules);
+        (void)unlink(p_apps);
+        (void)unlink(p_hist);
+        (void)unlink(p_cfg);
+    }
+
 cleanup_outer:
     (void)unlink(socket_path);
     (void)unlink(log_path);

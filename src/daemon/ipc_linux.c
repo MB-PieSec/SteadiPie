@@ -622,7 +622,8 @@ mw_err mw_ipc_server_open_at(int dir_fd, const char *name,
             if (rename2_at(dir_fd, tmp, dir_fd, name, RENAME_EXCHANGE) != 0) {
                 int saved = errno;
 
-                if (saved == ENOSYS || saved == EINVAL)
+                if (saved == ENOSYS || saved == EINVAL ||
+                    saved == EOPNOTSUPP)
                     goto legacy_fallback;
                 if (saved == ENOENT)
                     continue;
@@ -723,7 +724,7 @@ mw_err mw_ipc_server_open_at(int dir_fd, const char *name,
         }
         if (errno == ENOENT || errno == EEXIST)
             continue; /* another writer appeared; inspect it on next pass */
-        if (errno == ENOSYS || errno == EINVAL)
+        if (errno == ENOSYS || errno == EINVAL || errno == EOPNOTSUPP)
             goto legacy_fallback;
         fprintf(stderr, "%s-ipc: publish %s: %s\n",
                 MW_PRODUCT_SLUG, disp, strerror(errno));

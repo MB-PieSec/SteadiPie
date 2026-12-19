@@ -263,7 +263,10 @@ public IP. It does not change the IP; it aligns everything around it.
   bits; existing locks matching legacy/restrictive modes `0640`, `0660`,
   `0400` or `0200` are migrated to `0600` via `fchmod`, and other modes are
   rejected. `flock(LOCK_EX|LOCK_NB)` is held for the daemon lifetime; only
-  `EWOULDBLOCK`/`EAGAIN` is reported as an existing instance. The validated
+  `EWOULDBLOCK`/`EAGAIN` is reported as an existing instance. After flock the locked path is
+  re-anchored to the open runtime-directory fd and re-checked (same
+  dev/ino/owner/nlink/no-special-bits/0600), and an EACCES legacy reopen must
+  return the same inode that was migrated. The validated
   default IPC socket setup is descriptor-relative through the validated
   runtime dir fd (`mw_ipc_server_open_at`): it binds a private temp socket in
   the directory (`/proc/self/fd/N/.<slug>-sock-<pid>-<random>`), captures the
@@ -277,7 +280,8 @@ public IP. It does not change the IP; it aligns everything around it.
   verifies the displaced temp inode and published-name inode; swap-back
   happens only when the published name and displaced inode match, and cleanup
   only unlinks a temp or published entry whose socket inode it verified. Only
-  `ENOSYS`/`EINVAL` falls back to the legacy path-based bind/unlink helper;
+  `ENOSYS`/`EINVAL`/`EOPNOTSUPP` falls back to the legacy path-based
+  bind/unlink helper;
   custom `--socket` paths remain legacy. The server retains its runtime dir fd
   via `F_DUPFD_CLOEXEC` until close; dirfd close unlinks only when its
   nonblocking directory flock was acquired, and legacy close takes a

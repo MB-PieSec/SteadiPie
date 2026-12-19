@@ -154,9 +154,37 @@ static int temp_name(char *out, size_t cap)
     return n > 0 && (size_t)n < cap;
 }
 
+/* True when the directory entry named `name` still refers to the exact
+ * inode captured in `want` (type, device and inode). Used before renaming or
+ * unlinking temp paths so a swapped entry is never acted on (BUG-122). */
+static int entry_matches_at(int dir_fd, const char *name,
+                            const struct stat *want)
+{
+    struct stat st;
+
+    if (!want)
+        return 0;
+    if (fstatat(dir_fd, name, &st, AT_SYMLINK_NOFOLLOW) != 0)
+        return 0;
+    return (st.st_mode & S_IFMT) == (want->st_mode & S_IFMT) &&
+           st.st_dev == want->st_dev && st.st_ino == want->st_ino;
+}
+
+/* Unlinks name only when it still matches want; returns 0 on success or when
+ * the entry was already gone/foreign (foreign entries are left untouched). */
+static int unlink_matching_at(int dir_fd, const char *name,
+                              const struct stat *want)
+{
+    if (!entry_matches_at(dir_fd, name, want))
+        return -1;
+    return unlinkat(dir_fd, name, 0);
+}
+
 /* Removes leftover temp files from crashed runs of this product. Callers
  * hold the daemon/recovery serialization lock, so another live writer is not
- * expected; the current pid prefix is skipped defensively. */
+ * expected; the current pid prefix is skipped defensively. Each candidate is
+ * opened and verified by inode before the unlink so a raced replacement is
+ * not deleted (BUG-122). */
 static void sweep_stale_temps(int dir_fd)
 {
     char prefix[64], own[80];
@@ -182,6 +210,7 @@ static void sweep_stale_temps(int dir_fd)
     while ((ent = readdir(dir)) != NULL) {
         struct stat st;
         size_t len;
+        int fd;
 
         if (strncmp(ent->d_name, prefix, (size_t)pn) != 0 ||
             strncmp(ent->d_name, own, (size_t)o) == 0)
@@ -189,10 +218,18 @@ static void sweep_stale_temps(int dir_fd)
         len = strlen(ent->d_name);
         if (len <= (size_t)pn || len >= MW_RC_PATH_MAX)
             continue;
-        if (fstatat(dir_fd, ent->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0 ||
-            !S_ISREG(st.st_mode) || (st.st_uid != 0 && st.st_uid != geteuid()))
+        fd = openat(dir_fd, ent->d_name,
+                    O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+        if (fd < 0)
             continue;
-        (void)unlinkat(dir_fd, ent->d_name, 0);
+        if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) ||
+            (st.st_uid != 0 && st.st_uid != geteuid()) || st.st_nlink != 1) {
+            (void)close(fd);
+            continue;
+        }
+        (void)close(fd);
+        if (entry_matches_at(dir_fd, ent->d_name, &st))
+            (void)unlinkat(dir_fd, ent->d_name, 0);
     }
     (void)closedir(dir);
 }
@@ -267,6 +304,7 @@ static mw_err write_temp_regular_at(int dir_fd, const char *name,
         const unsigned char *p = data;
         size_t off = 0;
         struct stat st;
+        struct stat cur;
         int fd;
         int ok;
 
@@ -281,9 +319,8 @@ static mw_err write_temp_regular_at(int dir_fd, const char *name,
                 continue;
             return MW_ERR_IO;
         }
-        if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_nlink != 1) {
             (void)close(fd);
-            (void)unlinkat(dir_fd, tmp, 0);
             return MW_ERR_INVALID;
         }
         while (off < len) {
@@ -300,13 +337,22 @@ static mw_err write_temp_regular_at(int dir_fd, const char *name,
         if (close(fd) != 0)
             ok = 0;
         if (!ok) {
-            (void)unlinkat(dir_fd, tmp, 0);
+            (void)unlink_matching_at(dir_fd, tmp, &st);
             return MW_ERR_IO;
         }
+        /* Revalidate the temp entry (inode, type, single link) after close
+         * before publishing it over name; if it was swapped, leave the
+         * foreign entry untouched and fail (BUG-122). */
+        if (fstatat(dir_fd, tmp, &cur, AT_SYMLINK_NOFOLLOW) != 0 ||
+            !S_ISREG(cur.st_mode) || cur.st_nlink != 1 ||
+            cur.st_dev != st.st_dev || cur.st_ino != st.st_ino)
+            return MW_ERR_IO;
         if (renameat(dir_fd, tmp, dir_fd, name) != 0) {
-            (void)unlinkat(dir_fd, tmp, 0);
+            (void)unlink_matching_at(dir_fd, tmp, &st);
             return MW_ERR_IO;
         }
+        if (!entry_matches_at(dir_fd, name, &st))
+            return MW_ERR_IO;
         return fsync_dir(dir_fd);
     }
     return MW_ERR_IO;
@@ -323,13 +369,22 @@ static mw_err write_symlink_at(int dir_fd, const char *name, const char *target,
         return MW_ERR_INVALID;
     sweep_stale_temps(dir_fd);
     for (attempt = 0; attempt < 100; attempt++) {
+        struct stat st;
+
         if (!temp_name(tmp, sizeof tmp))
             return MW_ERR_RANGE;
         if (symlinkat(target, dir_fd, tmp) == 0) {
+            if (fstatat(dir_fd, tmp, &st, AT_SYMLINK_NOFOLLOW) != 0 ||
+                !S_ISLNK(st.st_mode))
+                return MW_ERR_IO;
+            if (!entry_matches_at(dir_fd, tmp, &st))
+                return MW_ERR_IO;
             if (renameat(dir_fd, tmp, dir_fd, name) != 0) {
-                (void)unlinkat(dir_fd, tmp, 0);
+                (void)unlink_matching_at(dir_fd, tmp, &st);
                 return MW_ERR_IO;
             }
+            if (!entry_matches_at(dir_fd, name, &st))
+                return MW_ERR_IO;
             return fsync_dir(dir_fd);
         }
         if (errno != EEXIST)

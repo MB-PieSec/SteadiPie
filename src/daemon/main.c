@@ -5704,7 +5704,8 @@ int main(int argc, char **argv)
         if (lock_fd < 0 && errno == EACCES) {
             /* An older build created a 0400/0200 lock under restrictive
              * umask. Open it read-only or write-only, validate/migrate the
-             * inode, then reopen normally. */
+             * inode, then reopen normally and verify the reopened fd is the
+             * same inode we migrated (BUG-118). */
             int mfd = openat(runtime_fd, "daemon.lock",
                              O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
 
@@ -5722,6 +5723,7 @@ int main(int argc, char **argv)
                     if ((mmode == 0400 || mmode == 0200 || mmode == 0600 ||
                          mmode == 0640 || mmode == 0660) &&
                         fchmod(mfd, 0600) == 0) {
+                        struct stat reopened;
                         mode_t restore_mask = umask(0);
 
                         lock_fd = openat(runtime_fd, "daemon.lock",
@@ -5729,6 +5731,15 @@ int main(int argc, char **argv)
                                              O_NOFOLLOW | O_NONBLOCK,
                                          0600);
                         (void)umask(restore_mask);
+                        if (lock_fd >= 0 &&
+                            (fstat(lock_fd, &reopened) != 0 ||
+                             !S_ISREG(reopened.st_mode) ||
+                             reopened.st_dev != mst.st_dev ||
+                             reopened.st_ino != mst.st_ino)) {
+                            (void)close(lock_fd);
+                            lock_fd = -1;
+                            errno = EBUSY;
+                        }
                     }
                 }
                 (void)close(mfd);
@@ -5742,6 +5753,7 @@ int main(int argc, char **argv)
             mw_geodb_close(d.geodb);
             return EXIT_FAILURE;
         }
+        struct stat lock_st;
         {
             struct stat st;
             mode_t mode;
@@ -5782,6 +5794,7 @@ int main(int argc, char **argv)
                 mw_geodb_close(d.geodb);
                 return EXIT_FAILURE;
             }
+            lock_st = st;
         }
         if (flock(lock_fd, LOCK_EX | LOCK_NB) != 0) {
             int saved = errno;
@@ -5799,6 +5812,30 @@ int main(int argc, char **argv)
             d.runtime_dir_fd = -1;
             mw_geodb_close(d.geodb);
             return EXIT_FAILURE;
+        }
+        {
+            struct stat pst;
+
+            /* Re-anchor the locked inode to the still-open runtime directory
+             * after flock (BUG-118), matching the recovery lock: a migration
+             * or reopen race cannot swap in a different lock file unnoticed. */
+            if (fstatat(runtime_fd, "daemon.lock", &pst,
+                        AT_SYMLINK_NOFOLLOW) != 0 ||
+                !S_ISREG(pst.st_mode) || pst.st_dev != lock_st.st_dev ||
+                pst.st_ino != lock_st.st_ino ||
+                (pst.st_uid != 0 && pst.st_uid != geteuid()) ||
+                pst.st_nlink != 1 || (pst.st_mode & 07000) != 0 ||
+                (pst.st_mode & 0777) != 0600) {
+                fprintf(stderr,
+                        "%s-daemon: lock file %s changed after locking\n",
+                        MW_PRODUCT_SLUG, lock_path);
+                (void)close(lock_fd);
+                lock_fd = -1;
+                (void)close(runtime_fd);
+                d.runtime_dir_fd = -1;
+                mw_geodb_close(d.geodb);
+                return EXIT_FAILURE;
+            }
         }
     }
     /* Before the kill switch, so a bad DNS option can never leave the machine

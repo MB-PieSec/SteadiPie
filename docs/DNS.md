@@ -405,7 +405,8 @@ independent of whether a forwarder is configured, and avoids a bootstrap loop.
   when the test runs as root (`geteuid() == 0`), and gid-ignored is
   code/documented behavior rather than a direct gid test), pre-created temp
   symlinks, stale temp sweeping with 128-bit names while preserving the
-  current pid's own temp names, symlinked parent directories, over-long
+  current pid's own temp names and revalidating each temp's inode/type before
+  rename/unlink, symlinked parent directories, over-long
   symlink targets, specific error codes covered by the refusal/fault tests,
   cleanup/fault-injection paths (backup-creation rename failure, marker
   temp-file rename failure for a missing target, symlink restore rename failure

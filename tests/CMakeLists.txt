@@ -22,7 +22,8 @@ add_test(NAME mem COMMAND test_mem)
 add_executable(test_ipc test_ipc.c)
 target_link_libraries(test_ipc PRIVATE mw_common mw_hardening)
 # Fault injection for the post-bind fchmod/listen failure cleanup (BUG-023).
-target_link_options(test_ipc PRIVATE -Wl,--wrap=fchmod -Wl,--wrap=listen)
+target_link_options(test_ipc PRIVATE -Wl,--wrap=fchmod -Wl,--wrap=listen
+    -Wl,--wrap=syscall)
 target_compile_definitions(test_ipc PRIVATE
     MW_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}")
 add_test(NAME ipc COMMAND test_ipc)

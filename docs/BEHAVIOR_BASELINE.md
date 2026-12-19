@@ -28,7 +28,8 @@ reject hardlinked regular targets (capture also rejects hardlinked resolver
 targets); backup ownership accepts root or effective uid and ignores gid;
 backup unlink followed by directory `fsync` keeps (or recreates) the backup if
 the `fsync` fails; temp names use 128-bit random suffixes and stale product
-temp files from other pids are swept; `mw_rc_recover`/`steadipiectl
+temp files from other pids are swept and each temp rename/sweep path
+revalidates the captured inode/type before acting; `mw_rc_recover`/`steadipiectl
 dns-restore` take/create and hold the same `/run/<slug>/daemon.lock` for the
 recovery, refuse with `MW_ERR_BUSY` while the daemon lock is live, and
 `dns-restore --help|-h` exits 2; daemon DNS updates the active kill-switch
@@ -536,7 +537,11 @@ N bytes  JSON object body
   `0400` or `0200` are migrated to `0600` with `fchmod`, and any other mode is
   rejected. A second daemon with any `--socket` value is rejected before those
   effects; only `EWOULDBLOCK`/`EAGAIN` is reported as "another instance is
-  already running", other `flock` errors report the errno. `/run/<slug>` is
+  already running", other `flock` errors report the errno. After `flock` succeeds
+  the daemon re-anchors the locked inode by `fstatat` relative to the
+  runtime-dir fd and requires the same dev/ino/owner/nlink/no-special-bits/0600
+  metadata; the EACCES legacy reopen also verifies the reopened fd is the same
+  inode that was migrated. `/run/<slug>` is
   created by systemd `RuntimeDirectory` (0755), by a test's private `/run`
   namespace, or by the daemon itself (`mkdirat` under `/run` with a temporary
   `umask(0)` so the mode is exactly `0755` regardless of the process umask)
@@ -566,7 +571,7 @@ N bytes  JSON object body
   when its nonblocking directory flock was acquired; legacy path close takes a
   nonblocking parent-directory flock and verifies the recorded parent-dir
   dev/ino plus the published socket dev/ino before unlinking. Only when
-  `renameat2` flags are unsupported (`ENOSYS`/`EINVAL`)
+  `renameat2` flags are unsupported (`ENOSYS`/`EINVAL`/`EOPNOTSUPP`)
   does it fall back to the legacy path-based bind/unlink helper. Custom
   `--socket` paths remain on the legacy helper. The lock fd is held for daemon
   lifetime and the lock file is never unlinked (it may remain after clean
@@ -1070,7 +1075,8 @@ changed in A4):
   exchange verify the displaced temp inode matches the inspected stale socket.
   Swap-back only happens when the published name and displaced inode match;
   cleanup never unlinks an unknown entry or temp path unless verified. Only
-  `ENOSYS`/`EINVAL` falls back to the legacy path-based bind/unlink helper;
+  `ENOSYS`/`EINVAL`/`EOPNOTSUPP` falls back to the legacy path-based
+  bind/unlink helper;
   custom `--socket` paths remain legacy. The retained server dir fd uses
   `F_DUPFD_CLOEXEC`; dirfd close unlinks only when its nonblocking directory
   flock was acquired, and legacy path close takes a nonblocking parent-dir
