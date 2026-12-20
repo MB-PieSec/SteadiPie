@@ -161,6 +161,7 @@ Defined by `TestPhase.md` (process authority for this phase). Reports go to `bug
 | Fix-G3b | Fix batch G3-b (path identity / durable rename safety): daemon file-mode audit under permissive umask; product lock post-flock re-anchor and EACCES reopen inode check; renameat2 EOPNOTSUPP fallback; resolvconf temp/sweep inode revalidation before rename/unlink (BUG-107/118/121/122) | confirmed |
 | Fix-G3c | Fix batch G3-c (CLI/ksctl/nft validation): explicit --auto-resume 0 rejected without --kill-switch; mw_ksctl_init validates exempt_count; nft_armed distinguishes missing table from probe failure via nft list tables and selftest/leakcheck warns on unreadable firewall state (BUG-130/131/133) | confirmed |
 | Fix-G3d | Fix batch G3-d (HTTP URL host/port parsing): pin_host handles userinfo after @, validates bracketed IPv6, strict digit-only ports for numeric and hostname hosts, rejects malformed authorities before DNS/libcurl (BUG-123) | confirmed |
+| Fix-G4a | Task G4-a (docs filing completeness): appended full bugReports.md template entries for BUG-123..126; updated BUG-129 index row (BUG-129) | confirmed |
 | Fix-B | Fix batch B: packaged service starts (BUG-073/074/075, BUG-106)         | confirmed |
 | Fix-B1 | Batch B rework 1: daemon-reload, ProtectSystem decision, deb test (BUG-111..115) | confirmed |
 | Fix-B2 | Batch B rework 2: strict deb inspection, anchored order checks, owner-confirmed decisions (BUG-116/117) | confirmed |
@@ -233,6 +234,7 @@ Reviewer statuses for fix batches on `fixes-lane1`. All statuses except
 | Batch G3b | confirmed |
 | Batch G3c | confirmed |
 | Batch G3d | confirmed |
+| Batch G4a | confirmed |
 
 ## Open decisions
 
