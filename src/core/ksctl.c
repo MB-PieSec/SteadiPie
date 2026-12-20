@@ -6,6 +6,47 @@ static int same_ip(const mw_public_ip *a, const mw_public_ip *b)
     return a->family == b->family && strcmp(a->address, b->address) == 0;
 }
 
+/* BUG-139 Fix-X: true when at least one configured pin's address matches
+ * the resolved tunnel gateway. gw.known == 0 is never a match, fail-closed,
+ * whether that means no default route, a lookup error, or an owning
+ * interface that is not a recognized tunnel. */
+static int pin_matches_gateway(const mw_ksctl *c)
+{
+    size_t i;
+
+    if (!c->gw.known)
+        return 0;
+    for (i = 0; i < c->cfg.pin_count; i++) {
+        if (strcmp(c->cfg.pins[i].addr, c->gw.gw.address) == 0)
+            return 1;
+    }
+    return 0;
+}
+
+/* Overrides a just-computed ARMED_OK into BLOCKED_IP_CHANGED when pins are
+ * configured and none matches the resolved tunnel gateway (BUG-139 Fix-X).
+ * pin_count == 0 is a total no-op: arms exactly as before this fix. Reuses
+ * the existing IP_CHANGED path instead of adding a new killswitch.c state;
+ * c->pin_blocked lets the daemon log a reason distinguishable from an
+ * ordinary expected-IP mismatch. Must run after the caller's own mw_ks_step
+ * call(s) and before out->to/out->changed are finalized. */
+static mw_err gate_armed_ok_on_pin(mw_ksctl *c, unsigned long long now)
+{
+    mw_ks_result pin_step;
+    mw_err rc;
+
+    c->pin_blocked = 0;
+    if (c->ks.state != MW_KS_ARMED_OK || c->cfg.pin_count == 0)
+        return MW_OK;
+    if (pin_matches_gateway(c))
+        return MW_OK;
+    rc = mw_ks_step(&c->ks, MW_KS_EV_IP_CHANGED, now, &pin_step);
+    if (rc != MW_OK)
+        return rc;
+    c->pin_blocked = 1;
+    return MW_OK;
+}
+
 /* INIT is included: until the first check verifies the expected IP, the
  * blocking ruleset stays installed. Paused allows traffic; only blocked
  * states filter once monitoring has started. */
@@ -270,6 +311,53 @@ mw_err mw_ksctl_observe(mw_ksctl *c, const mw_public_ip *ip,
     if (rc != MW_OK)
         return rc;
 
+    rc = gate_armed_ok_on_pin(c, now);
+    if (rc != MW_OK)
+        return rc;
+
+    out->to = c->ks.state;
+    out->changed = out->from != out->to;
+    rc = sync_fw(c, c->ks.state != old.ks.state);
+    if (rc != MW_OK)
+        restore_failed_transition(c, &old, old_applied, old_rules);
+    return rc;
+}
+
+mw_err mw_ksctl_connection_lost(mw_ksctl *c, unsigned long long now,
+                                mw_ks_result *out)
+{
+    mw_ksctl old;
+    mw_ks_result step;
+    int old_applied;
+    int old_rules;
+    mw_err rc;
+
+    if (!c || !out)
+        return MW_ERR_INVALID;
+
+    old = *c;
+    logical_snapshot_flags(c, &old_applied, &old_rules);
+    out->from = old.ks.state;
+    out->to = old.ks.state;
+    out->changed = 0;
+
+    /* INIT only leaves on ARMED; monitoring starting is that signal, exactly
+     * like observe(). Without this, a connection lost before the first
+     * successful check would be silently dropped by the state machine
+     * (INIT reacts only to MW_KS_EV_ARMED). */
+    if (c->ks.state == MW_KS_INIT) {
+        rc = mw_ks_step(&c->ks, MW_KS_EV_ARMED, now, &step);
+        if (rc != MW_OK)
+            return rc;
+    }
+    rc = mw_ks_step(&c->ks, MW_KS_EV_CONNECTION_LOST, now, &step);
+    if (rc != MW_OK)
+        return rc;
+
+    rc = gate_armed_ok_on_pin(c, now);
+    if (rc != MW_OK)
+        return rc;
+
     out->to = c->ks.state;
     out->changed = out->from != out->to;
     rc = sync_fw(c, c->ks.state != old.ks.state);
@@ -316,6 +404,11 @@ mw_err mw_ksctl_resume(mw_ksctl *c, unsigned long long now,
     rc = mw_ks_step(&c->ks, MW_KS_EV_USER_RESUME, now, out);
     if (rc != MW_OK)
         return rc;
+    rc = gate_armed_ok_on_pin(c, now);
+    if (rc != MW_OK)
+        return rc;
+    out->to = c->ks.state;
+    out->changed = out->from != out->to;
     rc = sync_fw(c, c->ks.state != old.ks.state);
     if (rc != MW_OK)
         restore_failed_transition(c, &old, old_applied, old_rules);
@@ -364,6 +457,11 @@ mw_err mw_ksctl_expire_pause(mw_ksctl *c, unsigned long long now,
     rc = mw_ks_step(&c->ks, MW_KS_EV_PAUSE_EXPIRED, now, out);
     if (rc != MW_OK)
         return rc;
+    rc = gate_armed_ok_on_pin(c, now);
+    if (rc != MW_OK)
+        return rc;
+    out->to = c->ks.state;
+    out->changed = out->from != out->to;
     rc = sync_fw(c, c->ks.state != old.ks.state);
     if (rc != MW_OK)
         restore_failed_transition(c, &old, old_applied, old_rules);
@@ -610,4 +708,19 @@ int mw_ksctl_applied(const mw_ksctl *c)
 const mw_public_ip *mw_ksctl_expected(const mw_ksctl *c)
 {
     return c ? &c->expected : NULL;
+}
+
+void mw_ksctl_set_gateway(mw_ksctl *c, const mw_gw_state *gw)
+{
+    if (!c)
+        return;
+    if (gw)
+        c->gw = *gw;
+    else
+        memset(&c->gw, 0, sizeof c->gw);
+}
+
+int mw_ksctl_pin_blocked(const mw_ksctl *c)
+{
+    return c ? c->pin_blocked : 0;
 }

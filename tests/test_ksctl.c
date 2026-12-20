@@ -22,6 +22,23 @@ static mw_nft_config config(void)
     return cfg;
 }
 
+/* BUG-139 Fix-X: config()'s one pin is 203.0.113.9:51820. Every pre-existing
+ * test here predates gateway-pin gating and expects arming to depend only on
+ * the expected public IP, exactly as before this fix -- so each of them
+ * calls this right after a successful mw_ksctl_init() to report a matching,
+ * known gateway and keep that original behavior. Dedicated new tests for the
+ * gating itself call mw_ksctl_set_gateway() directly with a mismatched or
+ * unknown state instead of calling this helper. */
+static void gw_match_pin(mw_ksctl *ctl)
+{
+    mw_gw_state gw;
+
+    memset(&gw, 0, sizeof gw);
+    gw.known = 1;
+    gw.gw = ip_of("203.0.113.9");
+    mw_ksctl_set_gateway(ctl, &gw);
+}
+
 static int fw_armed(mw_fw_backend *fw)
 {
     int armed = -1;
@@ -110,6 +127,7 @@ static void make_disabled_pending_clear(mw_ksctl *ctl, mw_fw_backend *fwrec,
     fwrec->ctx = rec;
     rc->dns_takeover = 0;
     MW_CHECK(mw_ksctl_init(ctl, fwrec, rc, expected, 0) == MW_OK);
+    gw_match_pin(ctl);
     if (kind == 1) {
         MW_CHECK(mw_ksctl_observe(ctl, &other, 10, &obs) == MW_OK);
         MW_CHECK(mw_ksctl_state(ctl) == MW_KS_BLOCKED_IP_CHANGED);
@@ -182,6 +200,7 @@ int main(void)
     /* INIT is fail-closed: the blocking ruleset is installed before any check,
      * and the expected IP is exactly what was set. */
     MW_CHECK(mw_ksctl_init(&ctl, fw, &cfg, &expected, 0) == MW_OK);
+    gw_match_pin(&ctl);
     MW_CHECK(mw_ksctl_state(&ctl) == MW_KS_INIT);
     MW_CHECK(mw_ksctl_applied(&ctl) == 1);
     MW_CHECK(fw_armed(fw) == 1);
@@ -217,6 +236,7 @@ int main(void)
     /* With a window, the expected IP returning clears the rules again. */
     MW_CHECK(mw_fw_open("mock", &fw2) == MW_OK);
     MW_CHECK(mw_ksctl_init(&ctl, fw2, &cfg, &expected, 5) == MW_OK);
+    gw_match_pin(&ctl);
     MW_CHECK(mw_ksctl_observe(&ctl, &expected, 100, &r) == MW_OK &&
              r.to == MW_KS_ARMED_OK);
     MW_CHECK(mw_ksctl_observe(&ctl, &other, 101, &r) == MW_OK &&
@@ -229,6 +249,7 @@ int main(void)
 
     /* One second past the window stays blocked. */
     MW_CHECK(mw_ksctl_init(&ctl, fw2, &cfg, &expected, 5) == MW_OK);
+    gw_match_pin(&ctl);
     MW_CHECK(mw_ksctl_observe(&ctl, &expected, 200, &r) == MW_OK);
     MW_CHECK(mw_ksctl_observe(&ctl, &other, 201, &r) == MW_OK);
     MW_CHECK(mw_ksctl_observe(&ctl, &expected, 207, &r) == MW_OK);
@@ -253,6 +274,7 @@ int main(void)
     MW_CHECK(mw_fw_open("mock", &fw4) == MW_OK);
     MW_CHECK(mw_fw_apply(fw4, "table inet probe { }\n") == MW_OK);
     MW_CHECK(mw_ksctl_init(&ctl, fw4, &cfg, &expected, 0) == MW_OK);
+    gw_match_pin(&ctl);
     MW_CHECK(mw_ksctl_applied(&ctl) == 1);
     MW_CHECK(mw_ksctl_observe(&ctl, &expected, 400, &r) == MW_OK);
     MW_CHECK(r.to == MW_KS_ARMED_OK && mw_ksctl_applied(&ctl) == 0);
@@ -260,6 +282,7 @@ int main(void)
 
     MW_CHECK(mw_fw_apply(fw4, "table inet probe { }\n") == MW_OK);
     MW_CHECK(mw_ksctl_init(&ctl, fw4, &cfg, &expected, 0) == MW_OK);
+    gw_match_pin(&ctl);
     MW_CHECK(mw_ksctl_observe(&ctl, &other, 500, &r) == MW_OK);
     MW_CHECK(r.to == MW_KS_BLOCKED_IP_CHANGED && mw_ksctl_applied(&ctl) == 1);
     MW_CHECK(fw_armed(fw4) == 1);
@@ -267,6 +290,7 @@ int main(void)
     /* Timed pause, explicit resume, and panic keep the mock firewall in step. */
     MW_CHECK(mw_fw_open("mock", &fw5) == MW_OK);
     MW_CHECK(mw_ksctl_init(&ctl, fw5, &cfg, &expected, 5) == MW_OK);
+    gw_match_pin(&ctl);
     MW_CHECK(mw_ksctl_pause(&ctl, 30, 600, &r) == MW_ERR_INVALID);
     MW_CHECK(mw_ksctl_observe(&ctl, &expected, 601, &r) == MW_OK);
     MW_CHECK(mw_ksctl_pause(&ctl, 30, 602, &r) == MW_OK);
@@ -298,6 +322,7 @@ int main(void)
     mw_fw_close(fw5);
     MW_CHECK(mw_fw_open("mock", &fw5) == MW_OK);
     MW_CHECK(mw_ksctl_init(&ctl, fw5, &cfg, &expected, 0) == MW_OK);
+    gw_match_pin(&ctl);
     MW_CHECK(mw_ksctl_set_user_rules(NULL, "x") == MW_ERR_INVALID);
     MW_CHECK(mw_ksctl_set_user_rules(&ctl, NULL) == MW_ERR_INVALID);
     MW_CHECK(mw_ksctl_rules_applied(NULL) == 0);
@@ -367,6 +392,7 @@ int main(void)
         memset(&rec, 0, sizeof rec);
         memset(&uctl, 0, sizeof uctl);
         MW_CHECK(mw_ksctl_init(&uctl, &fwrec, &rc, &expected, 0) == MW_OK);
+        gw_match_pin(&uctl);
         MW_CHECK(mw_ksctl_observe(&uctl, &expected, 10, &r) == MW_OK &&
                  r.to == MW_KS_ARMED_OK);
         MW_CHECK(mw_ksctl_set_user_rules(&uctl, rules_a) == MW_OK);
@@ -391,6 +417,7 @@ int main(void)
         memset(&rec, 0, sizeof rec);
         memset(&uctl, 0, sizeof uctl);
         MW_CHECK(mw_ksctl_init(&uctl, &fwrec, &rc, &expected, 0) == MW_OK);
+        gw_match_pin(&uctl);
         MW_CHECK(mw_ksctl_observe(&uctl, &expected, 10, &r) == MW_OK &&
                  r.to == MW_KS_ARMED_OK);
         rec.fail_applies = 1;
@@ -405,6 +432,7 @@ int main(void)
         memset(&rec, 0, sizeof rec);
         memset(&uctl, 0, sizeof uctl);
         MW_CHECK(mw_ksctl_init(&uctl, &fwrec, &rc, &expected, 0) == MW_OK);
+        gw_match_pin(&uctl);
         MW_CHECK(mw_ksctl_observe(&uctl, &expected, 11, &r) == MW_OK &&
                  r.to == MW_KS_ARMED_OK);
         MW_CHECK(mw_ksctl_set_user_rules(&uctl, rules_a) == MW_OK);
@@ -424,6 +452,7 @@ int main(void)
         memset(&rec, 0, sizeof rec);
         memset(&uctl, 0, sizeof uctl);
         MW_CHECK(mw_ksctl_init(&uctl, &fwrec, &rc, &expected, 0) == MW_OK);
+        gw_match_pin(&uctl);
         MW_CHECK(mw_ksctl_observe(&uctl, &expected, 12, &r) == MW_OK &&
                  r.to == MW_KS_ARMED_OK);
         MW_CHECK(mw_ksctl_set_user_rules(&uctl, rules_a) == MW_OK);
@@ -443,6 +472,7 @@ int main(void)
         memset(&rec, 0, sizeof rec);
         memset(&uctl, 0, sizeof uctl);
         MW_CHECK(mw_ksctl_init(&uctl, &fwrec, &rc, &expected, 0) == MW_OK);
+        gw_match_pin(&uctl);
         MW_CHECK(mw_ksctl_observe(&uctl, &expected, 13, &r) == MW_OK &&
                  r.to == MW_KS_ARMED_OK);
         MW_CHECK(mw_ksctl_set_user_rules(&uctl, rules_a) == MW_OK);
@@ -479,6 +509,7 @@ int main(void)
         rc.dns_takeover = 0;
         MW_CHECK(mw_ksctl_set_config(NULL, &rc) == MW_ERR_INVALID);
         MW_CHECK(mw_ksctl_init(&ctl, &fwrec, &rc, &expected, 0) == MW_OK);
+        gw_match_pin(&ctl);
         MW_CHECK(strstr(rec.last, "policy drop") != NULL);
         MW_CHECK(strstr(rec.last, "udp dport 53 drop") == NULL);
         MW_CHECK(rec.applies == 1);
@@ -580,6 +611,7 @@ int main(void)
         fwrec2.ctx = &rec2;
         rc2.dns_takeover = 0;
         MW_CHECK(mw_ksctl_init(&ctl2, &fwrec2, &rc2, &expected, 0) == MW_OK);
+        gw_match_pin(&ctl2);
         MW_CHECK(mw_ksctl_observe(&ctl2, &expected, 890, &r) == MW_OK);
         MW_CHECK(mw_ksctl_state(&ctl2) == MW_KS_ARMED_OK);
         MW_CHECK(mw_ksctl_pause(&ctl2, 30, 900, &r) == MW_OK);
@@ -616,6 +648,7 @@ int main(void)
         fwrec3.ctx = &rec3;
         rc3.dns_takeover = 0;
         MW_CHECK(mw_ksctl_init(&ctl3, &fwrec3, &rc3, &expected, 0) == MW_OK);
+        gw_match_pin(&ctl3);
         MW_CHECK(mw_ksctl_state(&ctl3) == MW_KS_INIT);
         MW_CHECK(mw_ksctl_applied(&ctl3) == 1);
         rc3.dns_takeover = 1;
@@ -657,6 +690,7 @@ int main(void)
         fwrec4.ctx = &rec4;
         rc4.dns_takeover = 0;
         MW_CHECK(mw_ksctl_init(&ctl4, &fwrec4, &rc4, &expected, 0) == MW_OK);
+        gw_match_pin(&ctl4);
         MW_CHECK(mw_ksctl_observe(&ctl4, &expected, 950, &r) == MW_OK);
         MW_CHECK(mw_ksctl_state(&ctl4) == MW_KS_ARMED_OK);
         MW_CHECK(mw_ksctl_set_user_rules(
@@ -704,6 +738,7 @@ int main(void)
         fwrec.ctx = &rec;
         rc.dns_takeover = 0;
         MW_CHECK(mw_ksctl_init(&ctl, &fwrec, &rc, &expected, 0) == MW_OK);
+        gw_match_pin(&ctl);
         MW_CHECK(mw_ksctl_observe(&ctl, &expected, 100, &obs) == MW_OK &&
                  obs.to == MW_KS_ARMED_OK);
         MW_CHECK(mw_ksctl_set_user_rules(
@@ -746,6 +781,7 @@ int main(void)
         fwrec.ctx = &rec;
         rc.dns_takeover = 0;
         MW_CHECK(mw_ksctl_init(&ctl, &fwrec, &rc, &expected, 0) == MW_OK);
+        gw_match_pin(&ctl);
         MW_CHECK(mw_ksctl_observe(&ctl, &expected, 100, &obs) == MW_OK &&
                  obs.to == MW_KS_ARMED_OK);
         MW_CHECK(mw_ksctl_set_user_rules(
@@ -771,6 +807,7 @@ int main(void)
         memset(&ctl, 0, sizeof ctl);
         rc.dns_takeover = 0;
         MW_CHECK(mw_ksctl_init(&ctl, &fwrec, &rc, &expected, 0) == MW_OK);
+        gw_match_pin(&ctl);
         MW_CHECK(mw_ksctl_observe(&ctl, &expected, 100, &obs) == MW_OK &&
                  obs.to == MW_KS_ARMED_OK);
         MW_CHECK(mw_ksctl_observe(&ctl, &other, 101, &obs) == MW_OK &&
@@ -808,6 +845,7 @@ int main(void)
         memset(&ctl, 0, sizeof ctl);
         rc.dns_takeover = 0;
         MW_CHECK(mw_ksctl_init(&ctl, &fwrec, &rc, &expected, 0) == MW_OK);
+        gw_match_pin(&ctl);
         MW_CHECK(mw_ksctl_observe(&ctl, &expected, 10, &obs) == MW_OK &&
                  obs.to == MW_KS_ARMED_OK);
         MW_CHECK(mw_ksctl_pause(&ctl, 30, 20, &obs) == MW_OK);
@@ -847,6 +885,7 @@ int main(void)
         MW_CHECK(mw_ksctl_reconfigure(NULL, &rc, &expected, 0) ==
                  MW_ERR_INVALID);
         MW_CHECK(mw_ksctl_init(&ctl5, &fwrec, &rc, &expected, 0) == MW_OK);
+        gw_match_pin(&ctl5);
         MW_CHECK(mw_ksctl_reconfigure(&ctl5, &rc, &expected, 0) == MW_OK);
         MW_CHECK(mw_ksctl_state(&ctl5) == MW_KS_INIT);
         MW_CHECK(mw_ksctl_applied(&ctl5) == 1);
@@ -1027,6 +1066,7 @@ int main(void)
         /* Reconstitute+observe from INIT succeeds and transitions ARMED_OK. */
         MW_CHECK(mw_ksctl_init(&ctl, &fwrec, &rc, &expected_old, 0) ==
                  MW_OK);
+        gw_match_pin(&ctl);
         MW_CHECK(mw_ksctl_reconfigure_observe(&ctl, &rc, &expected_old, 0,
                                                &expected_old, 10, &obs) ==
                  MW_OK);
@@ -1097,6 +1137,7 @@ int main(void)
         rc.dns_takeover = 0;
         MW_CHECK(mw_ksctl_init(&ctl, &fwrec, &rc, &expected_old, 0) ==
                  MW_OK);
+        gw_match_pin(&ctl);
         MW_CHECK(mw_ksctl_observe(&ctl, &expected_old, 50, &obs) == MW_OK &&
                  obs.to == MW_KS_ARMED_OK);
         MW_CHECK(mw_ksctl_pause(&ctl, 30, 51, &obs) == MW_OK);
@@ -1138,6 +1179,7 @@ int main(void)
         rc.dns_takeover = 0;
         MW_CHECK(mw_ksctl_init(&ctl, &fwrec, &rc, &expected_old, 3) ==
                  MW_OK);
+        gw_match_pin(&ctl);
         MW_CHECK(mw_ksctl_observe(&ctl, &expected_old, 60, &obs) == MW_OK &&
                  obs.to == MW_KS_ARMED_OK);
         rc.dns_takeover = 1;
@@ -1221,6 +1263,7 @@ int main(void)
             memset(&rec, 0, sizeof rec);
             MW_CHECK(mw_ksctl_init(&ctl, &fwrec, &rc, &expected, 0) ==
                      MW_OK);
+            gw_match_pin(&ctl);
             if (kind == 1) {
                 MW_CHECK(mw_ksctl_observe(&ctl, &other, 10, &r) == MW_OK);
                 MW_CHECK(mw_ksctl_state(&ctl) == MW_KS_BLOCKED_IP_CHANGED);
@@ -1421,6 +1464,7 @@ int main(void)
         fwrec.ctx = &rec;
         rc.dns_takeover = 0;
         MW_CHECK(mw_ksctl_init(&ctl, &fwrec, &rc, &expected, 0) == MW_OK);
+        gw_match_pin(&ctl);
         ctl.resync_pending = 1;
         ctl.resync_target = MW_KS_RESYNC_NONE;
         MW_CHECK(mw_ksctl_retry_sync(&ctl) == MW_ERR_INVALID);
@@ -1439,6 +1483,7 @@ int main(void)
         memset(&rec, 0, sizeof rec);
         memset(&ctl, 0, sizeof ctl);
         MW_CHECK(mw_ksctl_init(&ctl, &fwrec, &rc, &expected, 0) == MW_OK);
+        gw_match_pin(&ctl);
         ctl.resync_pending = 1;
         ctl.resync_target = MW_KS_RESYNC_USER_RULES;
         ctl.applied = 0;
@@ -1460,6 +1505,7 @@ int main(void)
         memset(&rec, 0, sizeof rec);
         memset(&ctl, 0, sizeof ctl);
         MW_CHECK(mw_ksctl_init(&ctl, &fwrec, &rc, &expected, 0) == MW_OK);
+        gw_match_pin(&ctl);
         MW_CHECK(mw_ksctl_observe(&ctl, &expected, 10, &obs) == MW_OK &&
                  obs.to == MW_KS_ARMED_OK);
         rec.fail_applies = 1;
@@ -1497,6 +1543,7 @@ int main(void)
         rc.dns_takeover = 0;
         MW_CHECK(mw_ksctl_init(&ctl, &fwrec, &rc, &expected_old, 0) ==
                  MW_OK);
+        gw_match_pin(&ctl);
         MW_CHECK(mw_ksctl_observe(&ctl, &expected_old, 80, &obs) == MW_OK &&
                  obs.to == MW_KS_ARMED_OK);
         MW_CHECK(mw_ksctl_set_user_rules(
@@ -1545,6 +1592,7 @@ int main(void)
             memset(&fresh, 0, sizeof fresh);
             MW_CHECK(mw_ksctl_init(&fresh, &fwrec, &rc, &expected_old, 0) ==
                      MW_OK);
+            gw_match_pin(&fresh);
             memset(&alias, 0, sizeof alias);
             alias.ip = expected_old;
             MW_CHECK(mw_ksctl_reconfigure_observe(
@@ -1565,6 +1613,7 @@ int main(void)
             memset(&fresh, 0, sizeof fresh);
             MW_CHECK(mw_ksctl_init(&fresh, &fwrec, &rc, &expected_old, 0) ==
                      MW_OK);
+            gw_match_pin(&fresh);
             memset(&alias, 0, sizeof alias);
             alias.ip = expected_old;
             MW_CHECK(mw_ksctl_observe(&fresh, &alias.ip, 101, &alias.res) ==
@@ -1573,6 +1622,194 @@ int main(void)
                      alias.res.from == MW_KS_INIT &&
                      alias.res.to == MW_KS_ARMED_OK);
         }
+    }
+
+    /* BUG-139 Fix-X: dedicated gateway-pin gating tests. config()'s one pin
+     * is 203.0.113.9:51820 (see gw_match_pin() above); these three cases
+     * exercise the gating itself directly instead of relying on the
+     * regression-preservation helper. */
+    {
+        mw_ksctl gctl = {0};
+        mw_fw_backend *gfw = NULL;
+        mw_gw_state ggw;
+        mw_ks_result gres;
+
+        /* A known gateway that matches no configured pin stays blocked even
+         * though the expected IP matches, and pin_blocked reports why. */
+        MW_CHECK(mw_fw_open("mock", &gfw) == MW_OK);
+        MW_CHECK(mw_ksctl_init(&gctl, gfw, &cfg, &expected, 0) == MW_OK);
+        memset(&ggw, 0, sizeof ggw);
+        ggw.known = 1;
+        ggw.gw = ip_of("203.0.113.99"); /* not in cfg.pins[] */
+        mw_ksctl_set_gateway(&gctl, &ggw);
+        MW_CHECK(mw_ksctl_observe(&gctl, &expected, 900, &gres) == MW_OK);
+        MW_CHECK(mw_ksctl_state(&gctl) == MW_KS_BLOCKED_IP_CHANGED);
+        MW_CHECK(mw_ksctl_applied(&gctl) == 1);
+        MW_CHECK(mw_ksctl_pin_blocked(&gctl) == 1);
+        MW_CHECK(fw_armed(gfw) == 1);
+        mw_fw_close(gfw);
+
+        /* An unresolved/unknown gateway (no tunnel, a lookup error, or never
+         * reported) is never treated as a match: same fail-closed block. */
+        MW_CHECK(mw_fw_open("mock", &gfw) == MW_OK);
+        MW_CHECK(mw_ksctl_init(&gctl, gfw, &cfg, &expected, 0) == MW_OK);
+        memset(&ggw, 0, sizeof ggw);
+        ggw.known = 0;
+        mw_ksctl_set_gateway(&gctl, &ggw);
+        MW_CHECK(mw_ksctl_observe(&gctl, &expected, 901, &gres) == MW_OK);
+        MW_CHECK(mw_ksctl_state(&gctl) == MW_KS_BLOCKED_IP_CHANGED);
+        MW_CHECK(mw_ksctl_applied(&gctl) == 1);
+        MW_CHECK(mw_ksctl_pin_blocked(&gctl) == 1);
+        MW_CHECK(fw_armed(gfw) == 1);
+        mw_fw_close(gfw);
+
+        /* pin_count == 0 is a complete no-op: an unknown gateway never
+         * blocks an unpinned config, and pin_blocked stays 0. */
+        {
+            mw_nft_config nopin;
+
+            memset(&nopin, 0, sizeof nopin);
+            MW_CHECK(mw_fw_open("mock", &gfw) == MW_OK);
+            MW_CHECK(mw_ksctl_init(&gctl, gfw, &nopin, &expected, 0) ==
+                     MW_OK);
+        }
+        memset(&ggw, 0, sizeof ggw);
+        ggw.known = 0;
+        mw_ksctl_set_gateway(&gctl, &ggw);
+        MW_CHECK(mw_ksctl_observe(&gctl, &expected, 902, &gres) == MW_OK);
+        MW_CHECK(mw_ksctl_state(&gctl) == MW_KS_ARMED_OK);
+        MW_CHECK(mw_ksctl_applied(&gctl) == 0);
+        MW_CHECK(mw_ksctl_pin_blocked(&gctl) == 0);
+        MW_CHECK(fw_armed(gfw) == 0);
+        mw_fw_close(gfw);
+    }
+
+    /* BUG-139 Fix-X revision: mw_ksctl_resume() and mw_ksctl_expire_pause()
+     * independently recompute ARMED_OK and must honor the same pin gate as
+     * mw_ksctl_observe() instead of arming past a mismatched or unknown
+     * gateway. Each drives a real pin mismatch through the function under
+     * test by first reaching a non-ARMED state through a path unrelated to
+     * IP matching (panic for resume, a timed pause for expire_pause), then
+     * installing a bad gateway and calling the function, so any observed
+     * re-block is attributable to the gate, not to a stale IP mismatch. */
+    {
+        mw_ksctl rctl = {0};
+        mw_fw_backend *rfw = NULL;
+        mw_gw_state rgw;
+        mw_ks_result rres;
+
+        /* mw_ksctl_resume(): a known gateway that matches no configured pin
+         * must re-block instead of arming. */
+        MW_CHECK(mw_fw_open("mock", &rfw) == MW_OK);
+        MW_CHECK(mw_ksctl_init(&rctl, rfw, &cfg, &expected, 0) == MW_OK);
+        gw_match_pin(&rctl);
+        MW_CHECK(mw_ksctl_observe(&rctl, &expected, 910, &rres) == MW_OK);
+        MW_CHECK(mw_ksctl_state(&rctl) == MW_KS_ARMED_OK);
+        MW_CHECK(mw_ksctl_panic(&rctl, 911, &rres) == MW_OK);
+        MW_CHECK(mw_ksctl_state(&rctl) == MW_KS_BLOCKED_NO_CONNECTION);
+        memset(&rgw, 0, sizeof rgw);
+        rgw.known = 1;
+        rgw.gw = ip_of("203.0.113.99"); /* not in cfg.pins[] */
+        mw_ksctl_set_gateway(&rctl, &rgw);
+        MW_CHECK(mw_ksctl_resume(&rctl, 912, &rres) == MW_OK);
+        MW_CHECK(rres.changed == 1);
+        MW_CHECK(mw_ksctl_state(&rctl) == MW_KS_BLOCKED_IP_CHANGED);
+        MW_CHECK(mw_ksctl_applied(&rctl) == 1);
+        MW_CHECK(mw_ksctl_pin_blocked(&rctl) == 1);
+        MW_CHECK(fw_armed(rfw) == 1);
+        mw_fw_close(rfw);
+
+        /* mw_ksctl_resume(): an unresolved/unknown gateway is the same
+         * fail-closed case. */
+        MW_CHECK(mw_fw_open("mock", &rfw) == MW_OK);
+        MW_CHECK(mw_ksctl_init(&rctl, rfw, &cfg, &expected, 0) == MW_OK);
+        gw_match_pin(&rctl);
+        MW_CHECK(mw_ksctl_observe(&rctl, &expected, 913, &rres) == MW_OK);
+        MW_CHECK(mw_ksctl_state(&rctl) == MW_KS_ARMED_OK);
+        MW_CHECK(mw_ksctl_panic(&rctl, 914, &rres) == MW_OK);
+        MW_CHECK(mw_ksctl_state(&rctl) == MW_KS_BLOCKED_NO_CONNECTION);
+        memset(&rgw, 0, sizeof rgw);
+        rgw.known = 0;
+        mw_ksctl_set_gateway(&rctl, &rgw);
+        MW_CHECK(mw_ksctl_resume(&rctl, 915, &rres) == MW_OK);
+        MW_CHECK(rres.changed == 1);
+        MW_CHECK(mw_ksctl_state(&rctl) == MW_KS_BLOCKED_IP_CHANGED);
+        MW_CHECK(mw_ksctl_applied(&rctl) == 1);
+        MW_CHECK(mw_ksctl_pin_blocked(&rctl) == 1);
+        MW_CHECK(fw_armed(rfw) == 1);
+        mw_fw_close(rfw);
+    }
+
+    {
+        mw_ksctl ectl = {0};
+        mw_fw_backend *efw = NULL;
+        mw_gw_state egw;
+        mw_ks_result eres;
+
+        /* mw_ksctl_expire_pause(): completing a timed pause with a known
+         * gateway that matches no configured pin must re-block instead of
+         * arming. */
+        MW_CHECK(mw_fw_open("mock", &efw) == MW_OK);
+        MW_CHECK(mw_ksctl_init(&ectl, efw, &cfg, &expected, 0) == MW_OK);
+        gw_match_pin(&ectl);
+        MW_CHECK(mw_ksctl_observe(&ectl, &expected, 920, &eres) == MW_OK);
+        MW_CHECK(mw_ksctl_state(&ectl) == MW_KS_ARMED_OK);
+        MW_CHECK(mw_ksctl_pause(&ectl, 30, 921, &eres) == MW_OK);
+        MW_CHECK(mw_ksctl_state(&ectl) == MW_KS_PAUSED_BY_USER);
+        memset(&egw, 0, sizeof egw);
+        egw.known = 1;
+        egw.gw = ip_of("203.0.113.99"); /* not in cfg.pins[] */
+        mw_ksctl_set_gateway(&ectl, &egw);
+        MW_CHECK(mw_ksctl_expire_pause(&ectl, 952, &eres) == MW_OK);
+        MW_CHECK(eres.changed == 1);
+        MW_CHECK(mw_ksctl_state(&ectl) == MW_KS_BLOCKED_IP_CHANGED);
+        MW_CHECK(mw_ksctl_applied(&ectl) == 1);
+        MW_CHECK(mw_ksctl_pin_blocked(&ectl) == 1);
+        MW_CHECK(fw_armed(efw) == 1);
+        mw_fw_close(efw);
+
+        /* mw_ksctl_expire_pause(): an unresolved/unknown gateway is the same
+         * fail-closed case. */
+        MW_CHECK(mw_fw_open("mock", &efw) == MW_OK);
+        MW_CHECK(mw_ksctl_init(&ectl, efw, &cfg, &expected, 0) == MW_OK);
+        gw_match_pin(&ectl);
+        MW_CHECK(mw_ksctl_observe(&ectl, &expected, 923, &eres) == MW_OK);
+        MW_CHECK(mw_ksctl_state(&ectl) == MW_KS_ARMED_OK);
+        MW_CHECK(mw_ksctl_pause(&ectl, 30, 924, &eres) == MW_OK);
+        MW_CHECK(mw_ksctl_state(&ectl) == MW_KS_PAUSED_BY_USER);
+        memset(&egw, 0, sizeof egw);
+        egw.known = 0;
+        mw_ksctl_set_gateway(&ectl, &egw);
+        MW_CHECK(mw_ksctl_expire_pause(&ectl, 955, &eres) == MW_OK);
+        MW_CHECK(eres.changed == 1);
+        MW_CHECK(mw_ksctl_state(&ectl) == MW_KS_BLOCKED_IP_CHANGED);
+        MW_CHECK(mw_ksctl_applied(&ectl) == 1);
+        MW_CHECK(mw_ksctl_pin_blocked(&ectl) == 1);
+        MW_CHECK(fw_armed(efw) == 1);
+        mw_fw_close(efw);
+    }
+
+    /* mw_ksctl_set_gateway() argument contract (BUG-139 Fix-X revision, item
+     * 1): c == NULL must not crash and must have no effect; gw == NULL is
+     * NOT a no-op -- it clears the stored gateway to unknown, matching the
+     * corrected doc comment in ksctl.h. */
+    {
+        mw_ksctl sctl = {0};
+        mw_gw_state sgw;
+
+        mw_ksctl_set_gateway(NULL, NULL); /* must not crash */
+
+        memset(&sgw, 0, sizeof sgw);
+        sgw.known = 1;
+        sgw.gw = ip_of("203.0.113.9");
+        mw_ksctl_set_gateway(&sctl, &sgw);
+        MW_CHECK(sctl.gw.known == 1);
+
+        mw_ksctl_set_gateway(NULL, &sgw); /* c == NULL: no-op */
+        MW_CHECK(sctl.gw.known == 1); /* unaffected by the call above */
+
+        mw_ksctl_set_gateway(&sctl, NULL); /* gw == NULL: clears to unknown */
+        MW_CHECK(sctl.gw.known == 0);
     }
 
     mw_fw_close(fw5);

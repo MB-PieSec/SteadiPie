@@ -12,6 +12,7 @@
 #include <mw/fw.h>
 #include <mw/geo.h>
 #include <mw/geodb.h>
+#include <mw/gwmon.h>
 #include <mw/history.h>
 #include <mw/ipcheck.h>
 #include <mw/ipmon.h>
@@ -3547,6 +3548,37 @@ static void fetch_reputation(struct daemon *d)
         log_line(d, MW_LOG_INFO, "ip reputation for %s: clean", r.ip);
 }
 
+/* Shared tail for a ksctl transition result: logs it and fires the owner's
+ * reconnect command on a fresh block. observed_ip is NULL when the
+ * transition came from mw_ksctl_connection_lost() rather than an observed
+ * IP (BUG-138), so this one spot covers both paths instead of a
+ * hand-maintained duplicate. */
+static void log_ks_transition(struct daemon *d, const mw_ks_result *ks,
+                              const char *observed_ip)
+{
+    if (!ks->changed)
+        return;
+    log_line(d, ks->to == MW_KS_ARMED_OK ? MW_LOG_INFO : MW_LOG_WARN,
+             "kill switch: %s -> %s (expected %s, observed %s)",
+             mw_ks_state_name(ks->from), mw_ks_state_name(ks->to),
+             mw_ksctl_expected(&d->ksctl)->address,
+             observed_ip ? observed_ip : "none (connection lost)");
+    /* A block means the tunnel is down or moved: this is exactly the moment
+     * the owner's reconnect command is for (F18). Cooldown stops a broken
+     * command from running on every change. */
+    if ((ks->to == MW_KS_BLOCKED_IP_CHANGED ||
+         ks->to == MW_KS_BLOCKED_NO_CONNECTION) &&
+        mw_reconnect_due(&d->reconnect,
+                         (unsigned long long)(mono_ms() / 1000))) {
+        int ok = mw_reconnect_run(&d->reconnect,
+                                  (unsigned long long)(mono_ms() / 1000));
+
+        log_line(d, ok ? MW_LOG_INFO : MW_LOG_WARN,
+                 "reconnect command after kill switch block: %s",
+                 ok ? "ok" : "failed");
+    }
+}
+
 static void check_ip(struct daemon *d, const char *reason)
 {
     mw_public_ip ip;
@@ -3560,6 +3592,25 @@ static void check_ip(struct daemon *d, const char *reason)
     if (rc != MW_OK) {
         log_line(d, MW_LOG_WARN, "ip check failed (%s): %s", reason,
                  mw_strerror(rc));
+        /* BUG-138: every configured endpoint was unreachable (e.g. the
+         * tunnel's link just went down). MW_KS_EV_CONNECTION_LOST was
+         * defined in the state machine but no caller ever raised it, so the
+         * daemon just kept logging this warning forever while staying
+         * ARMED_OK. Feed it directly so a real link loss fails closed
+         * immediately, instead of only reacting whenever the next
+         * *successful* check happens to see a different IP. */
+        if (d->ks_enabled) {
+            mw_ks_result ks = {0};
+            mw_err krc = mw_ksctl_connection_lost(
+                &d->ksctl, (unsigned long long)(mono_ms() / 1000), &ks);
+
+            ks_sync_cleared(d);
+            log_ks_transition(d, &ks, NULL);
+            if (krc != MW_OK)
+                log_line(d, MW_LOG_ERROR,
+                         "kill switch: cannot update firewall: %s",
+                         mw_strerror(krc));
+        }
         return;
     }
 
@@ -3567,32 +3618,34 @@ static void check_ip(struct daemon *d, const char *reason)
     now = time(NULL);
     if (d->ks_enabled) {
         mw_ks_result ks = {0};
-        mw_err krc;
+        mw_gw_state gw;
+        mw_err krc, grc;
+
+        /* BUG-139 Fix-X: resolve the tunnel's current default-route gateway
+         * so ksctl can gate ARMED_OK on the configured pins (F18). A failed
+         * lookup is reported as unknown, never as a stale match -- ksctl
+         * already treats known == 0 as fail-closed. */
+        grc = mw_gwmon_lookup(ip.family, &gw);
+        if (grc != MW_OK) {
+            memset(&gw, 0, sizeof gw);
+            log_line(d, MW_LOG_WARN, "gateway lookup failed: %s",
+                     mw_strerror(grc));
+        }
+        mw_ksctl_set_gateway(&d->ksctl, &gw);
 
         krc = mw_ksctl_observe(&d->ksctl, &ip,
                                (unsigned long long)(mono_ms() / 1000), &ks);
         ks_sync_cleared(d);
-        if (ks.changed) {
-            log_line(d, ks.to == MW_KS_ARMED_OK ? MW_LOG_INFO : MW_LOG_WARN,
-                     "kill switch: %s -> %s (expected %s, observed %s)",
-                     mw_ks_state_name(ks.from), mw_ks_state_name(ks.to),
-                     mw_ksctl_expected(&d->ksctl)->address, ip.address);
-            /* A block means the tunnel is down or moved: this is exactly the
-             * moment the owner's reconnect command is for (F18). Cooldown
-             * stops a broken command from running on every change. */
-            if ((ks.to == MW_KS_BLOCKED_IP_CHANGED ||
-                 ks.to == MW_KS_BLOCKED_NO_CONNECTION) &&
-                mw_reconnect_due(&d->reconnect,
-                                 (unsigned long long)(mono_ms() / 1000))) {
-                int ok = mw_reconnect_run(&d->reconnect,
-                                          (unsigned long long)(mono_ms() /
-                                                               1000));
-
-                log_line(d, ok ? MW_LOG_INFO : MW_LOG_WARN,
-                         "reconnect command after kill switch block: %s",
-                         ok ? "ok" : "failed");
-            }
-        }
+        log_ks_transition(d, &ks, ip.address);
+        /* Distinguishable from an ordinary expected-IP mismatch: arming was
+         * withheld because no configured pin matches the resolved tunnel
+         * gateway (BUG-139 Fix-X), not because the public IP itself
+         * changed. */
+        if (ks.changed && mw_ksctl_pin_blocked(&d->ksctl))
+            log_line(d, MW_LOG_WARN,
+                     "kill switch: arming withheld -- no configured "
+                     "pin matches the resolved tunnel gateway (%s)",
+                     gw.known ? gw.gw.address : "unknown");
         if (krc != MW_OK)
             log_line(d, MW_LOG_ERROR,
                      "kill switch: cannot update firewall: %s",

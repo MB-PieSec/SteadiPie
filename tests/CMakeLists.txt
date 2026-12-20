@@ -42,6 +42,10 @@ add_executable(test_netmon test_netmon.c)
 target_link_libraries(test_netmon PRIVATE mw_common mw_hardening)
 add_test(NAME netmon COMMAND test_netmon)
 
+add_executable(test_gwmon test_gwmon.c)
+target_link_libraries(test_gwmon PRIVATE mw_common mw_hardening)
+add_test(NAME gwmon COMMAND test_gwmon)
+
 add_executable(test_ipcheck test_ipcheck.c)
 target_link_libraries(test_ipcheck PRIVATE mw_common mw_hardening)
 add_test(NAME ipcheck COMMAND test_ipcheck)

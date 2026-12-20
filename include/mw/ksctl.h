@@ -3,6 +3,7 @@
 
 #include <mw/err.h>
 #include <mw/fw.h>
+#include <mw/gwmon.h>
 #include <mw/ipcheck.h>
 #include <mw/killswitch.h>
 #include <mw/nft_rules.h>
@@ -37,6 +38,17 @@ typedef struct mw_ksctl {
      * switch always wins over a "direct" rule. */
     char rules[MW_RULE_TEXT_MAX];
     int rules_applied; /* 1 while the user-rules ruleset is installed */
+    /* Resolved default-route gateway for the active tunnel interface
+     * (BUG-139 Fix-X, F18 pin-matching gap): updated by the caller once per
+     * poll via mw_ksctl_set_gateway(), consulted only when cfg.pin_count > 0
+     * to gate the ARMED_OK transition. known == 0 (no such route, a lookup
+     * error, or a non-tunnel owner) is never treated as a match. */
+    mw_gw_state gw;
+    /* 1 when the most recent observe()/resume()/expire_pause() call withheld
+     * or forced a block specifically because no configured pin matched gw;
+     * 0 otherwise, including when cfg.pin_count == 0. Lets the daemon log a
+     * reason distinguishable from an ordinary expected-IP mismatch. */
+    int pin_blocked;
 } mw_ksctl;
 
 /* Installs the blocking ruleset immediately (INIT is fail-closed) and returns
@@ -102,6 +114,16 @@ mw_err mw_ksctl_retry_sync(mw_ksctl *c);
 mw_err mw_ksctl_observe(mw_ksctl *c, const mw_public_ip *ip,
                         unsigned long long now, mw_ks_result *out);
 
+/* Feeds a connection-lost event directly, with no observed IP (BUG-138):
+ * for when the caller could not complete an IP check at all (every
+ * configured endpoint was unreachable), as opposed to observe() completing
+ * one and seeing a different/same address. The first event also arms the
+ * machine when still in INIT, exactly like observe(). Same transactional
+ * contract as observe(): out is always filled, and a backend error rolls
+ * the state machine and backend snapshot back to the pre-call state. */
+mw_err mw_ksctl_connection_lost(mw_ksctl *c, unsigned long long now,
+                                mw_ks_result *out);
+
 /* User actions always synchronize the firewall before returning. A failed
  * sync is transactional: the controller (state, pending target, flags) and
  * the backend ruleset are restored to their pre-call snapshot, or pending is
@@ -136,8 +158,25 @@ mw_err mw_ksctl_set_user_rules(mw_ksctl *c, const char *compiled);
  * flags are cleared and resync_pending is set so a later sync retries. */
 mw_err mw_ksctl_set_config(mw_ksctl *c, const mw_nft_config *cfg);
 
+/* Updates the resolved default-route gateway for the active tunnel
+ * interface (BUG-139 Fix-X). Pure state update, no firewall I/O: it only
+ * takes effect on the next observe()/resume()/expire_pause() call. Pass a
+ * zeroed/known=0 state when the lookup found nothing or there is no tunnel
+ * right now -- never skip the call and leave stale data behind. No-op when
+ * c is NULL. gw == NULL is NOT a no-op: it clears the stored gateway to
+ * unknown (known=0), the same fail-closed default as passing an explicit
+ * zeroed state, so a caller that has no fresh reading this cycle can never
+ * leave a stale, possibly now-wrong match in place. */
+void mw_ksctl_set_gateway(mw_ksctl *c, const mw_gw_state *gw);
+
 /* 1 while the user-rules ruleset is installed (ARMED_OK with statements). */
 int mw_ksctl_rules_applied(const mw_ksctl *c);
+
+/* 1 when the last observe()/resume()/expire_pause() call withheld or forced
+ * a block specifically because no configured pin matched the resolved
+ * tunnel gateway (BUG-139 Fix-X); 0 otherwise, including when
+ * cfg.pin_count == 0. False for NULL. */
+int mw_ksctl_pin_blocked(const mw_ksctl *c);
 
 mw_ks_state mw_ksctl_state(const mw_ksctl *c);
 

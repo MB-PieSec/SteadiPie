@@ -98,6 +98,7 @@ add_library(mw_common STATIC
     src/common/tls.c
     src/daemon/ipc_linux.c
     src/net/netmon_linux.c
+    src/net/gwmon.c
     src/net/ipcheck.c
     src/net/dnsquery.c
     src/net/dns.c
