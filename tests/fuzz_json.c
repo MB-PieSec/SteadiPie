@@ -4,7 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
+int mw_fuzz_json_one_input(const uint8_t *data, size_t size)
 {
     mw_json_obj obj;
 
@@ -20,3 +20,10 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     }
     return 0;
 }
+
+#ifndef MW_FUZZ_NO_ENTRY
+int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
+{
+    return mw_fuzz_json_one_input(data, size);
+}
+#endif

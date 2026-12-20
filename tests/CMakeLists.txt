@@ -109,6 +109,25 @@ add_executable(test_wfp_rules test_wfp_rules.c)
 target_link_libraries(test_wfp_rules PRIVATE mw_common mw_hardening)
 add_test(NAME wfp_rules COMMAND test_wfp_rules)
 
+add_executable(test_fuzz_regression test_fuzz_regression.c
+    fuzz_ipc_recv.c
+    fuzz_json.c
+    fuzz_dns_wire.c
+    fuzz_profiles.c
+    fuzz_rules.c
+    fuzz_apps.c
+    fuzz_config.c
+    fuzz_history.c
+    fuzz_native_host.c
+    fuzz_responses.c
+    fuzz_http_response.c)
+target_link_libraries(test_fuzz_regression PRIVATE mw_common mw_hardening)
+target_compile_definitions(test_fuzz_regression PRIVATE
+    MW_FUZZ_NO_ENTRY
+    MW_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}"
+    MW_FUZZ_CORPUS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fuzz/corpus")
+add_test(NAME fuzz_regression COMMAND test_fuzz_regression)
+
 add_executable(test_fw_nft test_fw_nft.c)
 target_link_libraries(test_fw_nft PRIVATE mw_common mw_hardening)
 target_compile_definitions(test_fw_nft PRIVATE
@@ -428,6 +447,34 @@ if(MW_BUILD_FUZZER)
     target_link_libraries(fuzz_json PRIVATE mw_hardening)
     target_compile_options(fuzz_json PRIVATE -fsanitize=fuzzer-no-link)
     target_link_options(fuzz_json PRIVATE -fsanitize=fuzzer)
+
+    # Extended C2 harnesses: parser/reader entry points beyond IPC/JSON.
+    # mw_common supplies transitive dependencies; listing the instrumented
+    # parser source(s) first gives libFuzzer coverage edges inside the parser.
+    function(mw_add_fuzz_target name)
+        add_executable(fuzz_${name} fuzz_${name}.c ${ARGN})
+        target_include_directories(fuzz_${name} PRIVATE
+            ${CMAKE_BINARY_DIR}/include
+            ${CMAKE_SOURCE_DIR}/include)
+        target_link_libraries(fuzz_${name} PRIVATE mw_common mw_hardening)
+        target_compile_options(fuzz_${name} PRIVATE -fsanitize=fuzzer-no-link)
+        target_link_options(fuzz_${name} PRIVATE -fsanitize=fuzzer)
+    endfunction()
+
+    mw_add_fuzz_target(profiles
+        ${CMAKE_SOURCE_DIR}/src/core/profile.c
+        ${CMAKE_SOURCE_DIR}/src/net/ipcheck.c)
+    mw_add_fuzz_target(rules ${CMAKE_SOURCE_DIR}/src/core/rules.c)
+    mw_add_fuzz_target(apps ${CMAKE_SOURCE_DIR}/src/core/apps.c)
+    mw_add_fuzz_target(config ${CMAKE_SOURCE_DIR}/src/common/config.c)
+    mw_add_fuzz_target(history ${CMAKE_SOURCE_DIR}/src/core/history.c)
+    mw_add_fuzz_target(native_host)
+    mw_add_fuzz_target(responses
+        ${CMAKE_SOURCE_DIR}/src/net/geo.c
+        ${CMAKE_SOURCE_DIR}/src/net/reputation.c
+        ${CMAKE_SOURCE_DIR}/src/net/ipcheck.c)
+    mw_add_fuzz_target(http_response)
+    mw_add_fuzz_target(dns_wire ${CMAKE_SOURCE_DIR}/src/net/dnsquery.c)
 endif()
 
 add_executable(test_leak_ui test_leak_ui.c)

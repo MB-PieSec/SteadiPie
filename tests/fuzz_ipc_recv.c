@@ -32,7 +32,7 @@ static int init(void)
     return 0;
 }
 
-int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
+int mw_fuzz_ipc_recv_one_input(const uint8_t *data, size_t size)
 {
     mw_ipc_conn *client = NULL;
     mw_ipc_conn *conn = NULL;
@@ -86,3 +86,10 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     mw_ipc_conn_close(conn);
     return 0;
 }
+
+#ifndef MW_FUZZ_NO_ENTRY
+int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
+{
+    return mw_fuzz_ipc_recv_one_input(data, size);
+}
+#endif

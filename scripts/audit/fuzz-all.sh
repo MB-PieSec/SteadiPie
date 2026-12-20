@@ -9,7 +9,7 @@ audit_configure fuzz -DCMAKE_BUILD_TYPE=Debug -DCMAKE_C_COMPILER=clang \
     -DMW_BUILD_FUZZER=ON
 audit_build "$dir"
 secs=${MW_FUZZ_SECONDS:-60}
-for pair in fuzz_ipc_recv:ipc fuzz_json:json; do
+for pair in fuzz_ipc_recv:ipc fuzz_json:json fuzz_dns_wire:dns fuzz_profiles:profiles fuzz_rules:rules fuzz_apps:apps fuzz_config:config fuzz_history:history fuzz_native_host:native fuzz_responses:responses fuzz_http_response:http; do
     bin=${pair%%:*}
     corpus=${pair##*:}
     mkdir -p "$dir/corpus-$corpus"
