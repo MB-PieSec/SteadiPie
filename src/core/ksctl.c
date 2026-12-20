@@ -9,13 +9,27 @@ static int same_ip(const mw_public_ip *a, const mw_public_ip *b)
 /* BUG-139 Fix-X: true when at least one configured pin's address matches
  * the resolved tunnel gateway. gw.known == 0 is never a match, fail-closed,
  * whether that means no default route, a lookup error, or an owning
- * interface that is not a recognized tunnel. */
+ * interface that is not a recognized tunnel.
+ *
+ * BUG-145, Fix-Y: gw.known == 1 with an empty gw.gw.address means gwmon
+ * resolved a tunnel-owned default route with no RTA_GATEWAY at all -- a
+ * gateway-less, point-to-point tunnel (WireGuard's `dev wg0`, no `via`).
+ * There is no real gateway IP there to compare a pin against, and the
+ * kernel only ever reports one such tunnel-owned default route for a
+ * point-to-point link, so any configured pin is treated as satisfied by
+ * it: the thing Fix-X was guarding against (traffic routed via some
+ * *other*, non-pinned gateway) is structurally not possible on this route.
+ * This does not re-verify that the live peer endpoint is the pinned one --
+ * gwmon has no WireGuard-specific peer query -- only that the route is
+ * tunnel-owned and gateway-less; see BUG-145 for that scope note. */
 static int pin_matches_gateway(const mw_ksctl *c)
 {
     size_t i;
 
     if (!c->gw.known)
         return 0;
+    if (c->gw.gw.address[0] == '\0')
+        return 1;
     for (i = 0; i < c->cfg.pin_count; i++) {
         if (strcmp(c->cfg.pins[i].addr, c->gw.gw.address) == 0)
             return 1;

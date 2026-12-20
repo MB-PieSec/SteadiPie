@@ -72,9 +72,22 @@ int mw_gwmon_parse(const void *buf, size_t len, mw_ip_family family,
                 found_oif = 1;
             }
         }
-        if (found_gw && found_oif) {
-            if (!inet_ntop(af, gw_raw, addr, (socklen_t)addr_cap))
-                return 0;
+        if (found_oif) {
+            if (found_gw) {
+                if (!inet_ntop(af, gw_raw, addr, (socklen_t)addr_cap))
+                    return 0;
+            } else {
+                /* Gateway-less default route via a tunnel interface (e.g.
+                 * WireGuard's `dev wg0`, no `via`): a point-to-point link
+                 * carries no RTA_GATEWAY. Report known with an empty
+                 * address; mw_gwmon_lookup() still requires the owning
+                 * interface to classify as a tunnel before trusting this,
+                 * and mw_ksctl's pin gate (BUG-145, Fix-Y) treats an empty
+                 * address as satisfied by any configured pin, since a
+                 * point-to-point link exposes no real gateway to compare
+                 * against. */
+                addr[0] = '\0';
+            }
             *ifindex_out = oif;
             return 1;
         }

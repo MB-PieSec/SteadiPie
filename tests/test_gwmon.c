@@ -7,10 +7,10 @@
 #include <string.h>
 
 /* Unit tests for mw_gwmon_parse() against hand-built netlink dump buffers --
- * no socket, no root, no real routes (BUG-139 Fix-X, step 1). The live
- * mw_gwmon_lookup() socket path is exercised only by its own argument
- * validation here; its real netlink behavior is proven by the lab matrix
- * (tests/lab/killswitch_matrix.sh group 3), same split as
+ * no socket, no root, no real routes (BUG-139 Fix-X, step 1; extended for
+ * BUG-145, Fix-Y). The live mw_gwmon_lookup() socket path is exercised only
+ * by its own argument validation here; its real netlink behavior is proven
+ * by the lab matrix (tests/lab/killswitch_matrix.sh group 3), same split as
  * mw_iface_ipv6_scan()/mw_iface_public_ipv6() in test_netmon.c. */
 
 #define BUF_MAX 1024
@@ -149,12 +149,18 @@ int main(void)
                                 sizeof addr) == 0);
     }
 
-    /* Missing RTA_GATEWAY (oif only) is not a match. */
+    /* Missing RTA_GATEWAY (oif only) is a gateway-less tunnel match
+     * (BUG-145, Fix-Y): still found, with ifindex set and an empty address
+     * instead of a real gateway IP. */
     {
         reset(&b);
         add_route(&b, AF_INET, 0, RT_TABLE_MAIN, NULL, 0, 1, 7);
+        ifindex = 0;
+        strcpy(addr, "unset");
         MW_CHECK(mw_gwmon_parse(b.buf, b.len, MW_IP_V4, &ifindex, addr,
-                                sizeof addr) == 0);
+                                sizeof addr) == 1);
+        MW_CHECK(ifindex == 7);
+        MW_CHECK_STR(addr, "");
     }
 
     /* Querying for v6 while the message is v4 (family mismatch). */

@@ -1625,9 +1625,10 @@ int main(void)
     }
 
     /* BUG-139 Fix-X: dedicated gateway-pin gating tests. config()'s one pin
-     * is 203.0.113.9:51820 (see gw_match_pin() above); these three cases
-     * exercise the gating itself directly instead of relying on the
-     * regression-preservation helper. */
+     * is 203.0.113.9:51820 (see gw_match_pin() above); these cases exercise
+     * the gating itself directly instead of relying on the
+     * regression-preservation helper. The fourth case (BUG-145, Fix-Y)
+     * covers a gateway-less tunnel route (empty gw.address). */
     {
         mw_ksctl gctl = {0};
         mw_fw_backend *gfw = NULL;
@@ -1677,6 +1678,23 @@ int main(void)
         ggw.known = 0;
         mw_ksctl_set_gateway(&gctl, &ggw);
         MW_CHECK(mw_ksctl_observe(&gctl, &expected, 902, &gres) == MW_OK);
+        MW_CHECK(mw_ksctl_state(&gctl) == MW_KS_ARMED_OK);
+        MW_CHECK(mw_ksctl_applied(&gctl) == 0);
+        MW_CHECK(mw_ksctl_pin_blocked(&gctl) == 0);
+        MW_CHECK(fw_armed(gfw) == 0);
+        mw_fw_close(gfw);
+
+        /* BUG-145, Fix-Y: a known, gateway-less tunnel default route
+         * (empty gw.address, e.g. WireGuard's `dev wg0`) is treated as
+         * satisfied by the configured pin and arms -- unlike the real
+         * mismatch and unknown-gateway cases above, which both stay
+         * blocked. */
+        MW_CHECK(mw_fw_open("mock", &gfw) == MW_OK);
+        MW_CHECK(mw_ksctl_init(&gctl, gfw, &cfg, &expected, 0) == MW_OK);
+        memset(&ggw, 0, sizeof ggw);
+        ggw.known = 1; /* ggw.gw stays zeroed: gateway-less tunnel route */
+        mw_ksctl_set_gateway(&gctl, &ggw);
+        MW_CHECK(mw_ksctl_observe(&gctl, &expected, 903, &gres) == MW_OK);
         MW_CHECK(mw_ksctl_state(&gctl) == MW_KS_ARMED_OK);
         MW_CHECK(mw_ksctl_applied(&gctl) == 0);
         MW_CHECK(mw_ksctl_pin_blocked(&gctl) == 0);
@@ -1810,6 +1828,60 @@ int main(void)
 
         mw_ksctl_set_gateway(&sctl, NULL); /* gw == NULL: clears to unknown */
         MW_CHECK(sctl.gw.known == 0);
+    }
+
+    /* BUG-138: mw_ksctl_connection_lost() feeds MW_KS_EV_CONNECTION_LOST
+     * directly so a real link/endpoint loss fails closed immediately,
+     * instead of only reacting whenever the next *successful* check happens
+     * to observe a different IP (see daemon/main.c's check_ip()). */
+    {
+        mw_ksctl lctl = {0};
+        mw_fw_backend *lfw = NULL;
+        mw_ks_result lres;
+
+        MW_CHECK(mw_fw_open("mock", &lfw) == MW_OK);
+        MW_CHECK(mw_ksctl_init(&lctl, lfw, &cfg, &expected, 0) == MW_OK);
+        gw_match_pin(&lctl);
+
+        MW_CHECK(mw_ksctl_connection_lost(NULL, 1000, &lres) ==
+                 MW_ERR_INVALID);
+        MW_CHECK(mw_ksctl_connection_lost(&lctl, 1000, NULL) ==
+                 MW_ERR_INVALID);
+
+        /* Healthy and armed (ruleset removed), then the connection drops. */
+        MW_CHECK(mw_ksctl_observe(&lctl, &expected, 1001, &lres) == MW_OK);
+        MW_CHECK(mw_ksctl_state(&lctl) == MW_KS_ARMED_OK);
+        MW_CHECK(mw_ksctl_applied(&lctl) == 0);
+        MW_CHECK(fw_armed(lfw) == 0);
+
+        MW_CHECK(mw_ksctl_connection_lost(&lctl, 1002, &lres) == MW_OK);
+        MW_CHECK(lres.changed && lres.from == MW_KS_ARMED_OK &&
+                 lres.to == MW_KS_BLOCKED_NO_CONNECTION);
+        MW_CHECK(mw_ksctl_state(&lctl) == MW_KS_BLOCKED_NO_CONNECTION);
+        MW_CHECK(mw_ksctl_applied(&lctl) == 1);
+        MW_CHECK(fw_armed(lfw) == 1);
+
+        /* Repeated loss reports while already blocked do not re-apply. */
+        MW_CHECK(mw_ksctl_connection_lost(&lctl, 1003, &lres) == MW_OK);
+        MW_CHECK(!lres.changed);
+        MW_CHECK(fw_armed(lfw) == 1);
+        mw_fw_close(lfw);
+
+        /* Lost before the first successful check (still INIT): INIT only
+         * reacts to MW_KS_EV_ARMED in the raw state machine, so this must
+         * raise that first instead of being silently dropped. */
+        MW_CHECK(mw_fw_open("mock", &lfw) == MW_OK);
+        MW_CHECK(mw_ksctl_init(&lctl, lfw, &cfg, &expected, 0) == MW_OK);
+        gw_match_pin(&lctl);
+        MW_CHECK(mw_ksctl_state(&lctl) == MW_KS_INIT);
+        MW_CHECK(mw_ksctl_applied(&lctl) == 1);
+        MW_CHECK(fw_armed(lfw) == 1);
+
+        MW_CHECK(mw_ksctl_connection_lost(&lctl, 2000, &lres) == MW_OK);
+        MW_CHECK(mw_ksctl_state(&lctl) == MW_KS_BLOCKED_NO_CONNECTION);
+        MW_CHECK(mw_ksctl_applied(&lctl) == 1);
+        MW_CHECK(fw_armed(lfw) == 1);
+        mw_fw_close(lfw);
     }
 
     mw_fw_close(fw5);

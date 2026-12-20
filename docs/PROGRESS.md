@@ -237,6 +237,7 @@ Reviewer statuses for fix batches on `fixes-lane1`. All statuses except
 | Batch G3c | confirmed |
 | Batch G3d | confirmed |
 | Batch G4a | confirmed |
+| Fix-Y | BUG-145: gwmon/ksctl gateway-less tunnel pin match | confirmed |
 
 ## Open decisions
 
