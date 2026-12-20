@@ -268,6 +268,16 @@ stop_daemon
 stop_daemon
 cp "$W/rc.orig" "$W/rc.conf"
 
+# Group 8 (combined pause/resume + live-rule + site-mismatch) duplicated the
+# already-committed, more granular supplemental sections further down this
+# file -- removed here (Group8-Dedupe task, found alongside BUG-145 during
+# the Task C4 verification re-run) because its create-history call and the
+# supplemental site-mismatch section's create-history call both targeted the
+# same never-reset "$W/history.bin" path, so the second call failed
+# ("history: create failed: invalid argument") and cascaded further
+# failures. The supplemental sections below already cover pause/resume,
+# live-rule application, and site-mismatch halt individually.
+
 echo "=== Group 9: timezone revert on panic, shutdown, and after a crash ==="
 # NOT RUN: the timezone manager is driven only over IPC (tz-status/tz-set/
 # tz-restore/tz-settings -- src/daemon/main.c), not by a daemon CLI flag or

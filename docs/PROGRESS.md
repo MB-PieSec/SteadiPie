@@ -238,6 +238,7 @@ Reviewer statuses for fix batches on `fixes-lane1`. All statuses except
 | Batch G3d | confirmed |
 | Batch G4a | confirmed |
 | Fix-Y | BUG-145: gwmon/ksctl gateway-less tunnel pin match | confirmed |
+| Group8-Dedupe | Remove duplicate Group 8 block in tests/lab/killswitch_matrix.sh (create-history collision) | confirmed |
 
 ## Open decisions
 
