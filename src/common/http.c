@@ -83,26 +83,92 @@ static mw_err pin_host(CURL *curl, const char *url, struct curl_slist **out)
     char host[256], spec[256];
     char addrs[MW_DNS_MAX_ADDRS][MW_DNS_ADDR_MAX];
     const char *start = url + 8;
-    const char *end = start + strcspn(start, "/:?#");
-    size_t hlen = (size_t)(end - start), count = 0, i, pos;
+    const char *auth_end = start + strcspn(start, "/?#");
+    const char *host_start = start;
+    const char *portp = NULL;
+    const char *p;
+    size_t hlen, count = 0, i, pos;
     unsigned long port = 443;
-    int w;
+    int w, numeric = 0;
 
-    if (hlen == 0 || hlen >= sizeof host)
-        return MW_ERR_INVALID;
-    memcpy(host, start, hlen);
-    host[hlen] = '\0';
-    if (host[0] == '[' || inet_pton(AF_INET, host, &v4) == 1 ||
-        inet_pton(AF_INET6, host, &v6) == 1)
-        return MW_OK; /* numeric host: no lookup */
-    if (*end == ':') {
-        char *ep;
-
-        port = strtoul(end + 1, &ep, 10);
-        if (ep == end + 1 || port < 1 || port > 65535 ||
-            (*ep != '/' && *ep != '?' && *ep != '#' && *ep != '\0'))
-            return MW_ERR_INVALID;
+    /* The authority may carry userinfo; the host begins after the last '@'
+     * inside it (BUG-123). */
+    for (p = start; p < auth_end; p++) {
+        if (*p == '@')
+            host_start = p + 1;
     }
+    if (host_start == auth_end)
+        return MW_ERR_INVALID;
+    if (*host_start == '[') {
+        const char *close = NULL;
+
+        for (p = host_start; p < auth_end; p++) {
+            if (*p == ']') {
+                close = p;
+                break;
+            }
+        }
+        if (!close || close == host_start + 1)
+            return MW_ERR_INVALID;
+        hlen = (size_t)(close - (host_start + 1));
+        if (hlen >= sizeof host)
+            return MW_ERR_INVALID;
+        memcpy(host, host_start + 1, hlen);
+        host[hlen] = '\0';
+        if (inet_pton(AF_INET6, host, &v6) != 1)
+            return MW_ERR_INVALID;
+        if (close + 1 < auth_end) {
+            if (close[1] != ':')
+                return MW_ERR_INVALID;
+            portp = close + 2;
+        }
+        numeric = 1;
+    } else {
+        const char *host_end;
+
+        p = host_start;
+        while (p < auth_end && *p != ':')
+            p++;
+        host_end = p;
+        if (host_end == host_start)
+            return MW_ERR_INVALID;
+        hlen = (size_t)(host_end - host_start);
+        if (hlen >= sizeof host)
+            return MW_ERR_INVALID;
+        memcpy(host, host_start, hlen);
+        host[hlen] = '\0';
+        if (p < auth_end) {
+            if (*p != ':')
+                return MW_ERR_INVALID;
+            portp = p + 1;
+        }
+        if (inet_pton(AF_INET, host, &v4) == 1 ||
+            inet_pton(AF_INET6, host, &v6) == 1)
+            numeric = 1;
+    }
+    /* Port (if present) must be pure ASCII digits, 1..65535, checked even for
+     * numeric hosts so malformed URLs return INVALID instead of a later I/O
+     * failure (BUG-123). */
+    if (portp) {
+        const char *q = portp;
+        unsigned long val = 0;
+
+        if (q >= auth_end)
+            return MW_ERR_INVALID;
+        while (q < auth_end) {
+            if (*q < '0' || *q > '9')
+                return MW_ERR_INVALID;
+            val = val * 10 + (unsigned long)(*q - '0');
+            if (val > 65535)
+                return MW_ERR_INVALID;
+            q++;
+        }
+        if (val < 1)
+            return MW_ERR_INVALID;
+        port = val;
+    }
+    if (numeric)
+        return MW_OK; /* numeric host: no lookup */
     if (mw_dns_query(host, addrs, MW_DNS_MAX_ADDRS, &count) != MW_OK ||
         count == 0)
         return MW_ERR_IO;

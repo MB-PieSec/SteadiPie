@@ -125,9 +125,11 @@ write (`MW_ERR_INVALID`, nothing written) and `tail` drops an unterminated
 newest line, then uses the byte preceding the window to decide whether the
 oldest line is partial so exact-boundary/cut-newline windows stay correct;
 daemon `log_line` scrubs CR/LF and marks its 256-byte truncation with `...`
-for both sinks. `pin_host` requires an explicit port to end at `/`, `?`, `#`,
-or NUL, and `mw_http_post` unconditionally rejects `body_len > LONG_MAX`
-with `MW_ERR_RANGE`.
+for both sinks. `pin_host` parses optional userinfo (host after the last
+`@`), bracket-validated IPv6 literals, and strict ASCII-digit ports 1..65535
+(leading whitespace/`+`/junk rejected) even for numeric IPv4/IPv6 hosts,
+returning `MW_ERR_INVALID` before any lookup or libcurl call; `mw_http_post`
+unconditionally rejects `body_len > LONG_MAX` with `MW_ERR_RANGE`.
 
 Updated 2026-12-18 for Batch H rework 4 (awaiting confirmation):
 `set-kill-switch` on an already-enabled kill switch live-reconfigures without

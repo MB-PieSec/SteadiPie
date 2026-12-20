@@ -814,7 +814,18 @@ int main(int argc, char **argv)
     /* Malformed explicit ports must be rejected before any DNS lookup. */
     {
         const char *bad_urls[] = {
-            "https://invalid.invalid:443junk/", "https://invalid.invalid:443x"
+            "https://invalid.invalid:443junk/",
+            "https://invalid.invalid:443x",
+            /* Numeric hosts must also validate the port strictly (BUG-123). */
+            "https://127.0.0.1: 443/",
+            "https://127.0.0.1:+443/",
+            "https://127.0.0.1:/",
+            "https://[::1]:junk/",
+            "https://[::1]junk/",
+            "https://[::1]:+443/",
+            "https://[::1]:/",
+            "https://user@[::1]: 443/",
+            "https://:443/"
         };
         size_t i;
 
@@ -949,6 +960,18 @@ int main(int argc, char **argv)
             mw_dns_close(dns);
 
         if (check_trusted(port, "/ip", buf, sizeof buf, &len)) {
+            MW_CHECK(len == strlen("203.0.113.10\n"));
+            MW_CHECK(memcmp(buf, "203.0.113.10\n", len) == 0);
+        }
+        /* Userinfo URLs resolve the host after '@' and still work (BUG-123). */
+        {
+            char uurl[160];
+
+            (void)snprintf(uurl, sizeof uurl,
+                           "https://user@127.0.0.1:%u/ip", port);
+            len = 99;
+            MW_CHECK(mw_http_get(uurl, (char *)buf, sizeof buf, &len) ==
+                     MW_OK);
             MW_CHECK(len == strlen("203.0.113.10\n"));
             MW_CHECK(memcmp(buf, "203.0.113.10\n", len) == 0);
         }

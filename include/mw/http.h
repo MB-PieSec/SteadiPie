@@ -5,6 +5,8 @@
 #include <stddef.h>
 
 /* Fetches an https:// URL and stores the body in buf, NUL-terminated.
+ * Malformed URL authority/port syntax returns MW_ERR_INVALID before network
+ * I/O (numeric and bracketed hosts included; userinfo before '@' is skipped).
  * Only HTTP 200 is accepted. TLS peer and hostname verification stay enabled;
  * redirects are not followed, proxy environment variables are ignored, and
  * libcurl signals are off. Fixed limits: 5s connect, 10s total, no body larger
