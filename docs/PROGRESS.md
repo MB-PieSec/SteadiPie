@@ -168,7 +168,7 @@ Defined by `TestPhase.md` (process authority for this phase). Reports go to `bug
 | C1   | Sanitizer and valgrind runs                                             | confirmed   |
 | C2   | Fuzzing beyond IPC/JSON                                                 | confirmed   |
 | C3   | IPC abuse tests                                                         | confirmed |
-| C4   | Kill switch lab matrix                                                  | pending     |
+| C4   | Kill switch lab matrix                                                  | confirmed     |
 | C5   | Chaos run                                                               | pending     |
 | C6   | Soak test                                                               | pending     |
 | C7   | UI tests                                                                | pending     |
