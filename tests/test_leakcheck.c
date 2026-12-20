@@ -70,13 +70,19 @@ int main(void)
     MW_CHECK(c && strstr(c->detail, "198.51.100.7") != NULL);
     healthy_input(&in);
 
-    /* A physical global IPv6 is a warning until the kill switch has rules. */
+    /* A physical global IPv6 passes while the armed baseline table is
+     * installed; without the table (paused/disabled/unarmed) it warns. */
     in.ipv6_found = 1;
     (void)snprintf(in.ipv6_addr, sizeof in.ipv6_addr, "2001:db8::9");
     (void)snprintf(in.ipv6_iface, sizeof in.ipv6_iface, "eth0");
     mw_leakcheck_run(&in, checks, MW_LEAK_MAX, &count);
     c = find(checks, count, "ipv6");
+    MW_CHECK(c && c->status == MW_LEAK_PASS);
+    in.fw_armed = 0;
+    mw_leakcheck_run(&in, checks, MW_LEAK_MAX, &count);
+    c = find(checks, count, "ipv6");
     MW_CHECK(c && c->status == MW_LEAK_WARN);
+    in.fw_armed = 1;
     in.ipv6_tunnel = 1;
     (void)snprintf(in.ipv6_iface, sizeof in.ipv6_iface, "wg0");
     mw_leakcheck_run(&in, checks, MW_LEAK_MAX, &count);
@@ -147,13 +153,13 @@ int main(void)
     MW_CHECK(c && c->status == MW_LEAK_WARN);
     healthy_input(&in);
 
-    /* Armed but idle backend is an intentional PASS; the detail says idle so
-     * a future change to that behavior is deliberate. */
+    /* BUG-140/141: ARMED_OK always owns a persistent baseline table, so an
+     * armed-ok state with no backend rules is a real failure, not idle PASS. */
     in.fw_armed = 0;
     mw_leakcheck_run(&in, checks, MW_LEAK_MAX, &count);
     c = find(checks, count, "kill-switch");
-    MW_CHECK(c && c->status == MW_LEAK_PASS);
-    MW_CHECK(c && strstr(c->detail, "idle") != NULL);
+    MW_CHECK(c && c->status == MW_LEAK_FAIL);
+    MW_CHECK(c && strstr(c->detail, "no persistent baseline rules") != NULL);
     healthy_input(&in);
 
     /* BUG-133: a firewall probe error is reported as unverifiable, not as

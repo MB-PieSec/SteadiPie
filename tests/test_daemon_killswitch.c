@@ -455,8 +455,9 @@ int main(int argc, char **argv)
     (void)unlink(apps_path);
     (void)unlink(history_path);
 
-    /* 2. Clear failure on an unarmed mock (ARMED_OK/empty): unconditional
-     * clear is attempted and failure keeps enabled/state; retry succeeds. */
+    /* 2. Clear failure while ARMED_OK owns the persistent baseline table:
+     * disable attempts an unconditional clear, failure keeps enabled/state;
+     * retry succeeds. */
     pid = start_daemon(socket_path, log_path, profiles_path, rules_path,
                        apps_path, history_path, config_path, NULL, 1);
     MW_CHECK(pid > 0);
@@ -486,7 +487,8 @@ int main(int argc, char **argv)
                            6, &reply) == 1);
         MW_CHECK_STR(mw_json_str(&reply, "expected"), "203.0.113.9");
         len = read_file(state_path, buf, sizeof buf);
-        MW_CHECK(len >= 0 && buf[0] == '\0');
+        MW_CHECK(len > 0 && strstr(buf, "armed-baseline ruleset") != NULL);
+        MW_CHECK(strstr(buf, "generated kill-switch ruleset") == NULL);
         make_fail_file(fail_path);
         MW_CHECK(send_json(socket_path,
                            "{\"id\":41,\"cmd\":\"set-kill-switch\","
@@ -662,8 +664,8 @@ int main(int argc, char **argv)
         MW_CHECK(len > 0 &&
                  strstr(buf, "pending firewall sync retry succeeded") != NULL);
         len = read_file(state_path, buf, sizeof buf);
-        MW_CHECK(len >= 0 && (len == 0 || buf[0] == '\0'));
-        MW_CHECK(strstr(buf, "policy drop") == NULL);
+        MW_CHECK(len > 0 && strstr(buf, "armed-baseline ruleset") != NULL);
+        MW_CHECK(strstr(buf, "generated kill-switch ruleset") == NULL);
         MW_CHECK(stop_daemon(pid));
         len = read_file(log_path, buf, sizeof buf);
         MW_CHECK(len > 0 && strstr(buf, "resync pending") == NULL);
@@ -769,7 +771,9 @@ int main(int argc, char **argv)
                 MW_CHECK(wait_listen(socket_path));
                 MW_CHECK(wait_armed(socket_path));
                 len = read_file(state_path, buf, sizeof buf);
-                MW_CHECK(len >= 0 && buf[0] == '\0');
+                MW_CHECK(len > 0 &&
+                         strstr(buf, "armed-baseline ruleset") != NULL);
+                MW_CHECK(strstr(buf, "generated kill-switch ruleset") == NULL);
 
                 /* Expected-IP change with known old IP mismatching blocks at
                  * once and applies the blocked ruleset. */

@@ -14,7 +14,8 @@
 #define MW_NFT_ADDR_MAX 46 /* longest IPv6 text plus NUL */
 
 /* Firewall mark on the daemon's own resolver/check sockets (SO_MARK). The
- * blocked ruleset allows exactly this mark, so protected requests can proceed. */
+ * blocked and ARMED_OK baseline rulesets allow exactly this mark, so protected
+ * requests can proceed. */
 #define MW_FW_MARK 0x4d570001u
 
 typedef struct mw_nft_pin {
@@ -24,7 +25,7 @@ typedef struct mw_nft_pin {
 
 typedef struct mw_nft_config {
     int allow_lan;
-    int dns_takeover; /* M4.3: blocked ruleset drops direct 53/853 */
+    int dns_takeover; /* M4.3: blocked/baseline rulesets drop direct 53/853 */
     int ipv6_allow_tunnel; /* M4.4: allow ip6 only via recognized tunnel names */
     size_t pin_count;
     mw_nft_pin pins[MW_NFT_MAX_PINS];
@@ -54,12 +55,19 @@ mw_err mw_nft_pin_format(const mw_nft_pin *pin, char *out, size_t cap);
  * MW_ERR_RANGE when out is too small. */
 mw_err mw_nft_ruleset(const mw_nft_config *cfg, char *out, size_t cap);
 
-/* Renders an "armed" ruleset: the product table with a policy-accept output
- * chain holding only the given pre-compiled statements (from
- * mw_rules_compile_nft), in order. This is what user cgroup block/direct
- * rules look like while the kill switch is healthy. It must never carry
- * traffic past a triggered kill switch: callers replace it with the blocked
- * ruleset above the moment the expected IP stops matching. */
-mw_err mw_nft_ruleset_rules(const char *lines, char *out, size_t cap);
+/* Renders the persistent ARMED_OK baseline (BUG-140/141 fix): a default-deny
+ * table like the blocked ruleset (loopback, the daemon's marked sockets,
+ * exempt interfaces, and the pinned tunnel endpoints), the DNS-takeover
+ * drops when enabled, any compiled user cgroup block/direct statements
+ * (lines, possibly empty), and -- unlike the blocked ruleset -- a general
+ * accept for IPv4 traffic over the recognized tunnel interface names (IPv6
+ * tunnel traffic only when ipv6_allow_tunnel is set), plus optional LAN, so
+ * ordinary use continues while healthy but nothing persists past a crash
+ * except what is already confined to the tunnel, loopback, marks,
+ * exemptions, and pins. DNS-takeover drops precede user rules so a direct
+ * cgroup accept cannot bypass them. MW_ERR_INVALID for bad
+ * arguments/pins/names, MW_ERR_RANGE when out is too small. */
+mw_err mw_nft_ruleset_armed(const mw_nft_config *cfg, const char *lines,
+                            char *out, size_t cap);
 
 #endif /* MW_NFT_RULES_H */

@@ -145,6 +145,14 @@ static mw_err put_pin(struct out *o, const mw_nft_pin *pin)
     return MW_OK;
 }
 
+/* Tunnel interface name patterns recognized across backends (WireGuard,
+ * OpenVPN/generic tun, PPP, TAP, IPsec, Tailscale, NordVPN, generic
+ * utun/zt). Shared by the IPv6-over-tunnel allowance in the blocked
+ * ruleset and the general tunnel pass-through in the ARMED_OK baseline. */
+static const char mw_nft_tunnel_oifnames[] =
+    "\"tun*\", \"wg*\", \"ppp*\", \"tap*\", \"ipsec*\", \"vti*\", \"gre*\","
+    " \"sit*\", \"nordlynx*\", \"tailscale*\", \"utun*\", \"zt*\"";
+
 mw_err mw_nft_ruleset(const mw_nft_config *cfg, char *out, size_t cap)
 {
     struct out o;
@@ -211,11 +219,11 @@ mw_err mw_nft_ruleset(const mw_nft_config *cfg, char *out, size_t cap)
         put(&o, "        tcp dport 853 drop\n");
     }
 
-    if (cfg->ipv6_allow_tunnel)
-        put(&o, "        meta nfproto ipv6 oifname { \"tun*\", \"wg*\","
-                " \"ppp*\", \"tap*\", \"ipsec*\", \"vti*\", \"gre*\","
-                " \"sit*\", \"nordlynx*\", \"tailscale*\", \"utun*\","
-                " \"zt*\" } accept\n");
+    if (cfg->ipv6_allow_tunnel) {
+        put(&o, "        meta nfproto ipv6 oifname { ");
+        put(&o, mw_nft_tunnel_oifnames);
+        put(&o, " } accept\n");
+    }
 
     if (cfg->allow_lan)
         put(&o, "        ip daddr { 10.0.0.0/8, 172.16.0.0/12,"
@@ -229,12 +237,18 @@ mw_err mw_nft_ruleset(const mw_nft_config *cfg, char *out, size_t cap)
     return o.full ? MW_ERR_RANGE : MW_OK;
 }
 
-mw_err mw_nft_ruleset_rules(const char *lines, char *out, size_t cap)
+mw_err mw_nft_ruleset_armed(const mw_nft_config *cfg, const char *lines,
+                            char *out, size_t cap)
 {
     struct out o;
+    size_t i;
 
-    if (!lines || !out || cap == 0)
+    if (!cfg || !lines || !out || cap == 0)
         return MW_ERR_INVALID;
+    if (cfg->pin_count > MW_NFT_MAX_PINS)
+        return MW_ERR_RANGE;
+    if (cfg->exempt_count > MW_NFT_MAX_EXEMPT)
+        return MW_ERR_RANGE;
 
     out[0] = '\0';
     o.p = out;
@@ -242,13 +256,81 @@ mw_err mw_nft_ruleset_rules(const char *lines, char *out, size_t cap)
     o.full = 0;
 
     put(&o, "# " MW_PRODUCT_SLUG
-            ": generated user-rules ruleset; replaced as a whole\n"
+            ": generated armed-baseline ruleset; replaced as a whole, do"
+            " not edit\n"
             "table inet " MW_PRODUCT_SLUG " { }\n"
             "delete table inet " MW_PRODUCT_SLUG "\n"
             "table inet " MW_PRODUCT_SLUG " {\n"
             "    chain output {\n"
-            "        type filter hook output priority 0; policy accept;\n");
-    put(&o, lines); /* caller text from mw_rules_compile_nft (validated) */
+            "        type filter hook output priority 0; policy drop;\n"
+            "        oifname \"lo\" accept\n");
+    {
+        char line[64];
+
+        snprintf(line, sizeof line, "        meta mark 0x%08x accept\n",
+                 MW_FW_MARK);
+        put(&o, line);
+    }
+
+    if (cfg->exempt_count > 0) {
+        put(&o, "        oifname { ");
+        for (i = 0; i < cfg->exempt_count; i++) {
+            if (!mw_nft_ifname_valid(cfg->exempt[i]))
+                return MW_ERR_INVALID;
+            if (i > 0)
+                put(&o, ", ");
+            put(&o, "\"");
+            put(&o, cfg->exempt[i]);
+            put(&o, "\"");
+        }
+        put(&o, " } accept\n");
+    }
+
+    /* Pins keep the tunnel's own underlying handshake/data reachable: that
+     * traffic leaves on the physical interface, not the tunnel interface
+     * matched below, so without this the tunnel itself could never carry
+     * anything once this baseline is in place. Pins stay before DNS drops
+     * so a pinned endpoint on 53/853 remains reachable. */
+    for (i = 0; i < cfg->pin_count; i++) {
+        mw_err rc = put_pin(&o, &cfg->pins[i]);
+
+        if (rc != MW_OK)
+            return rc;
+    }
+
+    /* DNS-takeover drops are kill-switch invariants, so they come before
+     * user cgroup rules: a "direct" cgroup accept must not bypass them. */
+    if (cfg->dns_takeover) {
+        put(&o, "        udp dport 53 drop\n");
+        put(&o, "        tcp dport 53 drop\n");
+        put(&o, "        udp dport 853 drop\n");
+        put(&o, "        tcp dport 853 drop\n");
+    }
+
+    /* Caller text from mw_rules_compile_nft (validated): ordered cgroup
+     * block/direct verdicts. Keep them before the tunnel accepts so a user
+     * block can still drop cgroup traffic before the baseline admits it. */
+    put(&o, lines);
+
+    /* Unlike the blocked ruleset, ARMED_OK generally trusts the recognized
+     * tunnel interface: this is what keeps ordinary use working while
+     * armed. IPv6 over the tunnel stays gated by ipv6_allow_tunnel. */
+    put(&o, "        meta nfproto ipv4 oifname { ");
+    put(&o, mw_nft_tunnel_oifnames);
+    put(&o, " } accept\n");
+    if (cfg->ipv6_allow_tunnel) {
+        put(&o, "        meta nfproto ipv6 oifname { ");
+        put(&o, mw_nft_tunnel_oifnames);
+        put(&o, " } accept\n");
+    }
+
+    if (cfg->allow_lan)
+        put(&o, "        ip daddr { 10.0.0.0/8, 172.16.0.0/12,"
+                " 192.168.0.0/16 } accept\n"
+                "        ip6 daddr { fc00::/7, fe80::/10 } accept\n");
+
+    put(&o, "        meta nfproto ipv6 drop\n");
+
     put(&o, "    }\n}\n");
 
     return o.full ? MW_ERR_RANGE : MW_OK;

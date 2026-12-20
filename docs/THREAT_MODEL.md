@@ -56,10 +56,24 @@ public IP. It does not change the IP; it aligns everything around it.
   tail returns complete lines only using the byte before the window to detect
   a partial oldest line, and daemon `log_line` scrubs CR/LF and visibly marks
   its truncation with `...` for both sinks.
-- The blocking ruleset exempts one packet mark (`0x4d570001`). Only the daemon
-  sets it, on its own HTTPS and DNS sockets. Any process that can create a
-  socket with that mark (root or CAP_NET_ADMIN) can bypass the block by
-  definition; such a process could also edit the table directly.
+- The blocking ruleset and the persistent `ARMED_OK` armed baseline exempt one
+  packet mark (`0x4d570001`). Only the daemon sets it, on its own HTTPS and
+  DNS sockets. Any process that can create a socket with that mark (root or
+  CAP_NET_ADMIN) can bypass the block by definition; such a process could also
+  edit the table directly.
+- The kill switch installs a persistent default-deny armed baseline whenever
+  `ARMED_OK` is reached, even with no user cgroup rules: output policy `drop`,
+  with first-match accepts for loopback, the daemon mark, configured exempt
+  interfaces, pinned endpoints (tcp/udp), and IPv4 traffic over recognized
+  tunnel interfaces (IPv6 over the tunnel only when `ipv6_allow_tunnel` is
+  enabled), plus optional LAN ranges and a final IPv6 drop; DNS-takeover
+  udp/tcp 53/853 drops come before compiled user cgroup rules, so a `direct`
+  cgroup accept cannot bypass them. Only `PAUSED_BY_USER` and disabled states
+  clear the product table; clean exit or crash leaves the installed baseline
+  or blocked ruleset in place. What this does not cover: the baseline trusts
+  recognized tunnel interface name patterns, so an unintended local interface
+  with such a name can pass IPv4; pins gate VPN reconnection, not that tunnel
+  pass-through; and `steadipiectl disarm` remains a local root recovery action.
 - DNS answers for the daemon's endpoint hostnames are untrusted. They are used
   only to pick an address; TLS still verifies the peer and hostname, so a
   forged answer makes the check fail rather than trusting the wrong server.
@@ -130,7 +144,9 @@ public IP. It does not change the IP; it aligns everything around it.
   next start or `dns-restore`. A crash leaves the system pointed at a dead
   forwarder: DNS stops rather than falling back to a resolver outside the
   tunnel, which is the fail-closed choice and is fixed by the next start or
-  `dns-restore`.
+  `dns-restore`. With takeover active, the persistent armed baseline also
+  drops direct udp/tcp 53 and 853, so an external resolver rewrite cannot
+  reach a resolver outside the tunnel while the daemon is armed or dead.
 - NetworkManager suppression uses one drop-in plus `nmcli general reload`,
   never a shell; a capture/write/reload failure attempts to put the original
   back, and if that rollback fails it retains the captured state and backup.
@@ -187,13 +203,15 @@ public IP. It does not change the IP; it aligns everything around it.
   rollback path (undo the new takeover and restore the previous state, or
   report residual `rollback_failed` if undo fails). `mw_ksctl_set_config`
   reapplies the previous backend ruleset snapshot after a failed new-config
-  sync (clearing our table when the old snapshot was no product table); when
-  `resync_pending` was already set it restores the logical old blocked or
-  user-rules snapshot instead of treating cleared 0/0 flags as no table. A
-  successful exact restore sets those logical flags and clears
-  `resync_pending`; if that restore also fails it clears applied/rules flags
-  and keeps `resync_pending`, which forces a later non-forced sync to retry
-  even in PAUSED/ARMED-empty states and clears only on successful sync. The daemon
+  sync (clearing our table only when the old snapshot was `PAUSED_BY_USER`
+  with no product table; a restored armed snapshot installs the baseline even
+  with empty user rules); when `resync_pending` was already set it restores
+  the logical old blocked or armed-baseline snapshot instead of treating
+  cleared 0/0 flags as no table. A successful exact restore sets those logical
+  flags and clears `resync_pending`; if that restore also fails it clears
+  applied/rules flags and keeps `resync_pending`, which forces a later
+  non-forced sync to retry even in PAUSED, blocked, or armed states and clears
+  only on successful sync. The daemon
   sets `rollback_failed` on any firewall config sync failure. A disable
   removes firewall takeover rules BEFORE `stop_takeover`: firewall update
   failure leaves takeover/listener untouched, returns the error and sets

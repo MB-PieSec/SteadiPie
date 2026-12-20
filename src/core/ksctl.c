@@ -62,8 +62,9 @@ static mw_err gate_armed_ok_on_pin(mw_ksctl *c, unsigned long long now)
 }
 
 /* INIT is included: until the first check verifies the expected IP, the
- * blocking ruleset stays installed. Paused allows traffic; only blocked
- * states filter once monitoring has started. */
+ * blocking ruleset stays installed. Blocked states filter fully, ARMED_OK
+ * installs the persistent baseline, and PAUSED_BY_USER is the only clear
+ * state. */
 static int state_blocks(mw_ks_state state)
 {
     return state == MW_KS_INIT || state == MW_KS_BLOCKED_IP_CHANGED ||
@@ -102,7 +103,11 @@ static mw_ks_resync_target target_for_controller(const mw_ksctl *c)
 {
     if (state_blocks(c->ks.state))
         return MW_KS_RESYNC_BLOCKED;
-    if (c->ks.state == MW_KS_ARMED_OK && c->rules[0] != '\0')
+    /* BUG-140/141 fix: ARMED_OK always gets the persistent baseline ruleset
+     * now, whether or not any user cgroup rules are configured, so nothing
+     * persists through a crash only when PAUSED_BY_USER (handled below by
+     * MW_KS_RESYNC_CLEAR, the one state deliberately left fully open). */
+    if (c->ks.state == MW_KS_ARMED_OK)
         return MW_KS_RESYNC_USER_RULES;
     return MW_KS_RESYNC_CLEAR;
 }
@@ -115,11 +120,6 @@ static mw_err apply_fw_target(mw_ksctl *c, mw_ks_resync_target target,
 
     if (!resync_target_valid(target))
         return MW_ERR_INVALID;
-    if (target == MW_KS_RESYNC_USER_RULES && c->rules[0] == '\0') {
-        if (c->resync_pending)
-            c->resync_target = MW_KS_RESYNC_CLEAR;
-        target = MW_KS_RESYNC_CLEAR;
-    }
     /* A triggered kill switch always replaces any user-rules ruleset in one
      * atomic apply, so a "direct" rule can never be read while blocked. */
     if (target == MW_KS_RESYNC_BLOCKED) {
@@ -136,11 +136,13 @@ static mw_err apply_fw_target(mw_ksctl *c, mw_ks_resync_target target,
         clear_resync_pending(c);
         return MW_OK;
     }
-    /* Healthy and armed: the user's cgroup rules are the only table. */
+    /* Healthy and armed: the persistent baseline (BUG-140/141 fix) is always
+     * installed, with any compiled user cgroup rules embedded -- empty
+     * rules still render the baseline, never an empty/missing table. */
     if (target == MW_KS_RESYNC_USER_RULES) {
         if (!force && c->rules_applied)
             return MW_OK;
-        rc = mw_nft_ruleset_rules(c->rules, text, sizeof text);
+        rc = mw_nft_ruleset_armed(&c->cfg, c->rules, text, sizeof text);
         if (rc != MW_OK)
             return rc;
         rc = mw_fw_apply(c->fw, text);
@@ -151,7 +153,7 @@ static mw_err apply_fw_target(mw_ksctl *c, mw_ks_resync_target target,
         clear_resync_pending(c);
         return MW_OK;
     }
-    /* Paused (explicitly allowed) or armed with nothing to enforce. */
+    /* Paused (explicitly allowed): the one state left fully open by design. */
     if (!force && !c->applied && !c->rules_applied)
         return MW_OK;
     rc = mw_fw_clear(c->fw);
@@ -498,16 +500,14 @@ mw_err mw_ksctl_set_user_rules(mw_ksctl *c, const char *compiled)
     old = *c;
     logical_snapshot_flags(c, &old_applied, &old_rules);
     memcpy(c->rules, compiled, len + 1);
-    /* Force the next sync_fw to reinstall non-empty user rules. An empty set
-     * keeps the previous rules_applied flag so sync_fw sees the installed
-     * table and explicitly clears it; only commit the new rules after that
-     * succeeds. On failure roll back both the controller snapshot and the
-     * backend ruleset (or set a pending restore target if that also fails).
-     * While blocked the blocked ruleset stays (applied is untouched, so
-     * nothing is re-applied and no "direct" rule can leak through); while
-     * paused the table stays clear and the statements wait for ARMED_OK. */
-    if (len > 0)
-        c->rules_applied = 0;
+    /* Force the next sync_fw to re-render the armed baseline. Even clearing
+     * rules back to empty changes what is rendered (baseline without cgroup
+     * statements), so always invalidate rules_applied. On failure roll back
+     * both the controller snapshot and backend ruleset (or set a pending
+     * restore target if that also fails). While blocked the blocked ruleset
+     * stays (applied is untouched, so no "direct" rule can leak through);
+     * while paused the table stays clear and statements wait for ARMED_OK. */
+    c->rules_applied = 0;
     if (c->ks.state == MW_KS_ARMED_OK) {
         rc = sync_fw(c, 0);
         if (rc != MW_OK) {
@@ -539,15 +539,17 @@ static mw_err apply_backend_snapshot(mw_fw_backend *fw,
         return mw_fw_apply(fw, text);
     }
     if (rules_applied) {
-        if (rules[0] == '\0')
-            return mw_fw_clear(fw);
-        rc = mw_nft_ruleset_rules(rules, text, sizeof text);
+        /* The ARMED_OK baseline is always installed here too (BUG-140/141
+         * fix): empty rules still render and apply the baseline, never a
+         * clear, so a restore can never silently leave the table empty. */
+        rc = mw_nft_ruleset_armed(cfg, rules, text, sizeof text);
         if (rc != MW_OK)
             return rc;
         return mw_fw_apply(fw, text);
     }
-    /* The old snapshot was "no product table". A failed new apply may have
-     * mutated the backend, so explicitly clear our table to restore it. */
+    /* The old snapshot was "no product table" (PAUSED_BY_USER only). A
+     * failed new apply may have mutated the backend, so explicitly clear our
+     * table to restore it. */
     return mw_fw_clear(fw);
 }
 
@@ -560,8 +562,11 @@ static void logical_snapshot_flags(const mw_ksctl *c, int *applied,
     *rules_applied = c->rules_applied;
     if (c->resync_pending) {
         *applied = c->resync_target == MW_KS_RESYNC_BLOCKED;
-        *rules_applied = c->resync_target == MW_KS_RESYNC_USER_RULES &&
-                         c->rules[0] != '\0';
+        /* BUG-140/141 fix: the ARMED_OK baseline is the pending target's
+         * logical state on its own now, regardless of whether any user
+         * rules text is set -- empty rules no longer collapse this to "no
+         * table" the way MW_KS_RESYNC_CLEAR does for PAUSED_BY_USER. */
+        *rules_applied = c->resync_target == MW_KS_RESYNC_USER_RULES;
     }
 }
 

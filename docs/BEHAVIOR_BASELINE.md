@@ -311,6 +311,27 @@ shared table in §6 (including extension browser commands, selftest and
 dashboard controls); native-host passthrough tests intentionally probe arbitrary
 ids to verify transparent echo.
 
+Updated 2026-12-21 for Fix-V2 (BUG-140/141, awaiting confirmation):
+`ARMED_OK` now always installs a persistent default-deny armed baseline
+(`mw_nft_ruleset_armed()`), even with no user cgroup rules; the earlier
+`ARMED_OK`-with-empty-rules "no table/policy-accept user-rules only" behavior
+recorded in older notes is intentionally superseded. Output policy is `drop`;
+first-match order is loopback accept, daemon mark accept, configured exempt
+interfaces, pinned endpoints (tcp+udp), DNS-takeover udp/tcp 53 and 853 drops
+when enabled, compiled user cgroup block/direct statements, IPv4
+tunnel-interface accept over the recognized patterns, IPv6 tunnel-interface
+accept only with `ipv6_allow_tunnel`, optional LAN, final IPv6 drop.
+DNS-takeover drops precede user cgroup rules so a `direct` cgroup accept
+cannot bypass them. `target_for_controller` returns the armed-baseline target
+for `ARMED_OK` even with empty user rules; `rules_applied` is 1 in `ARMED_OK`
+and 0 in blocked/cleared states; empty user-rule updates re-render the
+baseline; `apply_backend_snapshot` restores the baseline when the old snapshot
+had `rules_applied`. Only `PAUSED_BY_USER` and disabled states clear the
+product table; resume/expiry/auto-resume restores the previous armed baseline
+or blocked rules; clean exit or crash leaves the installed ruleset in place.
+`docs/BEHAVIOR_BASELINE.md` historical entries above are left as written; §8
+reflects the current contract.
+
 Contents:
 
 1. Screenshot baseline
@@ -1127,6 +1148,17 @@ changed in A4):
   refuses with `MW_ERR_BUSY` while that lock is held by a live daemon, and is a
   no-op without a backup; the CLI's `dns-restore --help|-h` prints usage and
   exits 2.
+- **Armed baseline (BUG-140/141, Fix-V2):** `ARMED_OK` always installs the
+  persistent default-deny baseline rendered by `mw_nft_ruleset_armed()`
+  (policy `drop`; loopback, daemon mark, exempt interfaces, pins, DNS-takeover
+  53/853 drops when enabled, user cgroup statements, IPv4 tunnel accept, IPv6
+  tunnel accept only with `ipv6_allow_tunnel`, optional LAN, final IPv6 drop).
+  DNS-takeover drops precede user cgroup rules. The controller targets the
+  baseline even with empty user rules (`rules_applied=1`); empty updates
+  re-render it; snapshot restore uses the baseline when old `rules_applied`
+  was set. Only `PAUSED_BY_USER`/disabled states clear the product table;
+  resume/expiry/auto-resume restores the previous baseline or blocked rules;
+  clean exit or crash leaves the installed baseline or blocked rules in place.
 - **Startup/shutdown:** post-lock startup failures call `startup_cleanup`,
   closing DNS, firewall, geodb, event log, signal fd, IPC server, runtime dir
   fd (if still open), and lock fd, and (when system state changed) attempting
@@ -1218,14 +1250,16 @@ changed in A4):
   `mw_ksctl_set_config` handles a backend apply failure transactionally
   best-effort: after a failed new-config sync it explicitly reapplies the
   previous backend ruleset snapshot from the old cfg/rules/flags (including
-  `mw_fw_clear` when the old snapshot was "no product table"; a backend may
-  mutate before failing). When `resync_pending` was already set, the rollback
-  uses the logical old blocked/user-rules snapshot rather than the cleared
-  0/0 flags, so a pending failure never collapses to "no table". A successful
-  exact restore sets those logical flags and clears `resync_pending`; if even
-  that restore fails it clears `applied`/`rules_applied` and keeps
-  `resync_pending`, which forces a later non-forced sync to retry even in
-  PAUSED or ARMED-empty states; a successful sync clears `resync_pending`. The daemon sets `rollback_failed` on any
+  `mw_fw_clear` only when the old snapshot was `PAUSED_BY_USER` with no
+  product table; a restored armed snapshot installs the baseline even with
+  empty user rules; a backend may mutate before failing). When
+  `resync_pending` was already set, the rollback uses the logical old
+  blocked/armed-baseline snapshot rather than the cleared 0/0 flags, so a
+  pending failure never collapses to "no table". A successful exact restore
+  sets those logical flags and clears `resync_pending`; if even that restore
+  fails it clears `applied`/`rules_applied` and keeps `resync_pending`, which
+  forces a later non-forced sync to retry even in PAUSED, blocked, or armed
+  states; a successful sync clears `resync_pending`. The daemon sets `rollback_failed` on any
   firewall config sync failure (conservative, including when the old restore
   cannot be proven). Disable removes firewall takeover rules BEFORE
   `stop_takeover`: if firewall update fails, nothing DNS was stopped yet

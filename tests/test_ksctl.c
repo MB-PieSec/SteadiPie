@@ -207,15 +207,18 @@ int main(void)
     MW_CHECK_STR(mw_ksctl_expected(&ctl)->address, "198.51.100.7");
     MW_CHECK(mw_ksctl_expected(&ctl)->family == MW_IP_V4);
 
-    /* First matching observation arms; the ruleset is removed. */
+    /* First matching observation arms: the persistent armed baseline is
+     * installed even though no user rules are configured. */
     MW_CHECK(mw_ksctl_observe(&ctl, &expected, 10, &r) == MW_OK);
     MW_CHECK(r.changed && r.from == MW_KS_INIT && r.to == MW_KS_ARMED_OK);
     MW_CHECK(mw_ksctl_applied(&ctl) == 0);
-    MW_CHECK(fw_armed(fw) == 0);
+    MW_CHECK(mw_ksctl_rules_applied(&ctl) == 1);
+    MW_CHECK(fw_armed(fw) == 1);
 
     MW_CHECK(mw_ksctl_observe(&ctl, &expected, 11, &r) == MW_OK);
     MW_CHECK(!r.changed);
-    MW_CHECK(fw_armed(fw) == 0);
+    MW_CHECK(mw_ksctl_rules_applied(&ctl) == 1);
+    MW_CHECK(fw_armed(fw) == 1);
 
     /* A different IP blocks: the ruleset is applied once, not per check. */
     MW_CHECK(mw_ksctl_observe(&ctl, &other, 12, &r) == MW_OK);
@@ -233,7 +236,7 @@ int main(void)
     MW_CHECK(mw_ksctl_applied(&ctl) == 1);
     MW_CHECK(fw_armed(fw) == 1);
 
-    /* With a window, the expected IP returning clears the rules again. */
+    /* With a window, the expected IP returning reinstalls the armed baseline. */
     MW_CHECK(mw_fw_open("mock", &fw2) == MW_OK);
     MW_CHECK(mw_ksctl_init(&ctl, fw2, &cfg, &expected, 5) == MW_OK);
     gw_match_pin(&ctl);
@@ -245,7 +248,8 @@ int main(void)
     MW_CHECK(mw_ksctl_observe(&ctl, &expected, 106, &r) == MW_OK);
     MW_CHECK(r.changed && r.to == MW_KS_ARMED_OK);
     MW_CHECK(mw_ksctl_applied(&ctl) == 0);
-    MW_CHECK(fw_armed(fw2) == 0);
+    MW_CHECK(mw_ksctl_rules_applied(&ctl) == 1);
+    MW_CHECK(fw_armed(fw2) == 1);
 
     /* One second past the window stays blocked. */
     MW_CHECK(mw_ksctl_init(&ctl, fw2, &cfg, &expected, 5) == MW_OK);
@@ -269,8 +273,8 @@ int main(void)
     MW_CHECK(mw_ksctl_state(&ctl) == MW_KS_BLOCKED_IP_CHANGED);
     MW_CHECK(fw_armed(fw3) == 0);
 
-    /* Rules left by an earlier run are replaced at init and removed as soon as
-     * the expected IP is seen. */
+    /* Rules left by an earlier run are replaced at init, then replaced by the
+     * armed baseline as soon as the expected IP is seen. */
     MW_CHECK(mw_fw_open("mock", &fw4) == MW_OK);
     MW_CHECK(mw_fw_apply(fw4, "table inet probe { }\n") == MW_OK);
     MW_CHECK(mw_ksctl_init(&ctl, fw4, &cfg, &expected, 0) == MW_OK);
@@ -278,7 +282,8 @@ int main(void)
     MW_CHECK(mw_ksctl_applied(&ctl) == 1);
     MW_CHECK(mw_ksctl_observe(&ctl, &expected, 400, &r) == MW_OK);
     MW_CHECK(r.to == MW_KS_ARMED_OK && mw_ksctl_applied(&ctl) == 0);
-    MW_CHECK(fw_armed(fw4) == 0);
+    MW_CHECK(mw_ksctl_rules_applied(&ctl) == 1);
+    MW_CHECK(fw_armed(fw4) == 1);
 
     MW_CHECK(mw_fw_apply(fw4, "table inet probe { }\n") == MW_OK);
     MW_CHECK(mw_ksctl_init(&ctl, fw4, &cfg, &expected, 0) == MW_OK);
@@ -299,7 +304,8 @@ int main(void)
     MW_CHECK(mw_ksctl_expire_pause(&ctl, 631, &r) == MW_OK && !r.changed);
     MW_CHECK(mw_ksctl_expire_pause(&ctl, 632, &r) == MW_OK && r.changed);
     MW_CHECK(mw_ksctl_state(&ctl) == MW_KS_ARMED_OK);
-    MW_CHECK(fw_armed(fw5) == 0);
+    MW_CHECK(mw_ksctl_rules_applied(&ctl) == 1);
+    MW_CHECK(fw_armed(fw5) == 1);
     MW_CHECK(mw_ksctl_panic(&ctl, 640, &r) == MW_OK);
     MW_CHECK(mw_ksctl_state(&ctl) == MW_KS_BLOCKED_NO_CONNECTION);
     MW_CHECK(fw_armed(fw5) == 1);
@@ -307,7 +313,8 @@ int main(void)
     MW_CHECK(mw_ksctl_state(&ctl) == MW_KS_BLOCKED_NO_CONNECTION);
     MW_CHECK(mw_ksctl_resume(&ctl, 642, &r) == MW_OK);
     MW_CHECK(mw_ksctl_state(&ctl) == MW_KS_ARMED_OK);
-    MW_CHECK(fw_armed(fw5) == 0);
+    MW_CHECK(mw_ksctl_rules_applied(&ctl) == 1);
+    MW_CHECK(fw_armed(fw5) == 1);
     MW_CHECK(mw_ksctl_observe(&ctl, &other, 643, &r) == MW_OK);
     MW_CHECK(mw_ksctl_pause(&ctl, 10, 644, &r) == MW_OK);
     MW_CHECK(fw_armed(fw5) == 0);
@@ -337,10 +344,11 @@ int main(void)
     MW_CHECK(r.to == MW_KS_ARMED_OK);
     MW_CHECK(mw_ksctl_rules_applied(&ctl) == 1);
     MW_CHECK(mw_ksctl_applied(&ctl) == 0);
-    /* Changing them while armed replaces them atomically. */
+    /* Clearing rules while armed re-renders the armed baseline atomically. */
     MW_CHECK(mw_ksctl_set_user_rules(&ctl, "") == MW_OK);
-    MW_CHECK(mw_ksctl_rules_applied(&ctl) == 0);
-    MW_CHECK(fw_armed(fw5) == 0);
+    MW_CHECK(mw_ksctl_rules_applied(&ctl) == 1);
+    MW_CHECK(mw_ksctl_applied(&ctl) == 0);
+    MW_CHECK(fw_armed(fw5) == 1);
     MW_CHECK(mw_ksctl_set_user_rules(
                  &ctl,
                  "        socket cgroupv2 level 2 \"a/b\" accept\n") == MW_OK);
@@ -355,7 +363,9 @@ int main(void)
     MW_CHECK(mw_ksctl_applied(&ctl) == 1);
     MW_CHECK(mw_ksctl_resume(&ctl, 702, &r) == MW_OK);
     MW_CHECK(r.to == MW_KS_ARMED_OK);
-    MW_CHECK(mw_ksctl_rules_applied(&ctl) == 0); /* empty now */
+    MW_CHECK(mw_ksctl_rules_applied(&ctl) == 1); /* armed baseline */
+    MW_CHECK(mw_ksctl_applied(&ctl) == 0);
+    MW_CHECK(fw_armed(fw5) == 1);
     MW_CHECK(mw_ksctl_set_user_rules(
                  &ctl,
                  "        socket cgroupv2 level 2 \"a/b\" drop\n") == MW_OK);
@@ -372,9 +382,9 @@ int main(void)
     MW_CHECK(mw_ksctl_applied(&ctl) == 1);
     MW_CHECK(mw_ksctl_rules_applied(&ctl) == 0);
 
-    /* Failed user-rules apply/clear preserves the installed-table state and
-     * an empty update clears the old table instead of leaving it stale
-     * (BUG-049). */
+    /* Failed user-rules apply preserves the installed-table state; an empty
+     * update re-renders the armed baseline instead of leaving old rules
+     * stale (BUG-049). */
     {
         struct rec_fw rec;
         mw_fw_backend fwrec;
@@ -406,14 +416,15 @@ int main(void)
         MW_CHECK(strstr(rec.last, "b/new") == NULL);
         rec.fail_applies = 0;
         MW_CHECK(mw_ksctl_set_user_rules(&uctl, "") == MW_OK);
-        MW_CHECK(mw_ksctl_rules_applied(&uctl) == 0);
+        MW_CHECK(mw_ksctl_rules_applied(&uctl) == 1);
         MW_CHECK(mw_ksctl_applied(&uctl) == 0);
         MW_CHECK(uctl.rules[0] == '\0');
-        MW_CHECK(rec.last[0] == '\0');
-        MW_CHECK(fw_armed(&fwrec) == 0);
+        MW_CHECK(strstr(rec.last, "armed-baseline") != NULL);
+        MW_CHECK(strstr(rec.last, "a/old") == NULL);
+        MW_CHECK(fw_armed(&fwrec) == 1);
 
-        /* A failed first user-rules apply that mutated the backend clears it
-         * back to the old empty snapshot. */
+        /* A failed first user-rules apply that mutated the backend restores
+         * the old empty-rules baseline snapshot. */
         memset(&rec, 0, sizeof rec);
         memset(&uctl, 0, sizeof uctl);
         MW_CHECK(mw_ksctl_init(&uctl, &fwrec, &rc, &expected, 0) == MW_OK);
@@ -422,13 +433,14 @@ int main(void)
                  r.to == MW_KS_ARMED_OK);
         rec.fail_applies = 1;
         MW_CHECK(mw_ksctl_set_user_rules(&uctl, rules_a) == MW_ERR_IO);
-        MW_CHECK(mw_ksctl_rules_applied(&uctl) == 0);
+        MW_CHECK(mw_ksctl_rules_applied(&uctl) == 1);
         MW_CHECK(uctl.rules[0] == '\0');
-        MW_CHECK(rec.last[0] == '\0');
-        MW_CHECK(fw_armed(&fwrec) == 0);
+        MW_CHECK(strstr(rec.last, "armed-baseline") != NULL);
+        MW_CHECK(strstr(rec.last, "a/old") == NULL);
+        MW_CHECK(fw_armed(&fwrec) == 1);
 
-        /* A failed empty-update clear that mutated the backend restores the
-         * old rules and state. */
+        /* A failed empty-update baseline apply that mutated the backend
+         * restores the old rules and state. */
         memset(&rec, 0, sizeof rec);
         memset(&uctl, 0, sizeof uctl);
         MW_CHECK(mw_ksctl_init(&uctl, &fwrec, &rc, &expected, 0) == MW_OK);
@@ -436,17 +448,18 @@ int main(void)
         MW_CHECK(mw_ksctl_observe(&uctl, &expected, 11, &r) == MW_OK &&
                  r.to == MW_KS_ARMED_OK);
         MW_CHECK(mw_ksctl_set_user_rules(&uctl, rules_a) == MW_OK);
-        rec.fail_clears = 1;
-        rec.mutate_clear_fail = 1;
+        rec.fail_applies = 1;
         MW_CHECK(mw_ksctl_set_user_rules(&uctl, "") == MW_ERR_IO);
         MW_CHECK(mw_ksctl_rules_applied(&uctl) == 1);
+        MW_CHECK(mw_ksctl_applied(&uctl) == 0);
         MW_CHECK_STR(uctl.rules, rules_a);
         MW_CHECK(strstr(rec.last, "a/old") != NULL);
-        rec.fail_clears = 0;
-        rec.mutate_clear_fail = 0;
+        rec.fail_applies = 0;
         MW_CHECK(mw_ksctl_set_user_rules(&uctl, "") == MW_OK);
-        MW_CHECK(mw_ksctl_rules_applied(&uctl) == 0);
-        MW_CHECK(rec.last[0] == '\0');
+        MW_CHECK(mw_ksctl_rules_applied(&uctl) == 1);
+        MW_CHECK(strstr(rec.last, "armed-baseline") != NULL);
+        MW_CHECK(strstr(rec.last, "a/old") == NULL);
+        MW_CHECK(fw_armed(&fwrec) == 1);
 
         /* Retrying a previously failed replacement commits the new rules. */
         memset(&rec, 0, sizeof rec);
@@ -467,7 +480,7 @@ int main(void)
         MW_CHECK_STR(uctl.rules, rules_b);
         MW_CHECK(strstr(rec.last, "b/new") != NULL);
 
-        /* Double restore failure keeps explicit USER_RULES pending target;
+        /* Double apply failure keeps explicit USER_RULES pending target;
          * retry reapplies the old user-rules snapshot. */
         memset(&rec, 0, sizeof rec);
         memset(&uctl, 0, sizeof uctl);
@@ -476,9 +489,7 @@ int main(void)
         MW_CHECK(mw_ksctl_observe(&uctl, &expected, 13, &r) == MW_OK &&
                  r.to == MW_KS_ARMED_OK);
         MW_CHECK(mw_ksctl_set_user_rules(&uctl, rules_a) == MW_OK);
-        rec.fail_clears = 1;
-        rec.mutate_clear_fail = 1;
-        rec.fail_applies = 1;
+        rec.fail_applies = 2;
         MW_CHECK(mw_ksctl_set_user_rules(&uctl, "") == MW_ERR_IO);
         MW_CHECK(mw_ksctl_state(&uctl) == MW_KS_ARMED_OK);
         MW_CHECK(uctl.resync_pending == 1);
@@ -486,8 +497,6 @@ int main(void)
         MW_CHECK(mw_ksctl_applied(&uctl) == 0);
         MW_CHECK(mw_ksctl_rules_applied(&uctl) == 0);
         MW_CHECK_STR(uctl.rules, rules_a);
-        rec.fail_clears = 0;
-        rec.mutate_clear_fail = 0;
         rec.fail_applies = 0;
         MW_CHECK(mw_ksctl_retry_sync(&uctl) == MW_OK);
         MW_CHECK(uctl.resync_pending == 0);
@@ -551,31 +560,44 @@ int main(void)
             MW_CHECK(mw_ksctl_applied(&ctl) == 1);
             MW_CHECK(strstr(rec.last, "udp dport 53 drop") == NULL);
         }
-        /* Empty old snapshot (ARMED_OK with no user rules): a failed forced
-         * clear is rolled back by explicitly clearing the backend, and flags
-         * stay "no table". */
+        /* Empty user rules in ARMED_OK still own a baseline snapshot: a failed
+         * forced baseline apply is rolled back by reapplying the old baseline,
+         * never by clearing the table. */
         MW_CHECK(mw_ksctl_observe(&ctl, &expected, 800, &r) == MW_OK);
         MW_CHECK(mw_ksctl_state(&ctl) == MW_KS_ARMED_OK);
         MW_CHECK(mw_ksctl_applied(&ctl) == 0);
-        MW_CHECK(mw_ksctl_rules_applied(&ctl) == 0);
+        MW_CHECK(mw_ksctl_rules_applied(&ctl) == 1);
+        MW_CHECK(strstr(rec.last, "armed-baseline") != NULL);
         rc.dns_takeover = 1;
         {
+            char baseline_snapshot[REC_MAX];
+            int applies_before = rec.applies;
             int clears_before = rec.clears;
 
-            rec.fail_clears = 1;
+            memcpy(baseline_snapshot, rec.last, sizeof baseline_snapshot);
+            rec.fail_applies = 1;
             MW_CHECK(mw_ksctl_set_config(&ctl, &rc) == MW_ERR_IO);
-            MW_CHECK(rec.clears == clears_before + 1);
-            MW_CHECK(rec.last[0] == '\0');
+            MW_CHECK(rec.applies == applies_before + 2);
+            MW_CHECK(rec.clears == clears_before);
+            MW_CHECK(strcmp(rec.last, baseline_snapshot) == 0);
+            MW_CHECK(strstr(rec.last, "udp dport 53 drop") == NULL);
             MW_CHECK(mw_ksctl_applied(&ctl) == 0);
-            MW_CHECK(mw_ksctl_rules_applied(&ctl) == 0);
+            MW_CHECK(mw_ksctl_rules_applied(&ctl) == 1);
+            MW_CHECK(ctl.resync_pending == 0);
         }
-        rec.fail_clears = 2;
+        rec.fail_applies = 2;
         MW_CHECK(mw_ksctl_set_config(&ctl, &rc) == MW_ERR_IO);
+        MW_CHECK(ctl.resync_pending == 1);
+        MW_CHECK(ctl.resync_target == MW_KS_RESYNC_USER_RULES);
         MW_CHECK(mw_ksctl_applied(&ctl) == 0);
         MW_CHECK(mw_ksctl_rules_applied(&ctl) == 0);
-        rec.fail_clears = 0;
+        rec.fail_applies = 0;
         rc.dns_takeover = 0;
         MW_CHECK(mw_ksctl_set_config(&ctl, &rc) == MW_OK);
+        MW_CHECK(ctl.resync_pending == 0);
+        MW_CHECK(mw_ksctl_applied(&ctl) == 0);
+        MW_CHECK(mw_ksctl_rules_applied(&ctl) == 1);
+        MW_CHECK(strstr(rec.last, "udp dport 53 drop") == NULL);
 
         /* Armed user-rules snapshot is explicitly reapplied on failure. */
         MW_CHECK(mw_ksctl_set_user_rules(
@@ -598,8 +620,8 @@ int main(void)
         MW_CHECK(mw_ksctl_set_config(&ctl, &rc) == MW_ERR_INVALID);
     }
 
-    /* Failed restore in an empty state sets retry-pending; a later
-     * non-forced sync in PAUSED/ARMED-empty actually retries the clear. */
+    /* Failed restore in a paused state sets retry-pending CLEAR; expiry to
+     * ARMED_OK installs the armed baseline instead of clearing again. */
     {
         struct rec_fw rec2;
         mw_fw_backend fwrec2;
@@ -629,10 +651,14 @@ int main(void)
                  r.changed);
         MW_CHECK(mw_ksctl_state(&ctl2) == MW_KS_ARMED_OK);
         MW_CHECK(ctl2.resync_target == MW_KS_RESYNC_NONE);
-        MW_CHECK(rec2.clears == 2);
-        MW_CHECK(rec2.last[0] == '\0');
+        MW_CHECK(rec2.clears == 1);
+        MW_CHECK(strstr(rec2.last, "armed-baseline") != NULL);
+        MW_CHECK(mw_ksctl_rules_applied(&ctl2) == 1);
+        MW_CHECK(mw_ksctl_applied(&ctl2) == 0);
         MW_CHECK(mw_ksctl_set_user_rules(&ctl2, "") == MW_OK);
-        MW_CHECK(rec2.clears == 2);
+        MW_CHECK(rec2.clears == 1);
+        MW_CHECK(mw_ksctl_rules_applied(&ctl2) == 1);
+        MW_CHECK(strstr(rec2.last, "armed-baseline") != NULL);
     }
 
     /* Pending resync in a blocked state: rollback must restore the logical
@@ -816,12 +842,14 @@ int main(void)
         MW_CHECK(mw_ksctl_set_config(&ctl, &rc) == MW_ERR_IO);
         MW_CHECK(ctl.resync_pending == 1);
         MW_CHECK(ctl.resync_target == MW_KS_RESYNC_BLOCKED);
-        rec.fail_applies = 0;
-        rec.fail_clears = 1;
+        rec.fail_applies = 1;
         MW_CHECK(mw_ksctl_resume(&ctl, 201, &obs) == MW_ERR_IO);
         MW_CHECK(mw_ksctl_state(&ctl) == MW_KS_BLOCKED_IP_CHANGED);
         MW_CHECK(ctl.resync_pending == 1);
         MW_CHECK(ctl.resync_target == MW_KS_RESYNC_BLOCKED);
+        MW_CHECK(mw_ksctl_applied(&ctl) == 1);
+        MW_CHECK(strstr(rec.last, "policy drop") != NULL);
+        rec.fail_applies = 0;
         rec.fail_clears = 1;
         MW_CHECK(mw_ksctl_pause(&ctl, 30, 200, &obs) == MW_ERR_IO);
         MW_CHECK(mw_ksctl_state(&ctl) == MW_KS_BLOCKED_IP_CHANGED);
@@ -853,17 +881,21 @@ int main(void)
         MW_CHECK(mw_ksctl_reconfigure(&ctl, &rc, &expected, 0) == MW_ERR_IO);
         MW_CHECK(ctl.resync_pending == 1);
         MW_CHECK(ctl.resync_target == MW_KS_RESYNC_CLEAR);
-        rec.fail_clears = 1;
+        rec.fail_clears = 0;
+        rec.fail_applies = 1;
         MW_CHECK(mw_ksctl_expire_pause(&ctl, 60, &obs) == MW_ERR_IO);
         MW_CHECK(mw_ksctl_state(&ctl) == MW_KS_PAUSED_BY_USER);
         MW_CHECK(ctl.resync_pending == 1);
         MW_CHECK(ctl.resync_target == MW_KS_RESYNC_CLEAR);
-        rec.fail_clears = 0;
+        MW_CHECK(rec.last[0] == '\0');
+        rec.fail_applies = 0;
         MW_CHECK(mw_ksctl_expire_pause(&ctl, 60, &obs) == MW_OK);
         MW_CHECK(mw_ksctl_state(&ctl) == MW_KS_ARMED_OK);
         MW_CHECK(ctl.resync_pending == 0);
         MW_CHECK(ctl.resync_target == MW_KS_RESYNC_NONE);
-        MW_CHECK(rec.last[0] == '\0');
+        MW_CHECK(mw_ksctl_rules_applied(&ctl) == 1);
+        MW_CHECK(mw_ksctl_applied(&ctl) == 0);
+        MW_CHECK(strstr(rec.last, "armed-baseline") != NULL);
     }
 
     /* Live reconfigure (BUG-029): preserves the state machine instead of
@@ -893,10 +925,12 @@ int main(void)
         MW_CHECK(mw_ksctl_observe(&ctl5, &expected, 100, &r) == MW_OK &&
                  r.to == MW_KS_ARMED_OK);
         MW_CHECK(mw_ksctl_applied(&ctl5) == 0);
-        MW_CHECK(fw_armed(&fwrec) == 0);
+        MW_CHECK(mw_ksctl_rules_applied(&ctl5) == 1);
+        MW_CHECK(strstr(rec.last, "armed-baseline") != NULL);
+        MW_CHECK(fw_armed(&fwrec) == 1);
 
-        /* Unchanged/same expected while ARMED_OK keeps state and does not
-         * apply a blocking table. */
+        /* Unchanged/same expected while ARMED_OK keeps state and re-renders
+         * the armed baseline without applying a blocking table. */
         {
             int applies_before = rec.applies;
 
@@ -904,9 +938,9 @@ int main(void)
                      MW_OK);
             MW_CHECK(mw_ksctl_state(&ctl5) == MW_KS_ARMED_OK);
             MW_CHECK(mw_ksctl_applied(&ctl5) == 0);
-            MW_CHECK(mw_ksctl_rules_applied(&ctl5) == 0);
-            MW_CHECK(rec.last[0] == '\0');
-            MW_CHECK(rec.applies == applies_before);
+            MW_CHECK(mw_ksctl_rules_applied(&ctl5) == 1);
+            MW_CHECK(strstr(rec.last, "armed-baseline") != NULL);
+            MW_CHECK(rec.applies == applies_before + 1);
             MW_CHECK(ctl5.ks.auto_resume_secs == 5);
         }
         {
@@ -1046,7 +1080,7 @@ int main(void)
         MW_CHECK(mw_ksctl_applied(&ctl5) == 1);
     }
 
-    /* Transactional reconfigure+observe, paused/empty-snapshot rollback,
+    /* Transactional reconfigure+observe, paused/baseline rollback,
      * double-restore pending, and transactional init failure. */
     {
         struct rec_fw rec;
@@ -1073,10 +1107,12 @@ int main(void)
         MW_CHECK(obs.changed && obs.to == MW_KS_ARMED_OK);
         MW_CHECK(mw_ksctl_state(&ctl) == MW_KS_ARMED_OK);
         MW_CHECK(mw_ksctl_applied(&ctl) == 0);
-        MW_CHECK(rec.last[0] == '\0');
+        MW_CHECK(mw_ksctl_rules_applied(&ctl) == 1);
+        MW_CHECK(strstr(rec.last, "armed-baseline") != NULL);
 
-        /* Observation-stage apply failure after reconfigure clear rolls back
-         * old state/config/expected/backend and reports the error. */
+        /* Observation-stage apply failure after reconfigure baseline
+         * re-render rolls back old state/config/expected/backend and reports
+         * the error. */
         rc.dns_takeover = 1;
         rec.fail_applies = 1;
         MW_CHECK(mw_ksctl_reconfigure_observe(&ctl, &rc, &expected_new, 5,
@@ -1084,11 +1120,11 @@ int main(void)
                  MW_ERR_IO);
         MW_CHECK(mw_ksctl_state(&ctl) == MW_KS_ARMED_OK);
         MW_CHECK(mw_ksctl_applied(&ctl) == 0);
-        MW_CHECK(mw_ksctl_rules_applied(&ctl) == 0);
+        MW_CHECK(mw_ksctl_rules_applied(&ctl) == 1);
         MW_CHECK(ctl.cfg.dns_takeover == 0);
         MW_CHECK(ctl.ks.auto_resume_secs == 0);
         MW_CHECK_STR(mw_ksctl_expected(&ctl)->address, "198.51.100.7");
-        MW_CHECK(rec.last[0] == '\0');
+        MW_CHECK(strstr(rec.last, "armed-baseline") != NULL);
         MW_CHECK(ctl.resync_pending == 0);
 
         /* Successful reconfigure+observe with mismatching known IP transitions
@@ -1188,10 +1224,11 @@ int main(void)
                  MW_ERR_IO);
         MW_CHECK(mw_ksctl_state(&ctl) == MW_KS_ARMED_OK);
         MW_CHECK(mw_ksctl_applied(&ctl) == 0);
+        MW_CHECK(mw_ksctl_rules_applied(&ctl) == 1);
         MW_CHECK(ctl.cfg.dns_takeover == 0);
         MW_CHECK(ctl.ks.auto_resume_secs == 3);
         MW_CHECK_STR(mw_ksctl_expected(&ctl)->address, "198.51.100.7");
-        MW_CHECK(rec.last[0] == '\0');
+        MW_CHECK(strstr(rec.last, "armed-baseline") != NULL);
         MW_CHECK(ctl.resync_pending == 0);
     }
 
@@ -1478,8 +1515,8 @@ int main(void)
         MW_CHECK(ctl.resync_target == MW_KS_RESYNC_NONE);
         MW_CHECK(rec.last[0] == '\0');
 
-        /* Empty user-rules target normalizes to CLEAR instead of an empty
-         * policy-accept table. */
+        /* Empty user-rules target in ARMED_OK installs the armed baseline
+         * instead of clearing or producing an empty table. */
         memset(&rec, 0, sizeof rec);
         memset(&ctl, 0, sizeof ctl);
         MW_CHECK(mw_ksctl_init(&ctl, &fwrec, &rc, &expected, 0) == MW_OK);
@@ -1492,13 +1529,13 @@ int main(void)
         applies_before = rec.applies;
         clears_before = rec.clears;
         MW_CHECK(mw_ksctl_retry_sync(&ctl) == MW_OK);
-        MW_CHECK(rec.applies == applies_before);
-        MW_CHECK(rec.clears == clears_before + 1);
-        MW_CHECK(rec.last[0] == '\0');
+        MW_CHECK(rec.applies == applies_before + 1);
+        MW_CHECK(rec.clears == clears_before);
+        MW_CHECK(strstr(rec.last, "armed-baseline") != NULL);
         MW_CHECK(ctl.resync_pending == 0);
         MW_CHECK(ctl.resync_target == MW_KS_RESYNC_NONE);
         MW_CHECK(mw_ksctl_applied(&ctl) == 0);
-        MW_CHECK(mw_ksctl_rules_applied(&ctl) == 0);
+        MW_CHECK(mw_ksctl_rules_applied(&ctl) == 1);
 
         /* Transition failure with no prior pending rolls back (BUG-120) and
          * the next observation retries the transition cleanly. */
@@ -1512,13 +1549,14 @@ int main(void)
         MW_CHECK(mw_ksctl_observe(&ctl, &expected_other, 11, &obs) ==
                  MW_ERR_IO);
         /* BUG-120: the failed transition is rolled back in memory and the
-         * backend restored to the old ARMED_OK table. */
+         * backend restored to the old ARMED_OK baseline table. */
         MW_CHECK(mw_ksctl_state(&ctl) == MW_KS_ARMED_OK);
         MW_CHECK(ctl.resync_pending == 0);
         MW_CHECK(ctl.resync_target == MW_KS_RESYNC_NONE);
-        /* ARMED_OK with no user rules: the restore clears the table. */
+        /* ARMED_OK with no user rules: the restore reinstalls the baseline. */
         MW_CHECK(mw_ksctl_applied(&ctl) == 0);
-        MW_CHECK(rec.last[0] == '\0');
+        MW_CHECK(mw_ksctl_rules_applied(&ctl) == 1);
+        MW_CHECK(strstr(rec.last, "armed-baseline") != NULL);
         rec.fail_applies = 0;
         MW_CHECK(mw_ksctl_observe(&ctl, &expected_other, 12, &obs) == MW_OK);
         MW_CHECK(mw_ksctl_state(&ctl) == MW_KS_BLOCKED_IP_CHANGED);
@@ -1680,8 +1718,9 @@ int main(void)
         MW_CHECK(mw_ksctl_observe(&gctl, &expected, 902, &gres) == MW_OK);
         MW_CHECK(mw_ksctl_state(&gctl) == MW_KS_ARMED_OK);
         MW_CHECK(mw_ksctl_applied(&gctl) == 0);
+        MW_CHECK(mw_ksctl_rules_applied(&gctl) == 1);
         MW_CHECK(mw_ksctl_pin_blocked(&gctl) == 0);
-        MW_CHECK(fw_armed(gfw) == 0);
+        MW_CHECK(fw_armed(gfw) == 1);
         mw_fw_close(gfw);
 
         /* BUG-145, Fix-Y: a known, gateway-less tunnel default route
@@ -1697,8 +1736,9 @@ int main(void)
         MW_CHECK(mw_ksctl_observe(&gctl, &expected, 903, &gres) == MW_OK);
         MW_CHECK(mw_ksctl_state(&gctl) == MW_KS_ARMED_OK);
         MW_CHECK(mw_ksctl_applied(&gctl) == 0);
+        MW_CHECK(mw_ksctl_rules_applied(&gctl) == 1);
         MW_CHECK(mw_ksctl_pin_blocked(&gctl) == 0);
-        MW_CHECK(fw_armed(gfw) == 0);
+        MW_CHECK(fw_armed(gfw) == 1);
         mw_fw_close(gfw);
     }
 
@@ -1848,11 +1888,12 @@ int main(void)
         MW_CHECK(mw_ksctl_connection_lost(&lctl, 1000, NULL) ==
                  MW_ERR_INVALID);
 
-        /* Healthy and armed (ruleset removed), then the connection drops. */
+        /* Healthy and armed (baseline installed), then the connection drops. */
         MW_CHECK(mw_ksctl_observe(&lctl, &expected, 1001, &lres) == MW_OK);
         MW_CHECK(mw_ksctl_state(&lctl) == MW_KS_ARMED_OK);
         MW_CHECK(mw_ksctl_applied(&lctl) == 0);
-        MW_CHECK(fw_armed(lfw) == 0);
+        MW_CHECK(mw_ksctl_rules_applied(&lctl) == 1);
+        MW_CHECK(fw_armed(lfw) == 1);
 
         MW_CHECK(mw_ksctl_connection_lost(&lctl, 1002, &lres) == MW_OK);
         MW_CHECK(lres.changed && lres.from == MW_KS_ARMED_OK &&

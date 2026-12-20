@@ -26,18 +26,19 @@ typedef struct mw_ksctl {
     mw_nft_config cfg;
     mw_public_ip expected;
     int applied;       /* 1 while our blocking ruleset is applied */
-    int resync_pending; /* a prior restore failed; retry even in empty states */
+    int resync_pending; /* a prior restore failed; retry even in clear states */
     /* Authoritative restore target while resync_pending is set. Config-only,
      * unchanged and other non-transition syncs honor it (so a disabled
      * controller retries CLEAR even with stale state); an actual state
      * transition replaces it. */
     mw_ks_resync_target resync_target;
     /* User cgroup block/direct statements (from mw_rules_compile_nft),
-     * rendered into the armed ruleset while ARMED_OK. Empty means no user
-     * rules. They never appear in the blocked ruleset, so a triggered kill
-     * switch always wins over a "direct" rule. */
+     * embedded in the persistent armed baseline while ARMED_OK. Empty means
+     * no user rules; the baseline is still installed. They never appear in
+     * the blocked ruleset, so a triggered kill switch always wins over a
+     * "direct" rule. */
     char rules[MW_RULE_TEXT_MAX];
-    int rules_applied; /* 1 while the user-rules ruleset is installed */
+    int rules_applied; /* 1 while the armed baseline is installed */
     /* Resolved default-route gateway for the active tunnel interface
      * (BUG-139 Fix-X, F18 pin-matching gap): updated by the caller once per
      * poll via mw_ksctl_set_gateway(), consulted only when cfg.pin_count > 0
@@ -59,8 +60,8 @@ typedef struct mw_ksctl {
  * auto_resume_secs = 0 disables auto-resume.
  * Transactional on failure: restores the previous controller snapshot and
  * explicitly restores its previous backend ruleset when a backend existed.
- * For a zeroed fresh controller the previous logical snapshot is "no table",
- * so failure explicitly clears the attempted backend; if that clear fails,
+ * For a zeroed fresh controller the previous logical snapshot has no product
+ * table, so failure explicitly clears the attempted backend; if that clear fails,
  * retained attempted cfg/expected/fw state keeps INIT with
  * resync_target=BLOCKED and resync_pending=1 for a fail-closed retry. */
 mw_err mw_ksctl_init(mw_ksctl *c, mw_fw_backend *fw, const mw_nft_config *cfg,
@@ -92,10 +93,11 @@ mw_err mw_ksctl_reconfigure_observe(mw_ksctl *c, const mw_nft_config *cfg,
                                     mw_ks_result *out);
 
 /* Retries a pending firewall resync (resync_pending=1) with its explicit
- * resync_target: clear, blocking, or user-rules (empty user rules normalize to
- * clear). Does not depend on endpoints or IP checks; returns MW_OK and clears
- * pending when sync succeeds, or the backend error while keeping target and
- * pending set. When resync_pending was already set and an actual ks.state
+ * resync_target: clear (PAUSED_BY_USER/disabled only), blocking, or armed
+ * baseline (installed even with empty user rules). Does not depend on
+ * endpoints or IP checks; returns MW_OK and clears pending when sync succeeds,
+ * or the backend error while keeping target and pending set. When
+ * resync_pending was already set and an actual ks.state
  * transition occurs, that transition replaces the pending target; if its sync
  * fails and the transition is not rolled back, the pending target follows the
  * new current state, while rolled-back transitions restore their prior pending
@@ -106,7 +108,8 @@ mw_err mw_ksctl_reconfigure_observe(mw_ksctl *c, const mw_nft_config *cfg,
 mw_err mw_ksctl_retry_sync(mw_ksctl *c);
 
 /* Feeds one observation. The first observation also arms the machine when it
- * is still in INIT. Applies or clears the blocking ruleset as needed. On a
+ * is still in INIT. Applies the blocking/armed-baseline/clear target as
+ * needed. On a
  * backend error the state machine and backend snapshot are rolled back to the
  * pre-call state (restoring its ruleset, or setting resync_pending with an
  * explicit target when that restore also fails), so the next observation
@@ -140,21 +143,24 @@ mw_err mw_ksctl_expire_pause(mw_ksctl *c, unsigned long long now,
                               mw_ks_result *out);
 
 /* Replaces the user-rule statements and re-syncs the firewall: applied at
- * once while ARMED_OK, cleared otherwise, and remembered so the next
- * transition to ARMED_OK installs them. ARMED_OK apply/clear failure is
- * transactional: the previous controller snapshot and backend ruleset are
- * restored (or the table cleared when the old snapshot was empty); if that
- * restore also fails, resync_pending is set with an explicit restore target.
- * An empty update explicitly clears any previously installed user table. */
+ * once inside the armed baseline while ARMED_OK, held out of the active table
+ * otherwise (blocked ruleset stays while blocked; table stays clear while
+ * paused), and remembered so a later
+ * ARMED_OK transition/install renders them into the persistent baseline.
+ * ARMED_OK apply failure is transactional: the previous controller snapshot
+ * and backend ruleset are restored (including an empty-rules armed baseline);
+ * if that restore also fails, resync_pending is set with an explicit restore
+ * target. An empty update re-renders the baseline without user statements
+ * (it does not clear the armed table). */
 mw_err mw_ksctl_set_user_rules(mw_ksctl *c, const char *compiled);
 
 /* Replaces the active firewall configuration (pins, LAN/IPv6, DNS takeover)
  * and resynchronizes the installed ruleset immediately, so runtime DNS
  * takeover changes cannot leave stale 53/853 rules in the active table. On a
  * backend failure the previous configuration is restored from the old logical
- * snapshot (a pending resync is normalized to the blocked or user-rules
- * ruleset instead of "no table"), then resync_pending is cleared on a
- * successful restore or new sync; if the restore also fails, the applied
+ * snapshot (a pending resync is normalized to the blocked or ARMED_OK
+ * baseline ruleset instead of "no table"), then resync_pending is cleared on
+ * a successful restore or new sync; if the restore also fails, the applied
  * flags are cleared and resync_pending is set so a later sync retries. */
 mw_err mw_ksctl_set_config(mw_ksctl *c, const mw_nft_config *cfg);
 
@@ -169,7 +175,8 @@ mw_err mw_ksctl_set_config(mw_ksctl *c, const mw_nft_config *cfg);
  * leave a stale, possibly now-wrong match in place. */
 void mw_ksctl_set_gateway(mw_ksctl *c, const mw_gw_state *gw);
 
-/* 1 while the user-rules ruleset is installed (ARMED_OK with statements). */
+/* 1 while the armed baseline ruleset is installed (always in ARMED_OK,
+ * including with empty user rules). */
 int mw_ksctl_rules_applied(const mw_ksctl *c);
 
 /* 1 when the last observe()/resume()/expire_pause() call withheld or forced

@@ -83,9 +83,9 @@ static void ipv6_check(const mw_leak_input *in, mw_leak_check *c)
         return;
     }
     (void)snprintf(detail, sizeof detail,
-                   "A global IPv6 address (%s) is present on %s. The kill "
-                   "switch drops IPv6 outside tunnel interfaces when it "
-                   "triggers; while healthy it filters nothing.",
+                   "A global IPv6 address (%s) is present on %s. The armed "
+                   "baseline and blocked rules drop IPv6 outside tunnel "
+                   "interfaces; if disabled or paused this is a leak.",
                    in->ipv6_addr, in->ipv6_iface);
     (void)snprintf(fix, sizeof fix,
                    "If your tunnel does not carry IPv6, disable IPv6 on %s or "
@@ -94,11 +94,12 @@ static void ipv6_check(const mw_leak_input *in, mw_leak_check *c)
                    in->ipv6_iface);
     {
         const char *state = in->ks_state ? in->ks_state : "";
-        int blocking_now = strncmp(state, "blocked-", 8) == 0 ||
-                           strcmp(state, "init") == 0;
+        int filtering_now = strncmp(state, "blocked-", 8) == 0 ||
+                            strcmp(state, "init") == 0 ||
+                            strcmp(state, "armed-ok") == 0;
 
         check_init(c, "ipv6", "IPv6",
-                   in->ks_enabled && blocking_now && in->fw_armed
+                   in->ks_enabled && filtering_now && in->fw_armed
                        ? MW_LEAK_PASS
                        : MW_LEAK_WARN,
                    detail, fix);
@@ -267,9 +268,21 @@ static void kill_switch_check(const mw_leak_input *in, mw_leak_check *c)
                    "the Dashboard if you accept the risk.");
         return;
     }
+    if (!in->fw_armed) {
+        (void)snprintf(detail, sizeof detail,
+                       "The kill switch is %s, but the firewall reports no "
+                       "persistent baseline rules installed; a crash or "
+                       "tunnel change could leak traffic or DNS.", state);
+        (void)snprintf(fix, sizeof fix,
+                       "Check the daemon's log for firewall errors and restart "
+                       "it; run '%sctl disarm' only if you need internet back.",
+                       MW_PRODUCT_SLUG);
+        check_init(c, "kill-switch", "Kill switch", MW_LEAK_FAIL, detail, fix);
+        return;
+    }
     (void)snprintf(detail, sizeof detail,
-                   "Armed and monitoring (state %s, backend %s).", state,
-                   in->fw_armed ? "has rules installed" : "idle");
+                   "Armed and monitoring (state %s, backend has rules "
+                   "installed).", state);
     check_init(c, "kill-switch", "Kill switch", MW_LEAK_PASS, detail,
                "Run the drill to confirm a drop would block.");
 }
@@ -431,16 +444,15 @@ void mw_leakcheck_drill(const mw_nft_config *cfg,
     if (rc == MW_OK)
         rc = mw_ksctl_resume(&ks, 3, &result);
     if (blocked && rc == MW_OK && mw_ksctl_state(&ks) == MW_KS_ARMED_OK &&
-        !mw_ksctl_applied(&ks))
+        !mw_ksctl_applied(&ks) && mw_ksctl_rules_applied(&ks))
         restored = 1;
     mw_fw_close(fw);
 
     if (blocked && restored) {
         (void)snprintf(detail, sizeof detail,
-                       "A simulated IP change (the same blocking path a lost "
-                       "interface uses) from %s to %s installed the blocking "
-                       "rules, and returning to %s removed them again. The "
-                       "real firewall was not touched.",
+                       "A simulated IP change from %s to %s installed the "
+                       "blocking rules, and returning to %s restored the "
+                       "armed baseline. The real firewall was not touched.",
                        expected->address, fake.address, expected->address);
         check_init(out, "drill", "Kill switch drill", MW_LEAK_PASS, detail,
                    "");

@@ -404,22 +404,26 @@ mw_err mw_rules_compile_nft(const mw_rule_set *set, char *out, size_t cap,
 
     for (i = 0; i < set->count; i++) {
         const mw_rule *r = &set->items[i];
-        const char *verdict;
         int n;
 
         if (rule_check(r) != MW_OK)
             return MW_ERR_INVALID;
         if (r->match != MW_RULE_CGROUP)
             continue; /* nftables matches no hostname or executable */
-        if (r->action == MW_RULE_BLOCK)
-            verdict = "drop";
-        else if (r->action == MW_RULE_DIRECT)
-            verdict = "accept";
-        else
+        if (r->action == MW_RULE_BLOCK) {
+            n = snprintf(out + off, cap - off,
+                         "        socket cgroupv2 level %zu \"%s\" drop\n",
+                         cgroup_level(r->pattern), r->pattern);
+        } else if (r->action == MW_RULE_DIRECT) {
+            /* Direct cgroup rules bypass the tunnel restriction for IPv4;
+             * IPv6 must stay dropped outside the tunnel (F15). */
+            n = snprintf(out + off, cap - off,
+                         "        meta nfproto ipv4 socket cgroupv2 level %zu "
+                         "\"%s\" accept\n",
+                         cgroup_level(r->pattern), r->pattern);
+        } else {
             continue; /* profile/ip need the launcher or the resolver */
-        n = snprintf(out + off, cap - off,
-                     "        socket cgroupv2 level %zu \"%s\" %s\n",
-                     cgroup_level(r->pattern), r->pattern, verdict);
+        }
         if (n < 0 || (size_t)n >= cap - off)
             return MW_ERR_RANGE;
         off += (size_t)n;

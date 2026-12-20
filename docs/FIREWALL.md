@@ -19,7 +19,8 @@ table, so it is safe to run when nothing is applied.
 
 ## The ruleset
 
-`steadipiectl fw dry-run` prints it without running anything:
+`steadipiectl fw dry-run` prints the blocked ruleset without running anything
+(the daemon also installs a separate persistent armed baseline described below):
 
 ```
 # steadipie: generated kill-switch ruleset; replaced as a whole, do not edit
@@ -94,11 +95,28 @@ steadipie-daemon --kill-switch --expect-ip 203.0.113.9 \
 - **Startup is fail-closed.** The blocking ruleset is installed before the first
   check, with the current pins, so a restart while a block was left behind
   cannot forget them. The first successful check either keeps the block (the
-  address differs) or removes it (`armed-ok`). If that check cannot run yet
-  (network down, VPN still connecting), the machine stays offline, as intended.
-- While armed nothing is filtered. A later mismatch applies the ruleset in one
-  transaction; when the expected IP returns within `--auto-resume` seconds (or
-  after a restart with a new `--expect-ip`), it is removed again.
+  address differs) or installs the persistent armed baseline (`armed-ok`). If
+  that check cannot run yet (network down, VPN still connecting), the machine
+  stays offline, as intended.
+- `ARMED_OK` always installs a persistent default-deny armed baseline
+  (`mw_nft_ruleset_armed()`), even when no user cgroup rules exist. It is not
+  policy-accept and not unfiltered. Output policy is `drop`; first-match order
+  is loopback accept; daemon mark accept; configured exempt interfaces accept;
+  pinned endpoints accept (tcp and udp); DNS-takeover udp/tcp 53 and 853 drops
+  when enabled; compiled user cgroup block/direct statements; IPv4
+  tunnel-interface accept over the recognized patterns (`tun*`, `wg*`, `ppp*`,
+  `tap*`, `ipsec*`, `vti*`, `gre*`, `sit*`, `nordlynx*`, `tailscale*`,
+  `utun*`, `zt*`); IPv6 tunnel-interface accept only when
+  `--allow-ipv6-tunnel` is enabled; optional LAN ranges; and a final IPv6 drop.
+- DNS-takeover drops precede user cgroup rules, so a `direct` cgroup accept
+  cannot bypass them.
+- A later mismatch replaces the baseline with the blocked ruleset in one
+  transaction. When the expected IP returns within `--auto-resume` seconds, or
+  after a resume or pause expiry, the table is replaced with the previous armed
+  baseline or blocked rules.
+- `PAUSED_BY_USER` and disabled states are the only states that clear the
+  product table. Resume and pause expiry restore the previous armed baseline or
+  blocked rules.
 - A failed IP check is logged but does **not** block: it cannot be told apart
   from a broken endpoint. User controls are available in the UI when the daemon
   started with `--kill-switch`.
@@ -109,8 +127,9 @@ steadipie-daemon --kill-switch --expect-ip 203.0.113.9 \
   would make a hostname endpoint unrecoverable. The client is deliberately tiny
   (no cache, no search domains, no `/etc/hosts`) and remains the daemon's own
   endpoint resolver; the configurable local forwarder is separate.
-- On a clean exit while blocked the rules are **left in place** (fail closed).
-  `steadipiectl disarm` is the local recovery command.
+- On a clean exit or a crash, whatever ruleset is installed is **left in
+  place** (the armed baseline while `ARMED_OK`, blocking rules while blocked;
+  fail closed). `steadipiectl disarm` is the local recovery command.
 - `steadipiectl status` reports the state (`init`, `armed-ok`,
   `blocked-ip-changed`, ...) and the expected IP.
 - `--fw-backend mock` runs the same logic without touching the host. It is for
@@ -121,9 +140,9 @@ steadipie-daemon --kill-switch --expect-ip 203.0.113.9 \
 When the daemon starts with `--kill-switch`, the UI can request actions over IPC:
 
 - **Pause for 5 minutes** requires confirmation. The daemon temporarily removes
-  the blocking rules, logs the pause, and restores the previous armed/blocked
-  state when its monotonic timer expires. The timer also runs without an IP
-  endpoint configured.
+  the product table, logs the pause, and restores the previous armed baseline
+  or blocked rules when its monotonic timer expires. The timer also runs
+  without an IP endpoint configured.
 - **Resume protection** requires confirmation and only works while blocked or
   paused. A network change noticed during a pause keeps the firewall blocked.
 - **Panic** immediately applies the blocking rules and latches them against
@@ -198,7 +217,12 @@ tooling exits 77 (skipped). The host is never touched.
 ## Per-app (cgroup) rules (M9.2)
 
 A rule `cgroup|<path>|block|` (or `direct`) compiles to
-`socket cgroupv2 level <n> "<path>" drop|accept` in the output chain. nft
+`socket cgroupv2 level <n> "<path>" drop` or `meta nfproto ipv4 socket
+cgroupv2 level <n> "<path>" accept` in the output chain (direct accepts are
+IPv4-only so IPv6 stays dropped outside the tunnel). While `ARMED_OK` these
+statements are embedded in the persistent armed baseline (after the
+DNS-takeover drops); an empty update re-renders and re-applies the baseline
+without user statements rather than clearing the table. nft
 refuses to load the ruleset while `<path>` does not exist under the cgroup
 root, so before applying rules the daemon creates any referenced path under
 its own subtree (`steadipie-run/...`, see LAUNCHER.md); paths outside the
@@ -231,11 +255,12 @@ namespace against an existing path).
   both allowed on the pinned port).
 - A failed IP check does not block. `BLOCKED_NO_CONNECTION` exists in the state
   machine but is not wired to a reliable link-down signal.
-- The panic latch is in memory only. Firewall rules remain on daemon exit, but
-  a restart reinitializes state and can release them after the expected IP is
-  checked. During a user-requested pause the rules are intentionally removed;
-  if a manually launched daemon crashes during that pause, its timer cannot
-  restore protection until the daemon is started again.
+- The panic latch is in memory only. Firewall rules remain on daemon exit; a
+  restart reinitializes state and, once the expected IP is checked, replaces a
+  blocked ruleset with the armed baseline (never an unfiltered table). During
+  a user-requested pause the rules are intentionally removed; if a manually
+  launched daemon crashes during that pause, its timer cannot restore
+  protection until the daemon is started again.
 - After a local `disarm` while blocked, the daemon keeps reporting blocked until
   the next state change.
 - Traffic behaviour and the boot path are covered by the namespace test above,

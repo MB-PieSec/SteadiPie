@@ -37,7 +37,7 @@ To check a daemon you started yourself, pass its socket:
 | Check | What it compares |
 |---|---|
 | `public-ip` | The public IP the daemon last saw, and the IP the kill switch expects. A mismatch fails with both addresses. |
-| `ipv6` | A usable global-scope IPv6 address outside loopback (read from `/proc/net/if_inet6`); tentative, optimistic, DADFAILED and deprecated addresses are skipped. Tunnel addresses pass; a physical one warns because the kill switch filters IPv6 only once it triggers. |
+| `ipv6` | A usable global-scope IPv6 address outside loopback (read from `/proc/net/if_inet6`); tentative, optimistic, DADFAILED and deprecated addresses are skipped. Tunnel addresses pass; a physical one passes while the armed baseline or blocked rules are installed and warns when protection is off, paused, or rules are missing. |
 | `dns` | The local resolver is up and the system is pointed at it. A requested takeover that did not take effect fails; a resolver that is on while the system still uses its own servers warns. |
 | `timezone` | The system zone against what the matching profile expects (custom, follow-IP, or restored original). Manual zones with no profile expectation pass. |
 | `kill-switch` | Whether the kill switch is enabled, its state, and whether the firewall backend reports the rules a blocking state needs. Off and paused warn; a firewall probe error warns that rules cannot be verified instead of claiming none are installed. |
@@ -60,7 +60,7 @@ blocking path; this is the safe simulation of it:
    The state must become `blocked-ip-changed` and the mock must report the
    blocking ruleset installed.
 3. It feeds the real expected IP back and resumes, then checks the mock state
-   is `armed-ok` with no rules installed.
+   is `armed-ok` with the persistent armed baseline installed.
 
 Nothing leaves the daemon process, so the drill is safe on a laptop with a live
 VPN. It proves the wiring and the generated ruleset, not that the host kernel

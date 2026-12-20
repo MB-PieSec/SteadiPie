@@ -87,7 +87,8 @@ mw_err mw_rules_load(const char *path, mw_rule_set *out);
 mw_err mw_rules_save(const char *path, const mw_rule_set *set);
 
 /* Renders the nftables statements for the rules the firewall can enforce:
- * cgroup matches with block ("drop") or direct ("accept"), in rule order,
+ * cgroup matches with block ("drop") or direct (IPv4 "meta nfproto ipv4 ...
+ * accept", so IPv6 stays blocked outside the tunnel), in rule order,
  * indented for the product table's output chain. Site/domain rules and the
  * profile/ip actions are skipped because nftables cannot express them;
  * an empty result is a valid outcome, not an error. MW_ERR_INVALID for a bad

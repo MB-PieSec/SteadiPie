@@ -146,7 +146,7 @@ int main(void)
     MW_CHECK_STR(text,
                  "        socket cgroupv2 level 2"
                  " \"steadipie.slice/mw-home.scope\" drop\n"
-                 "        socket cgroupv2 level 2"
+                 "        meta nfproto ipv4 socket cgroupv2 level 2"
                  " \"steadipie.slice/mw-work.scope\" accept\n"
                  "        socket cgroupv2 level 3"
                  " \"user.slice/user-1000.slice/mw-x.scope\" drop\n");

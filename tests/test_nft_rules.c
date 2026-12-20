@@ -126,21 +126,111 @@ int main(void)
     MW_CHECK(!mw_nft_ifname_valid("bad\"name"));
     MW_CHECK(!mw_nft_ifname_valid(NULL));
 
-    /* The armed (user-rules) ruleset: policy accept, statements verbatim,
-     * same table replace pattern. Empty statements are a valid table. */
-    MW_CHECK(mw_nft_ruleset_rules(
+    /* BUG-140/141 armed baseline: always a persistent policy-drop table,
+     * even with empty user rules, with IPv4 tunnel pass-through only. */
+    memset(&cfg, 0, sizeof cfg);
+    MW_CHECK(mw_nft_ruleset_armed(&cfg, "", out, sizeof out) == MW_OK);
+    MW_CHECK_STR(out,
+                 "# " MW_PRODUCT_SLUG ": generated armed-baseline ruleset;"
+                 " replaced as a whole, do not edit\n"
+                 "table inet " MW_PRODUCT_SLUG " { }\n"
+                 "delete table inet " MW_PRODUCT_SLUG "\n"
+                 "table inet " MW_PRODUCT_SLUG " {\n"
+                 "    chain output {\n"
+                 "        type filter hook output priority 0;"
+                 " policy drop;\n"
+                 "        oifname \"lo\" accept\n"
+                 "        meta mark 0x4d570001 accept\n"
+                 "        meta nfproto ipv4 oifname { \"tun*\", \"wg*\","
+                 " \"ppp*\", \"tap*\", \"ipsec*\", \"vti*\","
+                 " \"gre*\", \"sit*\", \"nordlynx*\","
+                 " \"tailscale*\", \"utun*\", \"zt*\" } accept\n"
+                 "        meta nfproto ipv6 drop\n"
+                 "    }\n"
+                 "}\n");
+    MW_CHECK(strstr(out, "policy accept") == NULL);
+    MW_CHECK(strstr(out, "meta nfproto ipv6 oifname") == NULL);
+
+    /* Armed baseline combined golden: pins, DNS drops, user rules, tunnel
+     * pass-through, LAN and final IPv6 drop in first-match order. */
+    memset(&cfg, 0, sizeof cfg);
+    cfg.dns_takeover = 1;
+    cfg.ipv6_allow_tunnel = 1;
+    cfg.allow_lan = 1;
+    cfg.pin_count = 2;
+    snprintf(cfg.pins[0].addr, sizeof cfg.pins[0].addr, "%s", "203.0.113.5");
+    cfg.pins[0].port = 51820;
+    snprintf(cfg.pins[1].addr, sizeof cfg.pins[1].addr, "%s",
+             "2001:db8::1");
+    cfg.pins[1].port = 443;
+    cfg.exempt_count = 1;
+    snprintf(cfg.exempt[0], sizeof cfg.exempt[0], "%s", "wg0");
+    MW_CHECK(mw_nft_ruleset_armed(
+                 &cfg,
                  "        socket cgroupv2 level 2 \"a/b\" drop\n",
                  out, sizeof out) == MW_OK);
-    expect(out, "type filter hook output priority 0; policy accept;");
-    expect(out, "socket cgroupv2 level 2 \"a/b\" drop");
-    expect(out, "delete table inet " MW_PRODUCT_SLUG);
-    MW_CHECK(strstr(out, "policy drop") == NULL);
-    MW_CHECK(mw_nft_ruleset_rules("", out, sizeof out) == MW_OK);
-    expect(out, "policy accept;");
-    MW_CHECK(mw_nft_ruleset_rules(NULL, out, sizeof out) == MW_ERR_INVALID);
-    MW_CHECK(mw_nft_ruleset_rules("x", NULL, 10) == MW_ERR_INVALID);
-    MW_CHECK(mw_nft_ruleset_rules("x", out, 0) == MW_ERR_INVALID);
-    MW_CHECK(mw_nft_ruleset_rules("x", out, 16) == MW_ERR_RANGE);
+    MW_CHECK_STR(out,
+                 "# " MW_PRODUCT_SLUG ": generated armed-baseline ruleset;"
+                 " replaced as a whole, do not edit\n"
+                 "table inet " MW_PRODUCT_SLUG " { }\n"
+                 "delete table inet " MW_PRODUCT_SLUG "\n"
+                 "table inet " MW_PRODUCT_SLUG " {\n"
+                 "    chain output {\n"
+                 "        type filter hook output priority 0;"
+                 " policy drop;\n"
+                 "        oifname \"lo\" accept\n"
+                 "        meta mark 0x4d570001 accept\n"
+                 "        oifname { \"wg0\" } accept\n"
+                 "        ip daddr 203.0.113.5 tcp dport 51820 accept\n"
+                 "        ip daddr 203.0.113.5 udp dport 51820 accept\n"
+                 "        ip6 daddr 2001:db8::1 tcp dport 443 accept\n"
+                 "        ip6 daddr 2001:db8::1 udp dport 443 accept\n"
+                 "        udp dport 53 drop\n"
+                 "        tcp dport 53 drop\n"
+                 "        udp dport 853 drop\n"
+                 "        tcp dport 853 drop\n"
+                 "        socket cgroupv2 level 2 \"a/b\" drop\n"
+                 "        meta nfproto ipv4 oifname { \"tun*\", \"wg*\","
+                 " \"ppp*\", \"tap*\", \"ipsec*\", \"vti*\","
+                 " \"gre*\", \"sit*\", \"nordlynx*\","
+                 " \"tailscale*\", \"utun*\", \"zt*\" } accept\n"
+                 "        meta nfproto ipv6 oifname { \"tun*\", \"wg*\","
+                 " \"ppp*\", \"tap*\", \"ipsec*\", \"vti*\","
+                 " \"gre*\", \"sit*\", \"nordlynx*\","
+                 " \"tailscale*\", \"utun*\", \"zt*\" } accept\n"
+                 "        ip daddr { 10.0.0.0/8, 172.16.0.0/12,"
+                 " 192.168.0.0/16 } accept\n"
+                 "        ip6 daddr { fc00::/7, fe80::/10 } accept\n"
+                 "        meta nfproto ipv6 drop\n"
+                 "    }\n"
+                 "}\n");
+
+    /* Direct cgroup accepts cannot bypass DNS-takeover drops: suppresses
+     * those drops and the IPv6 tunnel line; IPv4 tunnel stays allowed. */
+    cfg.ipv6_allow_tunnel = 0;
+    MW_CHECK(mw_nft_ruleset_armed(
+                 &cfg,
+                 "        meta nfproto ipv4 socket cgroupv2 level 2 "
+                 "\"a/b\" accept\n",
+                 out, sizeof out) == MW_OK);
+    expect_order(out, "ip daddr 203.0.113.5 udp dport 51820 accept",
+                 "udp dport 53 drop");
+    expect_order(out, "tcp dport 853 drop",
+                 "meta nfproto ipv4 socket cgroupv2 level 2 \"a/b\" accept");
+    expect_order(out, "meta nfproto ipv4 socket cgroupv2 level 2 \"a/b\" accept",
+                 "meta nfproto ipv4 oifname");
+    expect(out, "meta nfproto ipv4 oifname");
+    MW_CHECK(strstr(out, "meta nfproto ipv6 oifname") == NULL);
+
+    /* User statements are passed through verbatim (caller compiles them);
+     * bad arguments/names/ranges/caps fail like the blocked ruleset. */
+    MW_CHECK(mw_nft_ruleset_armed(NULL, "", out, sizeof out) ==
+             MW_ERR_INVALID);
+    MW_CHECK(mw_nft_ruleset_armed(&cfg, NULL, out, sizeof out) ==
+             MW_ERR_INVALID);
+    MW_CHECK(mw_nft_ruleset_armed(&cfg, "", NULL, 10) == MW_ERR_INVALID);
+    MW_CHECK(mw_nft_ruleset_armed(&cfg, "", out, 0) == MW_ERR_INVALID);
+    MW_CHECK(mw_nft_ruleset_armed(&cfg, "", out, 16) == MW_ERR_RANGE);
 
     /* First-match ordering: exception accepts must precede the blanket
      * drops they exempt, while DNS drops still precede allow-LAN. */
@@ -206,6 +296,35 @@ int main(void)
                 MW_CHECK(line < first_drop);
         }
     }
+
+    /* Armed baseline shares the blocked generator's validation: invalid
+     * pins/exempt names/counts and short buffers fail instead of emitting
+     * unsafe or truncated nft text. */
+    memset(&cfg, 0, sizeof cfg);
+    cfg.pin_count = 1;
+    snprintf(cfg.pins[0].addr, sizeof cfg.pins[0].addr, "%s", "203.0.113.9");
+    cfg.pins[0].port = 0;
+    MW_CHECK(mw_nft_ruleset_armed(&cfg, "", out, sizeof out) ==
+             MW_ERR_INVALID);
+    cfg.pins[0].port = 51820;
+    snprintf(cfg.pins[0].addr, sizeof cfg.pins[0].addr, "%s",
+             "203.0.113.9 accept\n");
+    MW_CHECK(mw_nft_ruleset_armed(&cfg, "", out, sizeof out) ==
+             MW_ERR_INVALID);
+    memset(&cfg, 0, sizeof cfg);
+    cfg.exempt_count = 1;
+    snprintf(cfg.exempt[0], sizeof cfg.exempt[0], "%s", "bad name");
+    MW_CHECK(mw_nft_ruleset_armed(&cfg, "", out, sizeof out) ==
+             MW_ERR_INVALID);
+    cfg.exempt_count = MW_NFT_MAX_EXEMPT + 1;
+    MW_CHECK(mw_nft_ruleset_armed(&cfg, "", out, sizeof out) ==
+             MW_ERR_RANGE);
+    memset(&cfg, 0, sizeof cfg);
+    cfg.pin_count = MW_NFT_MAX_PINS + 1;
+    MW_CHECK(mw_nft_ruleset_armed(&cfg, "", out, sizeof out) ==
+             MW_ERR_RANGE);
+    memset(&cfg, 0, sizeof cfg);
+    MW_CHECK(mw_nft_ruleset_armed(&cfg, "", out, 16) == MW_ERR_RANGE);
 
     /* Golden full text for a combined ruleset: pins, DNS drops, tunnel
      * exception, LAN and the IPv6 drop must appear in first-match order. */

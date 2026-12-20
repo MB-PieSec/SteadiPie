@@ -44,10 +44,14 @@ steadipie-daemon --dns-listen 127.0.0.1:53 --dns-upstream 203.0.113.9:53
   keeps working while the firewall holds everything else. Clients talk to the
   listener over loopback, which is always allowed.
 - **M4.3 DNS leak rules:** when `--dns-takeover` is active, the kill-switch
-  ruleset explicitly drops direct UDP/TCP port 53 and UDP/TCP port 853.
-  The daemon's marked upstream sockets remain the only DNS/DoT path; loopback
-  clients reach the local forwarder. This is a v1 rule, not an arbitrary-DoH
-  hostname block (M4.5). `steadipiectl fw dry-run --dns-takeover` prints it.
+  ruleset explicitly drops direct UDP/TCP port 53 and UDP/TCP port 853. This
+  applies to both the blocked ruleset and the persistent `ARMED_OK` armed
+  baseline (Fix-V2), including with no user cgroup rules and after a daemon
+  crash/kill -9. DNS-takeover drops precede compiled user cgroup rules, so a
+  `direct` cgroup accept cannot bypass them. The daemon's marked upstream
+  sockets remain the only DNS/DoT path; loopback clients reach the local
+  forwarder. This is a v1 rule, not an arbitrary-DoH hostname block (M4.5).
+  `steadipiectl fw dry-run --dns-takeover` prints the blocked ruleset.
 - **Nothing is logged per query.** Browsing hostnames never reach the event
   log; only the startup line, upstream failures, the shutdown line, and one
   line per newly blocked site (see below) appear.
@@ -343,13 +347,15 @@ previous listener fails, it uses the same fallback path and reports
 `rollback_failed` with the actual active config. A firewall-config failure
 follows the same rollback path (or reports residual state if undo fails).
 `mw_ksctl_set_config` reapplies the previous backend ruleset snapshot after a
-failed new-config sync (clearing our table when the old snapshot was "no
-product table"). When `resync_pending` was already set, rollback uses the
-logical old blocked or user-rules snapshot instead of treating cleared 0/0
-flags as no table; a successful exact restore sets those logical flags and
-clears `resync_pending`. If that restore also fails it clears applied/rules
-flags and keeps `resync_pending`, which forces a later non-forced sync to
-retry in PAUSED/ARMED-empty states; a successful sync clears it. The daemon sets
+failed new-config sync (clearing our table only when the old snapshot was
+`PAUSED_BY_USER` with no product table; a restored armed snapshot installs the
+persistent baseline even with empty user rules). When `resync_pending` was
+already set, rollback uses the logical old blocked or armed-baseline snapshot
+instead of treating cleared 0/0 flags as no table; a successful exact restore
+sets those logical flags and clears `resync_pending`. If that restore also
+fails it clears applied/rules flags and keeps `resync_pending`, which forces a
+later non-forced sync to retry in PAUSED, blocked, or armed states; a
+successful sync clears it. The daemon sets
 `rollback_failed` on any firewall config sync failure. Disable removes
 firewall takeover rules BEFORE `stop_takeover`: if firewall update fails,
 nothing DNS was stopped yet (takeover/listener unchanged, error returned,
@@ -382,8 +388,10 @@ independent of whether a forwarder is configured, and avoids a bootstrap loop.
 - NetworkManager suppression is implemented (see above); managers that
   rewrite `/etc/resolv.conf` outside NetworkManager/systemd-resolved remain
   uncovered.
-- Leak rules block direct port 53/853 traffic when takeover is active, while
-  configured resolver policy and site memory run in this listener.
+- Leak rules block direct port 53/853 traffic when takeover is active in both
+  the blocked ruleset and the persistent `ARMED_OK` armed baseline (before
+  user cgroup rules), while configured resolver policy and site memory run in
+  this listener.
 - DoH and DoT upstreams use the same data path and shared reply validation;
   the marked endpoint DNS client also uses a bounded total query deadline.
 
@@ -464,9 +472,9 @@ independent of whether a forwarder is configured, and avoids a bootstrap loop.
   disable/fallback tests assert backend snapshot content directly.
   `ksctl` also covers mutate-before-fail backend rollback, empty-snapshot clear
   rollback, user-rules rollback, double-failure retry, retry after failed
-  restore in PAUSED/ARMED-empty states, and second-`set_config` pending rollback
-  for blocked and user-rules-armed snapshots (logical restore, no clear, pending
-  retention on failed restore); `ipc` covers default-socket stale-socket
+  restore in PAUSED and armed states, and second-`set_config` pending rollback
+  for blocked and armed-baseline snapshots (logical restore including an
+  empty-rules armed baseline, no clear, pending retention on failed restore); `ipc` covers default-socket stale-socket
   atomic replacement and cleanup with no temp leftovers, close after external
   socket replacement, legacy close inode check, `open_at` fchmod/listen failure
   temp cleanup, dirfd/legacy close while the parent lock is busy, retained

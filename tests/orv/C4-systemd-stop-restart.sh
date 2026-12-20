@@ -10,6 +10,9 @@
 # container with its own systemd (systemd-nspawn, a cloud VM, etc.), never
 # the agent's/owner's main host, and it installs a REAL systemd unit. Run it
 # there, then paste the result bundle path (or its contents) back.
+# Current contract (Fix-V2): restart and clean stop both leave the installed
+# ruleset (armed baseline while ARMED_OK, blocked rules while blocked) in
+# place; only PAUSED_BY_USER/disabled states or steadipiectl disarm clear it.
 #
 # Usage: MW_ALLOW_INTEGRATION=1 sudo tests/orv/C4-systemd-stop-restart.sh
 set -u
@@ -70,8 +73,8 @@ trap cleanup EXIT
 
 {
     echo "# C4 ORV: systemctl stop vs restart (TD3) -- $(date -u)"
-    echo "## TD3 recommended table (TestPhase.md D8):"
-    echo "systemctl restart -> kill switch rules STAY (no gap); systemctl stop -> disarmed unless 'block on stop'"
+    echo "## Current contract (Fix-V2; supersedes older TD3 wording):"
+    echo "systemctl restart -> kill switch rules STAY (no gap); systemctl stop (clean exit) -> installed armed-baseline/blocked rules STAY; table clears only in PAUSED_BY_USER/disabled or via steadipiectl disarm"
     echo
     cat > "$unit" <<EOF
 [Unit]

@@ -3638,11 +3638,12 @@ int main(int argc, char **argv)
         MW_CHECK(status(bh_sock, &reply) == 1);
         MW_CHECK_STR(ks_state(&reply), "armed-ok");
         len = read_file(bh_state, statebuf, sizeof statebuf);
-        MW_CHECK(len >= 0 && (len == 0 || statebuf[0] == '\0'));
-        MW_CHECK(strstr(statebuf, "policy drop") == NULL);
+        MW_CHECK(len > 0 && strstr(statebuf, "armed-baseline ruleset") != NULL);
+        MW_CHECK(strstr(statebuf, "generated kill-switch ruleset") == NULL);
 
-        /* Saving identical settings keeps armed-ok and never applies blocking
-         * rules (pre-fix re-init dropped to init and installed block rules). */
+        /* Saving identical settings keeps armed-ok and the persistent armed
+         * baseline without applying blocking rules (pre-fix re-init dropped to
+         * init and installed block rules). */
         MW_CHECK(send_json(bh_sock,
                            "{\"id\":41,\"cmd\":\"set-kill-switch\","
                            "\"enabled\":1,\"expected\":\"198.51.100.7\","
@@ -3652,8 +3653,8 @@ int main(int argc, char **argv)
         MW_CHECK(status(bh_sock, &reply) == 1);
         MW_CHECK_STR(ks_state(&reply), "armed-ok");
         len = read_file(bh_state, statebuf, sizeof statebuf);
-        MW_CHECK(len >= 0);
-        MW_CHECK(strstr(statebuf, "policy drop") == NULL);
+        MW_CHECK(len > 0 && strstr(statebuf, "armed-baseline ruleset") != NULL);
+        MW_CHECK(strstr(statebuf, "generated kill-switch ruleset") == NULL);
 
         /* Failed live reconfigure: reply error, old settings/state/backend
          * stay intact. */
@@ -3678,8 +3679,8 @@ int main(int argc, char **argv)
         MW_CHECK(mw_json_uint(&reply, "pin_count", &value) && value == 0);
         MW_CHECK(mw_json_uint(&reply, "allow_lan", &value) && value == 0);
         len = read_file(bh_state, statebuf, sizeof statebuf);
-        MW_CHECK(len >= 0);
-        MW_CHECK(strstr(statebuf, "policy drop") == NULL);
+        MW_CHECK(len > 0 && strstr(statebuf, "armed-baseline ruleset") != NULL);
+        MW_CHECK(strstr(statebuf, "generated kill-switch ruleset") == NULL);
         (void)unlink(bh_fail);
         MW_CHECK(send_json(bh_sock,
                            "{\"id\":41,\"cmd\":\"set-kill-switch\","

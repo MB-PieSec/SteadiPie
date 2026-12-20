@@ -85,7 +85,14 @@ stop_daemon() {
 state_is() {
     "$C" --socket "$sock" status 2>/dev/null | grep -q "kill switch: $1"
 }
-fw_on() { nft list tables 2>/dev/null | grep -q "$("$C" fw dry-run | sed -n 's/^table inet \([^ ]*\) { }$/\1/p' | head -n1)"; }
+fw_table() { "$C" fw dry-run | sed -n 's/^table inet \([^ ]*\) { }$/\1/p' | head -n1; }
+fw_on() { nft list tables 2>/dev/null | grep -q "$(fw_table)"; }
+fw_policy_drop() { nft list table inet "$(fw_table)" 2>/dev/null | grep -q 'policy drop'; }
+fw_dns_drops() {
+    nft list table inet "$(fw_table)" 2>/dev/null | grep -q 'dport 53 drop' &&
+    nft list table inet "$(fw_table)" 2>/dev/null | grep -q 'dport 853 drop'
+}
+armed_baseline_on() { fw_on && fw_policy_drop && fw_dns_drops; }
 expect() { # predicate, tries
     local i
     for ((i = 0; i < ${2:-100}; i++)); do
@@ -185,7 +192,11 @@ echo "=== Group 5 (lab-runnable slice): kill -9 persistence + restart reconcilia
 # to tests/orv/C4-systemd-stop-restart.sh, but "kill -9 must not drop the
 # firewall rules, and a restart must reconcile with what's on disk" needs
 # no root beyond what this lab already has -- worth checking here instead
-# of silently deferring all of group 5 to ORV.
+# of silently deferring all of group 5 to ORV. Fix-V2 makes this meaningful
+# for the healthy state: ARMED_OK now keeps the default-deny armed baseline
+# installed (policy drop + DNS-takeover 53/853 drops) even with no user
+# cgroup rules, where previously armed had no table and only a blocked table
+# would have survived.
 labctl tunnel up 10.20.0.3
 start_daemon
 chk "arms before the kill -9" g5 "expect 'state_is armed-ok' 100"
@@ -193,10 +204,11 @@ printf '%s\n' "$("$C" fw dry-run --pin 10.30.0.1:51820)" > "$W/g5-before-kill9.r
 kill -9 "$DPID" 2>/dev/null
 wait "$DPID" 2>/dev/null
 DPID=
-chk "firewall table survives kill -9 (fail closed)" g5 "fw_on"
+chk "armed baseline table survives kill -9 (policy drop + DNS-takeover drops)" g5 \
+    "armed_baseline_on"
 start_daemon
-chk "restarted daemon reconciles and re-arms with the surviving rules" g5 \
-    "expect 'state_is armed-ok' 100"
+chk "restarted daemon reconciles and re-arms with the surviving baseline" g5 \
+    "expect 'state_is armed-ok' 100 && armed_baseline_on"
 printf '%s\n' "$("$C" fw dry-run --pin 10.30.0.1:51820)" > "$W/g5-after-restart.rules"
 chk "ruleset before/after recorded for the report" g5 \
     "[ -s '$W/g5-before-kill9.rules' ] && [ -s '$W/g5-after-restart.rules' ]"
@@ -322,23 +334,24 @@ chk "arms before pause" g4 "expect 'state_is armed-ok' 100"
 ipc '{"id":1,"cmd":"pause","seconds":5}'
 chk "pause is accepted (ok:1)" g4 "ipc_ok"
 chk "status reflects paused-by-user after pause" g4 "expect 'state_is paused-by-user' 20"
-# docs/FIREWALL.md ("Pause for 5 minutes" / "During a user-requested pause
-# the rules are intentionally removed") documents pause as an intentional,
-# temporary removal of the daemon's table. Resume's documented contract is
-# "restores the previous armed/blocked state" -- state, not "a table": since
-# ARMED_OK with no active rules has no table by design (state_blocks() /
-# target_for_controller() in ksctl.c -- only a blocked state or an ARMED_OK
-# with non-empty rules gets one), the correct post-resume check here (no
-# rules were set in this scenario) is that it stays absent, not that one
-# reappears. The real "pause did not permanently disarm anything" property
-# is functional: the kill switch must still actually trip on a real IP
-# change after resume.
+# docs/FIREWALL.md documents pause as an intentional, temporary removal of
+# the daemon's table, and resume restores the previous armed/blocked ruleset.
+# Fix-V2: ARMED_OK now always carries a persistent default-deny armed
+# baseline (mw_nft_ruleset_armed), even with no user cgroup rules; the old
+# "no rules => no table" design is gone. This scenario starts the daemon with
+# --dns-takeover, so after resume the armed baseline must be present with
+# policy drop and the port 53/853 DNS-takeover drops. The functional property
+# is unchanged: the kill switch must still trip on a real IP change after
+# resume.
 chk "the firewall table is intentionally removed while paused (docs/FIREWALL.md)" g4 "expect '! fw_on' 20"
 ipc '{"id":2,"cmd":"resume"}'
 chk "resume is accepted (ok:1)" g4 "ipc_ok"
 chk "status returns to armed-ok after resume (the expected IP never changed)" g4 \
     "expect 'state_is armed-ok' 50"
-chk "armed-ok with no rules still has no table after resume (nothing to restore)" g4 "! fw_on"
+chk "armed-ok after resume installs the persistent armed baseline table (policy drop)" g4 \
+    "expect 'fw_on && fw_policy_drop' 50"
+chk "resumed armed baseline keeps DNS-takeover 53/853 drops" g4 \
+    "expect 'fw_dns_drops' 50"
 labctl tunnel up 10.20.0.4
 chk "kill switch still trips on a real IP change after resume (not permanently disarmed)" g4 \
     "expect 'state_is blocked-ip-changed' 50 && fw_on"

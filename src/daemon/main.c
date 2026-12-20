@@ -5365,7 +5365,7 @@ static void warn_firewall_left(struct daemon *d)
                  " '%sctl disarm'", MW_PRODUCT_SLUG);
     else if (mw_ksctl_rules_applied(&d->ksctl))
         log_line(d, MW_LOG_WARN,
-                 "kill switch: user-rules table left in place; run"
+                 "kill switch: armed baseline rules left in place; run"
                  " '%sctl disarm'", MW_PRODUCT_SLUG);
     else if (d->ksctl.resync_pending)
         log_line(d, MW_LOG_WARN,
