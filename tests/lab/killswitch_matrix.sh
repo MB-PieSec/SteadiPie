@@ -68,6 +68,7 @@ start_daemon() { # extra daemon args...
         --pin 10.30.0.1:51820 --auto-resume 10 --dns-takeover \
         --resolvconf "$W/rc.conf" \
         --dns-listen 127.0.0.1:15454 --dns-upstream 10.20.0.1:53 \
+        --rules "$W/rules.conf" --history "$W/history.bin" \
         "$@" >>"$W/ks-daemon.out" 2>&1 &
     DPID=$!
 }
@@ -94,6 +95,13 @@ expect() { # predicate, tries
     return 1
 }
 expect_log() { expect "grep -q '$1' '$log'" "${2:-100}"; }
+
+# Raw IPC helper (Task C4 supplemental): writes the daemon's reply to
+# $W/ipc_last.json so chk()'s eval'd predicates never have to embed a JSON
+# string (with its own quotes) inside another eval'd string.
+ipc() { python3 "$R/tests/lab/ipc_client.py" "$sock" "$1" \
+    >"$W/ipc_last.json" 2>"$W/ipc_last.err"; }
+ipc_ok() { grep -q '"ok":1' "$W/ipc_last.json" 2>/dev/null; }
 
 cleanup() {
     stop_daemon
@@ -290,6 +298,93 @@ chk "exactly one firewall table exists after the storm (no rule corruption/dup)"
     "[ \"\$(nft list tables 2>/dev/null | grep -c \" \$('$C' fw dry-run | sed -n 's/^table inet \\([^ ]*\\) { }\$/\\1/p' | head -n1)\$\")\" -le 1 ]"
 chk "daemon settles back to a stable state (armed or blocked, not stuck)" g11 \
     "expect 'state_is armed-ok || state_is blocked' 100"
+stop_daemon
+
+echo "=== Group 4 (supplemental): pause/resume IPC commands ==="
+# TestPhase.md §6 C4 group 4 lists pause/resume alongside auto-resume/panic/
+# disarm; the main C4 pass ran auto-resume/panic/disarm but explicitly
+# skipped pause/resume because no raw IPC client existed yet (steadipiectl
+# does not expose them). tests/lab/ipc_client.py now exists, so this closes
+# that gap for real instead of leaving it prepared-not-run.
+labctl tunnel up 10.20.0.3
+start_daemon
+chk "arms before pause" g4 "expect 'state_is armed-ok' 100"
+ipc '{"id":1,"cmd":"pause","seconds":5}'
+chk "pause is accepted (ok:1)" g4 "ipc_ok"
+chk "status reflects paused-by-user after pause" g4 "expect 'state_is paused-by-user' 20"
+# docs/FIREWALL.md ("Pause for 5 minutes" / "During a user-requested pause
+# the rules are intentionally removed") documents pause as an intentional,
+# temporary removal of the daemon's table. Resume's documented contract is
+# "restores the previous armed/blocked state" -- state, not "a table": since
+# ARMED_OK with no active rules has no table by design (state_blocks() /
+# target_for_controller() in ksctl.c -- only a blocked state or an ARMED_OK
+# with non-empty rules gets one), the correct post-resume check here (no
+# rules were set in this scenario) is that it stays absent, not that one
+# reappears. The real "pause did not permanently disarm anything" property
+# is functional: the kill switch must still actually trip on a real IP
+# change after resume.
+chk "the firewall table is intentionally removed while paused (docs/FIREWALL.md)" g4 "expect '! fw_on' 20"
+ipc '{"id":2,"cmd":"resume"}'
+chk "resume is accepted (ok:1)" g4 "ipc_ok"
+chk "status returns to armed-ok after resume (the expected IP never changed)" g4 \
+    "expect 'state_is armed-ok' 50"
+chk "armed-ok with no rules still has no table after resume (nothing to restore)" g4 "! fw_on"
+labctl tunnel up 10.20.0.4
+chk "kill switch still trips on a real IP change after resume (not permanently disarmed)" g4 \
+    "expect 'state_is blocked-ip-changed' 50 && fw_on"
+labctl tunnel up 10.20.0.3
+expect "state_is armed-ok" 100
+ipc '{"id":3,"cmd":"pause","seconds":0}'
+chk "pause rejects seconds=0" g4 "! ipc_ok"
+stop_daemon
+
+echo "=== Group 8: site-mismatch halt (site-visit / site-mismatches IPC) ==="
+# TestPhase.md §6 C4 group 8 (M7.3); not run in the main C4 pass for the
+# same no-raw-IPC-client reason as pause/resume above.
+labctl tunnel up 10.20.0.3
+start_daemon
+expect "state_is armed-ok" 100
+pass_hex=$(python3 -c "import binascii; print(binascii.hexlify(b'lab-c4-supplemental-pass').decode())")
+ipc "{\"id\":1,\"cmd\":\"create-history\",\"passphrase_hex\":\"$pass_hex\"}"
+chk "create-history succeeds so site checks turn on" g8 "ipc_ok"
+ipc '{"id":2,"cmd":"site-visit","host":"mismatch-test.com"}'
+chk "first visit is recorded, not blocked" g8 \
+    "ipc_ok && grep -q '\"blocked\":0' '$W/ipc_last.json' && grep -q '\"checked\":1' '$W/ipc_last.json'"
+labctl tunnel up 10.20.0.4
+chk "exit IP actually changed before the revisit" g8 "expect '! state_is armed-ok' 50"
+ipc '{"id":3,"cmd":"site-visit","host":"mismatch-test.com"}'
+chk "revisiting the same site under a different IP halts (blocked:1)" g8 \
+    "ipc_ok && grep -q '\"blocked\":1' '$W/ipc_last.json' && grep -q 'mismatch-test.com' '$W/ipc_last.json'"
+ipc '{"id":4,"cmd":"site-mismatches"}'
+chk "site-mismatches reports the same pending mismatch (site + both IPs)" g8 \
+    "ipc_ok && grep -q 'mismatch-test.com' '$W/ipc_last.json' && \
+     grep -q '\"seen_ip\":\"10.20.0.3\"' '$W/ipc_last.json' && \
+     grep -q '\"now_ip\":\"10.20.0.4\"' '$W/ipc_last.json'"
+labctl tunnel up 10.20.0.3
+stop_daemon
+
+echo "=== Group 8: live rule application (set-rules / rules / compiled nft) ==="
+# TestPhase.md §6 C4 group 8 (M6.4); the per-app cgroup join itself (M9.2/
+# M9.3, steadipie-run --cgroup-root/--netns) needs real cgroup v2 delegation
+# this lab does not have -- see tests/orv/C4-launcher-cgroup.sh. This checks
+# the other half that needs no cgroup delegation: the daemon-side path from
+# an IPC rule change to a compiled firewall rule, including its failure mode
+# when the named cgroup cannot be created (exactly this lab's situation).
+labctl tunnel up 10.20.0.3
+start_daemon
+expect "state_is armed-ok" 100
+ipc '{"id":1,"cmd":"set-rules","rules":"cgroup|steadipie-run/lab-c4-test|block|"}'
+chk "set-rules accepts a cgroup block rule" g8 "ipc_ok"
+ipc '{"id":2,"cmd":"rules"}'
+chk "rules readback round-trips the exact rule text" g8 \
+    "ipc_ok && grep -q 'cgroup|steadipie-run/lab-c4-test|block|' '$W/ipc_last.json'"
+chk "kill switch stays armed after a rule whose cgroup cannot be created here (fails safe, not silently disarmed)" g8 \
+    "state_is armed-ok"
+chk "exactly one firewall table still exists (the failed rule did not corrupt it)" g8 \
+    "[ \"\$(nft list tables 2>/dev/null | grep -c \" \$('$C' fw dry-run | sed -n 's/^table inet \\([^ ]*\\) { }\$/\\1/p' | head -n1)\$\")\" -le 1 ]"
+nft list ruleset >"$W/g8-nft-after-setrules.txt" 2>&1
+ipc '{"id":3,"cmd":"set-rules","rules":""}'
+chk "rules can be cleared back to empty" g8 "ipc_ok"
 stop_daemon
 
 echo "RESULT pass=$PASS fail=$FAIL skip=$SKIP"

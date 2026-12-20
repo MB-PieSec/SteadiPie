@@ -132,7 +132,11 @@ mount -t tmpfs tmpfs /run
 mount -t tmpfs tmpfs /etc
 mount -t tmpfs tmpfs /var/lib
 mount -t tmpfs tmpfs /var/log
-mkdir -p /run/netns /etc/ssl/certs
+# On a real install systemd's StateDirectory= creates /var/lib/<slug> before
+# the daemon ever starts (packaging/systemd/service.in). The private tmpfs
+# mounted above has no such mechanism, so recreate that one directory here;
+# the daemon itself never mkdir's its own state dir.
+mkdir -p /run/netns /etc/ssl/certs /var/lib/steadipie
 cp "$W/resolv.conf" /etc/resolv.conf
 cp "$W/bundle.pem" /etc/ssl/certs/ca-certificates.crt
 printf '127.0.0.1 localhost\n::1 localhost\n' > /etc/hosts

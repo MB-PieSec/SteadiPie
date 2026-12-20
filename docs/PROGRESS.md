@@ -153,6 +153,7 @@ Defined by `TestPhase.md` (process authority for this phase). Reports go to `bug
 | Fix-T5 | Fix batch T5 (stub fidelity): click rect asserts, widget-driven edits, render checks, leak draw socket, prototype/taint/DNR/CSP/MAIN/refusal extension test fidelity (BUG-097; BUG-092 deferred) | confirmed |
 | Fix-T6 | Fix batch T6 (assertion sweep): strong reply/manifest checks, focus-advance and derived switch ids, full key/salt wipe, tab/NULL split args, host-independent reconnect/fake_run, hour-bracket and stale-generated-file checks (BUG-099/002) | confirmed |
 | Fix-U | Fix batch U [rework 1] (docs & branding): post-M13.2 docs/quickstart/daemon.conf steps, current threat model, present-tense DNS/FIREWALL with honest DoH gap, screenshot counts, extension branding templates, ui_shots slug derivation, consistent help exits/synopses, mem comment; rework: mem rationale, reboot guidance, kill-switch wording, Windows subcommand help (BUG-101/102/103/003/004/071/072/079/014; BUG-011 already confirmed) | confirmed |
+| Fix-V | Fix batch V (kill-switch/DNS disarm): link-down block, pin-mismatch arming, firewall table survive kill -9, DNS fail-closed on kill -9 (BUG-138/139/140/141) | in-progress |
 | Fix-G | Fix batch G (resolver correctness): shared UDP/DoT/DoH DNS reply validation, total monotonic deadlines for DNS/DoT/dnsquery and 2 s DoH POST timeouts, slow-drip/silent/event-loop regressions; BUG-119 closed as Batch H overlap (BUG-043/044; BUG-119 already confirmed via Batch H) | confirmed |
 | Fix-G2b | Fix batch G2-b (backend state rollback): observe/pause/resume/panic/expire restore full pre-call controller snapshot and backend ruleset (pending target on restore failure); startup cleanup warns about retained firewall rules via shared helper (BUG-120/132) | confirmed |
 | Fix-G2c | Fix batch G2-c (settings replies): save_config returns pre-commit errors and settings handlers reply `cannot save settings` instead of false success; geo-settings reply buffer fits both fully escaped max-length strings (BUG-127/134) | confirmed |
@@ -168,7 +169,7 @@ Defined by `TestPhase.md` (process authority for this phase). Reports go to `bug
 | C1   | Sanitizer and valgrind runs                                             | confirmed   |
 | C2   | Fuzzing beyond IPC/JSON                                                 | confirmed   |
 | C3   | IPC abuse tests                                                         | confirmed |
-| C4   | Kill switch lab matrix                                                  | confirmed     |
+| C4   | Kill switch lab matrix                                                  | confirmed      |
 | C5   | Chaos run                                                               | pending     |
 | C6   | Soak test                                                               | pending     |
 | C7   | UI tests                                                                | pending     |
