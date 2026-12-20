@@ -213,6 +213,15 @@ static void kill_switch_check(const mw_leak_input *in, mw_leak_check *c)
                    "Turn on the kill switch in Settings -> Kill switch.");
         return;
     }
+    if (in->fw_probe_error) {
+        check_init(c, "kill-switch", "Kill switch", MW_LEAK_WARN,
+                   "The firewall state could not be read, so the kill "
+                   "switch rules cannot be verified right now.",
+                   "Check that nft is installed and readable by the daemon, "
+                   "then rerun the leak test; see the daemon log for "
+                   "firewall errors.");
+        return;
+    }
     if (strcmp(state, "init") == 0) {
         if (!in->fw_armed) {
             check_init(c, "kill-switch", "Kill switch", MW_LEAK_FAIL,

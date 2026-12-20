@@ -36,6 +36,10 @@ static const char fake_nft[] =
     "  fi\n"
     "} >> \"$MW_FAKE_NFT_LOG\"\n"
     "if [ \"$1\" = \"list\" ]; then\n"
+    "  if [ \"$2\" = \"tables\" ]; then\n"
+    "    printf '%s\\n' \"${MW_FAKE_TABLES_OUTPUT:-table inet filter}\"\n"
+    "    exit \"${MW_FAKE_LIST_TABLES_EXIT:-0}\"\n"
+    "  fi\n"
     "  printf 'FAKE_NFT_TABLE_OUTPUT\\n'\n"
     "  exit \"${MW_FAKE_LIST_EXIT:-1}\"\n"
     "fi\n"
@@ -223,12 +227,45 @@ int main(void)
                           MW_PRODUCT_SLUG "\n");
         unlink(LOG_PATH);
         MW_CHECK(setenv("MW_FAKE_LIST_EXIT", "1", 1) == 0);
+        MW_CHECK(setenv("MW_FAKE_LIST_TABLES_EXIT", "0", 1) == 0);
         capture_is_armed(fw, &rc, &armed, captured, sizeof captured);
         MW_CHECK(rc == MW_OK && armed == 0);
         MW_CHECK_STR(captured, "");
         slurp(LOG_PATH, log, sizeof log);
         MW_CHECK_STR(log, "ARG list\nARG table\nARG inet\nARG "
-                          MW_PRODUCT_SLUG "\n");
+                          MW_PRODUCT_SLUG "\nARG list\nARG tables\n");
+
+        /* BUG-133: a probe failure (nft list tables also fails) is an error,
+         * never quietly reported as unarmed. */
+        unlink(LOG_PATH);
+        MW_CHECK(setenv("MW_FAKE_LIST_TABLES_EXIT", "1", 1) == 0);
+        capture_is_armed(fw, &rc, &armed, captured, sizeof captured);
+        MW_CHECK(rc == MW_ERR_IO && armed == 0);
+        MW_CHECK_STR(captured, "");
+        MW_CHECK(setenv("MW_FAKE_LIST_TABLES_EXIT", "127", 1) == 0);
+        capture_is_armed(fw, &rc, &armed, captured, sizeof captured);
+        MW_CHECK(rc == MW_ERR_NOTFOUND && armed == 0);
+        MW_CHECK(setenv("MW_FAKE_LIST_TABLES_EXIT", "0", 1) == 0);
+
+        /* Authoritative probe: even if the first lookup failed transiently,
+         * table presence in `nft list tables` reports armed (not unarmed). */
+        unlink(LOG_PATH);
+        MW_CHECK(setenv("MW_FAKE_LIST_EXIT", "1", 1) == 0);
+        MW_CHECK(setenv("MW_FAKE_TABLES_OUTPUT",
+                        "table inet filter\ntable inet " MW_PRODUCT_SLUG
+                        "\n", 1) == 0);
+        capture_is_armed(fw, &rc, &armed, captured, sizeof captured);
+        MW_CHECK(rc == MW_OK && armed == 1);
+        MW_CHECK_STR(captured, "");
+        slurp(LOG_PATH, log, sizeof log);
+        MW_CHECK_STR(log, "ARG list\nARG table\nARG inet\nARG "
+                          MW_PRODUCT_SLUG "\nARG list\nARG tables\n");
+        /* Malformed table-list output is an error, not unarmed. */
+        MW_CHECK(setenv("MW_FAKE_TABLES_OUTPUT", "garbage line\n", 1) == 0);
+        capture_is_armed(fw, &rc, &armed, captured, sizeof captured);
+        MW_CHECK(rc == MW_ERR_PARSE && armed == 0);
+        MW_CHECK(unsetenv("MW_FAKE_TABLES_OUTPUT") == 0);
+        MW_CHECK(setenv("MW_FAKE_LIST_TABLES_EXIT", "0", 1) == 0);
     }
 
     /* No nft on PATH is reported, not silently treated as success. */

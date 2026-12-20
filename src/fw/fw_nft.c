@@ -51,6 +51,82 @@ static mw_err run_nft(char *const argv[], int quiet)
     return WEXITSTATUS(status) == 0 ? MW_OK : MW_ERR_IO;
 }
 
+/* Runs nft with stdout captured into out (stderr discarded), draining the
+ * pipe even after the capture cap so the child cannot block. Status mapping
+ * matches run_nft. */
+static mw_err run_nft_capture(char *const argv[], char *out, size_t cap)
+{
+    int pfd[2];
+    pid_t pid;
+    int status;
+    int read_err = 0;
+    size_t used = 0;
+    int overflow = 0;
+    char drain[256];
+
+    if (!out || cap == 0)
+        return MW_ERR_INVALID;
+    out[0] = '\0';
+    if (pipe(pfd) != 0)
+        return MW_ERR_IO;
+    pid = fork();
+    if (pid < 0) {
+        (void)close(pfd[0]);
+        (void)close(pfd[1]);
+        return MW_ERR_IO;
+    }
+    if (pid == 0) {
+        int nul;
+
+        (void)close(pfd[0]);
+        nul = open("/dev/null", O_WRONLY);
+        if (dup2(pfd[1], STDOUT_FILENO) < 0 ||
+            (nul >= 0 && dup2(nul, STDERR_FILENO) < 0)) {
+            if (nul >= 0)
+                (void)close(nul);
+            _exit(126);
+        }
+        (void)close(pfd[1]);
+        if (nul >= 0)
+            (void)close(nul);
+        execvp("nft", argv);
+        _exit(127);
+    }
+    (void)close(pfd[1]);
+    for (;;) {
+        ssize_t n = read(pfd[0], drain, sizeof drain);
+        size_t i;
+
+        if (n < 0) {
+            if (errno == EINTR)
+                continue;
+            read_err = 1;
+            break;
+        }
+        if (n == 0)
+            break;
+        for (i = 0; i < (size_t)n; i++) {
+            if (used + 1 < cap)
+                out[used++] = drain[i];
+            else
+                overflow = 1;
+        }
+    }
+    (void)close(pfd[0]);
+    while (waitpid(pid, &status, 0) < 0) {
+        if (errno != EINTR)
+            return MW_ERR_IO;
+    }
+    out[used] = '\0';
+    if (read_err || overflow)
+        return MW_ERR_IO;
+    if (!WIFEXITED(status))
+        return MW_ERR_IO;
+    if (WEXITSTATUS(status) == 127)
+        return MW_ERR_NOTFOUND;
+    return WEXITSTATUS(status) == 0 ? MW_OK : MW_ERR_IO;
+}
+
 static mw_err write_all(int fd, const char *text, size_t len)
 {
     while (len > 0) {
@@ -106,19 +182,87 @@ static mw_err nft_clear(void *ctx)
     return nft_apply_text(rules);
 }
 
+/* Parses `nft list tables` output: every non-blank line must be
+ * "table <family> <name>" (extra tokens are an error). Returns 1 when the
+ * product `table inet <slug>` is present, 0 when valid output lacks it, -1 on
+ * malformed output. */
+static int parse_tables_output(const char *text)
+{
+    const char *p = text;
+    int present = 0;
+
+    while (*p != '\0') {
+        const char *line = p;
+        const char *end;
+        char tok[4][128];
+        int ntok = 0;
+        const char *q;
+
+        while (*line != '\0' && (*line == ' ' || *line == '\t'))
+            line++;
+        end = strchr(line, '\n');
+        if (!end)
+            end = line + strlen(line);
+        p = *end == '\n' ? end + 1 : end;
+        while (end > line && (end[-1] == ' ' || end[-1] == '\t' || end[-1] == '\r'))
+            end--;
+        if (end == line)
+            continue;
+        q = line;
+        while (q < end) {
+            const char *t;
+
+            while (q < end && (*q == ' ' || *q == '\t'))
+                q++;
+            if (q == end)
+                break;
+            t = q;
+            while (q < end && *q != ' ' && *q != '\t')
+                q++;
+            if (ntok >= 4 || (size_t)(q - t) >= sizeof tok[0])
+                return -1;
+            memcpy(tok[ntok], t, (size_t)(q - t));
+            tok[ntok][q - t] = '\0';
+            ntok++;
+        }
+        if (ntok != 3 || strcmp(tok[0], "table") != 0)
+            return -1;
+        if (strcmp(tok[1], "inet") == 0 &&
+            strcmp(tok[2], MW_PRODUCT_SLUG) == 0)
+            present = 1;
+    }
+    return present;
+}
+
 static mw_err nft_armed(const void *ctx, int *out)
 {
     char *argv[] = {"nft", "list", "table", "inet", (char *)MW_PRODUCT_SLUG,
                     NULL};
+    char *list[] = {"nft", "list", "tables", NULL};
+    char buf[32768];
     mw_err rc;
+    int present;
 
     (void)ctx;
     rc = run_nft(argv, 1);
+    if (rc == MW_OK) {
+        *out = 1;
+        return MW_OK;
+    }
     if (rc == MW_ERR_NOTFOUND)
         return rc;
-    /* shortcut: nft cannot tell "table missing" from another failure here, so
-     * any non-zero status reads as unarmed; revisit with M3.5 persistence. */
-    *out = rc == MW_OK ? 1 : 0;
+    /* A failed table lookup could mean the table is absent or that nft
+     * itself is broken/permission-denied/transiently failing (BUG-133).
+     * Make the probe authoritative: parse `nft list tables` presence of our
+     * table; only valid output without it is "unarmed"; command errors,
+     * overflow and malformed output propagate as errors. */
+    rc = run_nft_capture(list, buf, sizeof buf);
+    if (rc != MW_OK)
+        return rc;
+    present = parse_tables_output(buf);
+    if (present < 0)
+        return MW_ERR_PARSE;
+    *out = present;
     return MW_OK;
 }
 

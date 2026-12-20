@@ -221,8 +221,12 @@ namespace against an existing path).
   (dnsmasq, NetworkManager's own stub) has the same problem and is not handled
   yet; the configurable daemon forwarder does not replace this endpoint client.
   The parser has unit tests but no fuzz target yet.
-- `fw status` reads `nft list table`'s exit status. If nft fails for another
-  reason it reads as "not armed".
+- `fw status` reads `nft list table inet <slug>`; when that fails it captures
+  and parses `nft list tables`, reporting armed/unarmed only from whether
+  `table inet <slug>` is actually listed. nft/permission failures, output
+  overflow and malformed listing lines are reported as errors, never as
+  unarmed. The daemon leak self-test likewise warns that firewall state could
+  not be read instead of claiming no rules are installed.
 - Pins are limited to four, and the protocol is not selectable (tcp and udp are
   both allowed on the pinned port).
 - A failed IP check does not block. `BLOCKED_NO_CONNECTION` exists in the state

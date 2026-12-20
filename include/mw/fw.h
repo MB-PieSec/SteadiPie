@@ -27,7 +27,9 @@ mw_err mw_fw_apply(mw_fw_backend *fw, const char *ruleset);
 /* Removes this product's rules. Safe when nothing is applied. */
 mw_err mw_fw_clear(mw_fw_backend *fw);
 
-/* Sets *armed to 1 when a ruleset is applied, 0 otherwise. */
+/* Sets *armed to 1 when a ruleset is applied, 0 when the backend confirms no
+ * product ruleset is installed. Probe/tool errors (nft missing, permission or
+ * execution failure) are returned as errors and must not be treated as 0. */
 mw_err mw_fw_is_armed(const mw_fw_backend *fw, int *armed);
 
 #endif /* MW_FW_H */

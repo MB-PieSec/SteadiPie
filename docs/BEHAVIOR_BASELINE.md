@@ -729,7 +729,9 @@ Global: `--socket PATH` (parsed in global loop for `status`, `selftest`,
 - `fw apply --dev-revert-after SEC[=] [same options]`: root required
   (`this command needs root (try sudo)`), SEC 1..3600; applies rules,
   starts detached reverter, interactive `keep` cancels removal.
-- `fw status`: root required; prints `armed: yes|no`.
+- `fw status`: root required; prints `armed: yes|no`, or exits nonzero with
+  `cannot read firewall state` when the nft table probe/list-tables confirmation
+  fails or returns malformed output.
 - `disarm`: root required; clears nft rules; prints `disarmed`.
 - `dns-restore [PATH]`: root required; `--help|-h` prints usage and exits 2;
   calls `mw_rc_recover` for the default `/etc/resolv.conf` or given path.

@@ -159,6 +159,7 @@ Defined by `TestPhase.md` (process authority for this phase). Reports go to `bug
 | Fix-G3a | Fix batch G3-a (eventlog robustness): NUL/newline precedence and rejection in eventlog write, partial-write truncate rollback, backward last-newline scan for long unterminated newest lines, EINTR/short-read pread loop (BUG-124/125/126/128) | confirmed |
 | Fix-G2a | Fix batch G2-a (socket/peer authorization): Windows named-pipe token check (SYSTEM/Administrators/INTERACTIVE parity, fail-closed, reject before recv); Linux socket 0666 + runtime dir 0755 with SO_PEERCRED uid allow-list sole gate, group/sysusers gate removed, docs/tests updated (BUG-108/109) | confirmed |
 | Fix-G3b | Fix batch G3-b (path identity / durable rename safety): daemon file-mode audit under permissive umask; product lock post-flock re-anchor and EACCES reopen inode check; renameat2 EOPNOTSUPP fallback; resolvconf temp/sweep inode revalidation before rename/unlink (BUG-107/118/121/122) | confirmed |
+| Fix-G3c | Fix batch G3-c (CLI/ksctl/nft validation): explicit --auto-resume 0 rejected without --kill-switch; mw_ksctl_init validates exempt_count; nft_armed distinguishes missing table from probe failure via nft list tables and selftest/leakcheck warns on unreadable firewall state (BUG-130/131/133) | confirmed |
 | Fix-B | Fix batch B: packaged service starts (BUG-073/074/075, BUG-106)         | confirmed |
 | Fix-B1 | Batch B rework 1: daemon-reload, ProtectSystem decision, deb test (BUG-111..115) | confirmed |
 | Fix-B2 | Batch B rework 2: strict deb inspection, anchored order checks, owner-confirmed decisions (BUG-116/117) | confirmed |
@@ -229,6 +230,7 @@ Reviewer statuses for fix batches on `fixes-lane1`. All statuses except
 | Batch G3a | confirmed |
 | Batch G2a | confirmed |
 | Batch G3b | confirmed |
+| Batch G3c | confirmed |
 
 ## Open decisions
 

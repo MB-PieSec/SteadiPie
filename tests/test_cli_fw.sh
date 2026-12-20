@@ -60,6 +60,10 @@ count=$(cat "$count_file" 2>/dev/null || echo 0)
 count=$((count + 1))
 printf '%s\n' "$count" > "$count_file"
 if [ "${1:-}" = "list" ]; then
+    if [ "${2:-}" = "tables" ]; then
+        printf '%s\n' "${MW_FAKE_TABLES_OUTPUT:-table inet filter}"
+        exit "${MW_FAKE_LIST_TABLES_EXIT:-0}"
+    fi
     printf 'FAKE_NFT_TABLE_OUTPUT\n'
     exit "${MW_FAKE_LIST_EXIT:-1}"
 fi
@@ -136,6 +140,29 @@ if grep -Fq "FAKE_NFT_TABLE_OUTPUT" "$tmp/status_no.out"; then
 fi
 [ ! -s "$tmp/status_no.err" ] ||
     fail "unarmed status wrote unexpected stderr"
+
+# BUG-133: first lookup failing while the table is present in list tables
+# still reports armed from the authoritative table listing.
+rm -f "$MW_FAKE_NFT_COUNT"
+MW_FAKE_LIST_EXIT=1 MW_FAKE_TABLES_OUTPUT="table inet steadipie" \
+    timeout 15 "$ctl" fw status >"$tmp/status_present.out" \
+    2>"$tmp/status_present.err"
+rc=$?
+[ "$rc" -eq 0 ] || fail "present-table probe status exited $rc"
+[ "$(cat "$tmp/status_present.out")" = "armed: yes" ] ||
+    fail "present-table probe status output was $(cat "$tmp/status_present.out")"
+
+# BUG-133: nft probe failure must fail fw status instead of printing unarmed.
+rm -f "$MW_FAKE_NFT_COUNT"
+MW_FAKE_LIST_EXIT=1 MW_FAKE_LIST_TABLES_EXIT=1 \
+    timeout 15 "$ctl" fw status >"$tmp/status_err.out" \
+    2>"$tmp/status_err.err"
+rc=$?
+[ "$rc" -ne 0 ] || fail "probe-failure status exited zero"
+[ ! -s "$tmp/status_err.out" ] ||
+    fail "probe-failure status printed stdout"
+grep -Fq "cannot read firewall state" "$tmp/status_err.err" ||
+    fail "probe-failure status omitted error message"
 
 echo "test_cli_fw: all checks passed"
 exit 0

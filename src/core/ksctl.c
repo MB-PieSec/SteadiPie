@@ -155,7 +155,8 @@ mw_err mw_ksctl_init(mw_ksctl *c, mw_fw_backend *fw, const mw_nft_config *cfg,
 
     if (!c || !fw || !cfg || !expected)
         return MW_ERR_INVALID;
-    if (cfg->pin_count > MW_NFT_MAX_PINS)
+    if (cfg->pin_count > MW_NFT_MAX_PINS ||
+        cfg->exempt_count > MW_NFT_MAX_EXEMPT)
         return MW_ERR_INVALID;
     if (expected->address[0] == '\0' ||
         (expected->family != MW_IP_V4 && expected->family != MW_IP_V6))

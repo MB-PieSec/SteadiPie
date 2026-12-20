@@ -3880,6 +3880,47 @@ int main(int argc, char **argv)
         (void)unlink(p_cfg);
     }
 
+    /* BUG-130: explicit --auto-resume 0 without --kill-switch is rejected
+     * even though the parsed value equals the default 0. Uses private temp
+     * paths and a bounded wait so a pre-fix runaway daemon cannot hang the
+     * suite or touch host default paths. */
+    {
+        char cli_err[512], ebuf[2048];
+        pid_t cpid;
+        int wst = 0;
+        long elen;
+
+        MW_CHECK(snprintf(cli_err, sizeof cli_err, "%s/auto-resume.err",
+                          dir) > 0);
+        (void)unlink(cli_err);
+        cpid = fork();
+        if (cpid == 0) {
+            int fd = open(cli_err, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC,
+                          0600);
+
+            if (fd < 0)
+                _exit(127);
+            if (dup2(fd, STDERR_FILENO) < 0)
+                _exit(127);
+            (void)close(fd);
+            execl(MW_DAEMON_PATH, MW_DAEMON_PATH, "--socket", socket_path,
+                  "--log", log_path, "--profiles", profiles_path, "--rules",
+                  rules_path, "--apps", apps_path, "--history", history_path,
+                  "--config", config_path, "--auto-resume", "0",
+                  "--fw-backend", "mock", (char *)NULL);
+            _exit(127);
+        }
+        MW_CHECK(cpid > 0);
+        if (cpid > 0) {
+            MW_CHECK(wait_child_exit(cpid, &wst) == 1);
+            MW_CHECK(WIFEXITED(wst) && WEXITSTATUS(wst) != 0);
+            elen = read_file(cli_err, ebuf, sizeof ebuf);
+            MW_CHECK(elen > 0 &&
+                     strstr(ebuf, "need --kill-switch") != NULL);
+        }
+        (void)unlink(cli_err);
+    }
+
 cleanup_outer:
     (void)unlink(socket_path);
     (void)unlink(log_path);

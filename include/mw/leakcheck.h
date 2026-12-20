@@ -53,6 +53,7 @@ typedef struct mw_leak_input {
     int ks_enabled;
     const char *ks_state; /* mw_ks_state_name() value */
     int fw_armed;         /* backend reports a ruleset installed */
+    int fw_probe_error;   /* backend could not determine armed state */
 
     int dns_up;
     int dns_takeover_requested;

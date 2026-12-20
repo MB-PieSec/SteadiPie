@@ -40,7 +40,7 @@ To check a daemon you started yourself, pass its socket:
 | `ipv6` | A usable global-scope IPv6 address outside loopback (read from `/proc/net/if_inet6`); tentative, optimistic, DADFAILED and deprecated addresses are skipped. Tunnel addresses pass; a physical one warns because the kill switch filters IPv6 only once it triggers. |
 | `dns` | The local resolver is up and the system is pointed at it. A requested takeover that did not take effect fails; a resolver that is on while the system still uses its own servers warns. |
 | `timezone` | The system zone against what the matching profile expects (custom, follow-IP, or restored original). Manual zones with no profile expectation pass. |
-| `kill-switch` | Whether the kill switch is enabled, its state, and whether the firewall backend reports the rules a blocking state needs. Off and paused warn. |
+| `kill-switch` | Whether the kill switch is enabled, its state, and whether the firewall backend reports the rules a blocking state needs. Off and paused warn; a firewall probe error warns that rules cannot be verified instead of claiming none are installed. |
 | `webrtc` | Browser protection mode and the extension's last contact. Off or a missing/stale extension warns. **The daemon cannot see ICE candidates**, and no browser-side probe exists yet, so both the screen and the CLI report this as SKIP rather than guessing. |
 | `locale` | The matching profile's locale. The daemon cannot see the browser's `Accept-Language`; that header is not measured yet, so the check reports the profile side and SKIPs the rest. |
 | `drill` | Only with `--drill`; see below. |

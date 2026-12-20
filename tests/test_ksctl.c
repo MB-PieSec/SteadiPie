@@ -171,6 +171,10 @@ int main(void)
     bad_cfg.pin_count = MW_NFT_MAX_PINS + 1;
     MW_CHECK(mw_ksctl_init(&ctl, fw, &bad_cfg, &expected, 0) ==
              MW_ERR_INVALID);
+    bad_cfg = cfg;
+    bad_cfg.exempt_count = MW_NFT_MAX_EXEMPT + 1;
+    MW_CHECK(mw_ksctl_init(&ctl, fw, &bad_cfg, &expected, 0) ==
+             MW_ERR_INVALID);
     MW_CHECK(mw_ksctl_observe(NULL, &expected, 0, &r) == MW_ERR_INVALID);
     MW_CHECK(mw_ksctl_observe(&ctl, NULL, 0, &r) == MW_ERR_INVALID);
     MW_CHECK(mw_ksctl_observe(&ctl, &expected, 0, NULL) == MW_ERR_INVALID);

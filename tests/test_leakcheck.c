@@ -156,6 +156,21 @@ int main(void)
     MW_CHECK(c && strstr(c->detail, "idle") != NULL);
     healthy_input(&in);
 
+    /* BUG-133: a firewall probe error is reported as unverifiable, not as
+     * unarmed/blocked-without-rules. */
+    in.fw_probe_error = 1;
+    in.fw_armed = 0;
+    mw_leakcheck_run(&in, checks, MW_LEAK_MAX, &count);
+    c = find(checks, count, "kill-switch");
+    MW_CHECK(c && c->status == MW_LEAK_WARN);
+    MW_CHECK(c && strstr(c->detail, "could not be read") != NULL);
+    in.ks_state = "blocked-ip-changed";
+    mw_leakcheck_run(&in, checks, MW_LEAK_MAX, &count);
+    c = find(checks, count, "kill-switch");
+    MW_CHECK(c && c->status == MW_LEAK_WARN);
+    MW_CHECK(c && strstr(c->detail, "could not be read") != NULL);
+    healthy_input(&in);
+
     /* Kill switch: off, paused, and blocked-without-rules. */
     in.ks_enabled = 0;
     in.ks_state = "";

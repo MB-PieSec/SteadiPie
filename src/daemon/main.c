@@ -2242,9 +2242,16 @@ static void reply_selftest(struct daemon *d, mw_ipc_conn *conn,
     in.ks_state = mw_ks_state_name(mw_ksctl_state(&d->ksctl));
     if (d->fw) {
         int armed = 0;
+        mw_err frc = mw_fw_is_armed(d->fw, &armed);
 
-        if (mw_fw_is_armed(d->fw, &armed) == MW_OK)
+        if (frc == MW_OK)
             in.fw_armed = armed;
+        else {
+            in.fw_probe_error = 1;
+            log_line(d, MW_LOG_WARN,
+                     "self-test: cannot read firewall state: %s",
+                     mw_strerror(frc));
+        }
     }
 
     {
@@ -5612,7 +5619,7 @@ int main(int argc, char **argv)
     }
     if (!d.ks_enabled && (expected_set || d.nft_cfg.pin_count > 0 ||
                           d.nft_cfg.allow_lan || d.nft_cfg.ipv6_allow_tunnel ||
-                          d.auto_resume != 0)) {
+                          flags_auto_resume)) {
         fprintf(stderr,
                 "%s-daemon: --expect-ip, --pin, --allow-lan,"
                 " --allow-ipv6-tunnel and --auto-resume need --kill-switch\n",
