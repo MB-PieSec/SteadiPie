@@ -1,0 +1,14 @@
+# System libp11-kit (pulled in through libcurl/GnuTLS) destroys a static
+# mutex at process exit that Helgrind considers invalid. This is third-party
+# library noise, not a race or lock error in this project (TestPhase C1).
+{
+   libp11kit_exit_mutex_destroy
+   Helgrind:Misc
+   obj:*vgpreload_helgrind*
+   obj:*libp11-kit.so*
+   fun:_dl_call_fini
+   fun:_dl_fini
+   fun:__run_exit_handlers
+   fun:exit
+   fun:(below main)
+}

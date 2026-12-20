@@ -165,7 +165,7 @@ Defined by `TestPhase.md` (process authority for this phase). Reports go to `bug
 | Fix-B | Fix batch B: packaged service starts (BUG-073/074/075, BUG-106)         | confirmed |
 | Fix-B1 | Batch B rework 1: daemon-reload, ProtectSystem decision, deb test (BUG-111..115) | confirmed |
 | Fix-B2 | Batch B rework 2: strict deb inspection, anchored order checks, owner-confirmed decisions (BUG-116/117) | confirmed |
-| C1   | Sanitizer and valgrind runs                                             | pending     |
+| C1   | Sanitizer and valgrind runs                                             | confirmed   |
 | C2   | Fuzzing beyond IPC/JSON                                                 | pending     |
 | C3   | IPC abuse tests                                                         | pending     |
 | C4   | Kill switch lab matrix                                                  | pending     |

@@ -91,9 +91,9 @@ static int linux_fallback_child(const char *fakeetc)
     if (n < 0 || (size_t)n >= sizeof map ||
         !write_proc_text("/proc/self/gid_map", map))
         return 1;
-    if (mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) != 0)
+    if (mount(NULL, "/", "none", MS_REC | MS_PRIVATE, NULL) != 0)
         return 1;
-    if (mount(fakeetc, "/etc", NULL, MS_BIND | MS_REC, NULL) != 0)
+    if (mount(fakeetc, "/etc", "none", MS_BIND | MS_REC, NULL) != 0)
         return 1;
 
     id[0] = 'x';

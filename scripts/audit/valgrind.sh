@@ -8,7 +8,7 @@ set -euo pipefail
 tool=${1:-memcheck}
 case $tool in
     memcheck) opts="--leak-check=full --errors-for-leak-kinds=definite,indirect --error-exitcode=1" ;;
-    helgrind) opts="--tool=helgrind --error-exitcode=1" ;;
+    helgrind) opts="--tool=helgrind --suppressions=$root/scripts/audit/helgrind.supp --error-exitcode=1" ;;
     *) echo "usage: $0 [memcheck|helgrind]" >&2; exit 2 ;;
 esac
 
@@ -19,7 +19,7 @@ audit_configure valgrind -DCMAKE_BUILD_TYPE=Debug -DMW_SANITIZER=none
 audit_build "$dir"
 # The shell and node tests exercise no C code under valgrind, and the
 # integration test is opt-in in a network namespace.
-skip='integration_killswitch|daemon_startup_cleanup|extension_'
+skip='integration_killswitch|integration_firewall_order|daemon_startup_cleanup|extension_'
 log=$dir/$tool.log
 rc=0
 ctest --test-dir "$dir" -T memcheck \

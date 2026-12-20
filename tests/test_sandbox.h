@@ -96,7 +96,7 @@ static inline void mw_test_sandbox_preserve(const char *mirror,
             return;
         mw_test_sandbox_fail("access preserved path");
     }
-    if (mount(src, dst, NULL, MS_BIND | MS_REC, NULL) != 0)
+    if (mount(src, dst, "none", MS_BIND | MS_REC, NULL) != 0)
         mw_test_sandbox_fail("bind preserved path");
 }
 
@@ -140,13 +140,13 @@ static inline void mw_test_sandbox_enter(int argc, char **argv)
         mw_test_sandbox_fail("write gid_map");
 
     /* Never let a tmpfs /run propagate into the host mount namespace. */
-    if (mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) != 0 &&
-        mount(NULL, "/run", NULL, MS_REC | MS_PRIVATE, NULL) != 0)
+    if (mount(NULL, "/", "none", MS_REC | MS_PRIVATE, NULL) != 0 &&
+        mount(NULL, "/run", "none", MS_REC | MS_PRIVATE, NULL) != 0)
         mw_test_sandbox_fail("make mounts private");
 
     if (mkdtemp(mirror) == NULL)
         mw_test_sandbox_fail("mkdtemp");
-    if (mount("/run", mirror, NULL, MS_BIND | MS_REC, NULL) != 0)
+    if (mount("/run", mirror, "none", MS_BIND | MS_REC, NULL) != 0)
         mw_test_sandbox_fail("bind host /run");
     if (mount("tmpfs", "/run", "tmpfs", MS_NOSUID | MS_NODEV,
               "mode=0755") != 0)
@@ -212,7 +212,12 @@ static inline void mw_test_sandbox_enter(int argc, char **argv)
 
     if (setenv("MW_TEST_SANDBOXED", "1", 1) != 0)
         mw_test_sandbox_fail("setenv");
-    execv("/proc/self/exe", argv);
+    /* Re-exec the path we were launched with; /proc/self/exe is the Valgrind
+     * core under Valgrind, which refuses direct execution. Fall back to
+     * /proc/self/exe for PATH-launched callers without a slash. */
+    execv(argv[0], argv);
+    if (strchr(argv[0], '/') == NULL)
+        execv("/proc/self/exe", argv);
     mw_test_sandbox_fail("exec self");
 }
 
