@@ -207,6 +207,14 @@ target_compile_definitions(test_daemon_broadcast PRIVATE
 add_dependencies(test_daemon_broadcast ${MW_PRODUCT_SLUG}-daemon)
 add_test(NAME daemon_broadcast COMMAND test_daemon_broadcast)
 
+add_executable(test_ipc_abuse test_ipc_abuse.c)
+target_link_libraries(test_ipc_abuse PRIVATE mw_common mw_hardening)
+target_compile_definitions(test_ipc_abuse PRIVATE
+    MW_DAEMON_PATH="$<TARGET_FILE:${MW_PRODUCT_SLUG}-daemon>"
+    MW_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+add_dependencies(test_ipc_abuse ${MW_PRODUCT_SLUG}-daemon)
+add_test(NAME ipc_abuse COMMAND test_ipc_abuse)
+
 add_executable(test_daemon_killswitch test_daemon_killswitch.c)
 target_link_libraries(test_daemon_killswitch PRIVATE mw_common mw_hardening)
 target_compile_definitions(test_daemon_killswitch PRIVATE
