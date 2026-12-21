@@ -403,5 +403,6 @@ const ui_strings text = {
     "Rollback failed",
     "System DNS takeover: %s; resolv.conf %d, NetworkManager %d, resolved %d, listener %d",
     "Last DNS error: %s",
-    "Active listener state: %s"
+    "Active listener state: %s",
+    "Firewall check failed - this armed state is unconfirmed"
 };

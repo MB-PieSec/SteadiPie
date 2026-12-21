@@ -1033,6 +1033,28 @@ static void reply_status(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
             return;
         }
         used += (size_t)n;
+        /* D5a truth check: report the firewall's own probed state
+         * alongside the kill-switch state machine's belief, so a caller
+         * (and the dashboard) can tell "armed, verified" from "armed,
+         * unverified" instead of only ever trusting what the daemon
+         * thinks it applied. mw_fw_is_armed() itself distinguishes a real
+         * absence from a probe failure (BUG-133); a probe failure must
+         * never be reported as a confident armed/unarmed answer. */
+        {
+            int fw_real_armed = 0;
+            mw_err fw_rc = d->fw ? mw_fw_is_armed(d->fw, &fw_real_armed)
+                                 : MW_ERR_INVALID;
+
+            n = snprintf(buf + used, sizeof buf - used,
+                         ",\"fw_truth\":\"%s\"",
+                         fw_rc != MW_OK ? "unknown"
+                                        : (fw_real_armed ? "armed" : "unarmed"));
+            if (n < 0 || (size_t)n >= sizeof buf - used) {
+                reply_error(d, conn, id, "status reply too large");
+                return;
+            }
+            used += (size_t)n;
+        }
         {
             unsigned long long until = mw_ks_pause_until(&d->ksctl.ks);
 

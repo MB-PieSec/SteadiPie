@@ -408,6 +408,13 @@ typedef struct ui_strings {
     const char *dns_status_format;
     const char *dns_last_error_format;
     const char *dns_active_config_format;
+    /* BUG-148: shown as the kill-switch metric card's detail line, in place
+     * of the expected-IP line, when the daemon reports the state as
+     * armed-ok but its own firewall probe could not confirm it (fw_truth
+     * "unknown"). Surfacing the doubt takes priority over the expected-IP
+     * detail, since an unconfirmed armed state is the more important thing
+     * for the user to see. */
+    const char *kill_switch_unverified;
 } ui_strings;
 
 extern const ui_strings text;

@@ -55,6 +55,24 @@ int main(void)
     /* An unknown state must never look protected. */
     CHECK(hero_state_of(1, "armed-somehow") == HERO_INACTIVE);
 
+    /* BUG-148: the dashboard must not show a confident armed-ok when the
+     * daemon's own firewall probe could not confirm it (fw_truth
+     * "unknown", independent of the state machine's belief -- see
+     * test_daemon_controls.c D5). It must stay silent/false for every
+     * other killswitch state and every other truth value, including
+     * missing/empty ones, so it never overrides Blocked/Paused/Inactive
+     * wording or claims doubt where the daemon expressed none. */
+    CHECK(kill_switch_unverified("armed-ok", "unknown") == 1);
+    CHECK(kill_switch_unverified("armed-ok", "confirmed") == 0);
+    CHECK(kill_switch_unverified("armed-ok", NULL) == 0);
+    CHECK(kill_switch_unverified("armed-ok", "") == 0);
+    CHECK(kill_switch_unverified(NULL, "unknown") == 0);
+    CHECK(kill_switch_unverified("", "unknown") == 0);
+    CHECK(kill_switch_unverified("blocked-ip-changed", "unknown") == 0);
+    CHECK(kill_switch_unverified("blocked-no-connection", "unknown") == 0);
+    CHECK(kill_switch_unverified("paused-by-user", "unknown") == 0);
+    CHECK(kill_switch_unverified("init", "unknown") == 0);
+
     /* Animation gates (DESIGN 5.3): beam+drift only in Protected, pulse only
      * in Blocked, nothing in Paused/Inactive/Unreachable. */
     check_gates(HERO_PROTECTED, 1, 1, 0);

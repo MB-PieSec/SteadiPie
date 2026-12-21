@@ -208,6 +208,19 @@ static int has(const char *s)
     return s && s[0];
 }
 
+/* BUG-148: true only when the state machine believes armed-ok but the
+ * daemon's own firewall probe could not confirm it. A killswitch state
+ * other than armed-ok, or a truth value other than "unknown", is left
+ * alone -- this never overrides Blocked/Paused/Inactive wording, only
+ * tempers an otherwise-confident Protected display. Pure function so it
+ * can be unit tested without a CUI context. */
+static int kill_switch_unverified(const char *killswitch,
+                                  const char *fw_truth)
+{
+    return has(killswitch) && strcmp(killswitch, "armed-ok") == 0 &&
+           has(fw_truth) && strcmp(fw_truth, "unknown") == 0;
+}
+
 /* Maps a hero state to its colors, icon, word and animation gates. Kept
  * separate from draw_dashboard so the gating rules (DESIGN 5.3: only
  * Protected animates freely, only Blocked pulses) can be pinned by a test
@@ -265,6 +278,7 @@ void draw_dashboard(cui_ctx *ui, const char *socket_path,
     static const char panic_request[] = "{\"id\":38,\"cmd\":\"panic\"}";
     const mw_json_obj *status = &dashboard->status;
     const char *ip, *country, *region, *city, *timezone, *killswitch;
+    const char *fw_truth;
     const char *expected;
     uint64_t tunnel = 0, pause_seconds = 0, panic = 0, since = 0;
     int have_pause, can_resume;
@@ -286,6 +300,10 @@ void draw_dashboard(cui_ctx *ui, const char *socket_path,
     }
 
     killswitch = mw_json_str(status, "killswitch");
+    /* BUG-148: the daemon's own firewall probe, independent of whether the
+     * state machine believes it is armed (see test_daemon_controls.c D5).
+     * "unknown" means the probe itself failed, not that rules are absent. */
+    fw_truth = mw_json_str(status, "fw_truth");
     state = hero_state_of(dashboard->connected, killswitch);
     have_pause = mw_json_uint(status, "pause_seconds", &pause_seconds) != 0;
     explain(why, sizeof why, state, pause_seconds, have_pause);
@@ -435,13 +453,25 @@ void draw_dashboard(cui_ctx *ui, const char *socket_path,
                        tunnel ? text.tunnel_explainer : "",
                        tunnel ? cui_color_of(ui, CUI_COLOR_SUCCESS)
                               : cui_color_of(ui, CUI_COLOR_TEXT_SECONDARY));
-                /* Kill switch card: raw state as the value, expected IP as
-                 * detail when the daemon reported one. */
-                metric(ui, CUI_ICON_SHIELD, text.kill_switch,
-                       has(killswitch) ? killswitch
-                                       : text.kill_switch_not_armed,
-                       expected_line,
-                       cui_color_of(ui, CUI_COLOR_TEXT_SECONDARY));
+                {
+                    int unverified = kill_switch_unverified(killswitch,
+                                                            fw_truth);
+
+                    /* Raw state string is kept as-is (DESIGN 5.2) even when
+                     * unverified -- we don't fake a different state, we add
+                     * a warning color and swap the detail line to the
+                     * probe-failure notice, which takes priority over the
+                     * expected-IP line since it is the more important thing
+                     * for the user to see here. */
+                    metric(ui, CUI_ICON_SHIELD, text.kill_switch,
+                           has(killswitch) ? killswitch
+                                           : text.kill_switch_not_armed,
+                           unverified ? text.kill_switch_unverified
+                                      : expected_line,
+                           unverified
+                               ? cui_color_of(ui, CUI_COLOR_WARNING)
+                               : cui_color_of(ui, CUI_COLOR_TEXT_SECONDARY));
+                }
                 if (since) {
                     char since_value[48];
                     long long ago = (long long)time(NULL) - (long long)since;

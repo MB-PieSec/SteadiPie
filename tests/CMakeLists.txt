@@ -194,6 +194,13 @@ target_compile_definitions(test_daemon_dns_runtime PRIVATE
     MW_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}")
 add_dependencies(test_daemon_dns_runtime ${MW_PRODUCT_SLUG}-daemon)
 add_test(NAME daemon_dns_runtime COMMAND test_daemon_dns_runtime)
+# BUG-149 rework: this test execs a real daemon that binds the real loopback
+# port 53 (--dns-listen 127.0.0.1:53), a process-wide shared resource. Under
+# parallel ctest -j it can race test_daemon_dns_partial's own real bind on
+# the same port, producing non-deterministic wait_listen/bind failures that
+# are test-harness contention, not a product rollback bug. RESOURCE_LOCK
+# serializes the two against each other without affecting any other test.
+set_tests_properties(daemon_dns_runtime PROPERTIES RESOURCE_LOCK dns_port_53)
 
 add_executable(test_daemon_dns_partial test_daemon_dns_partial.c)
 target_link_libraries(test_daemon_dns_partial PRIVATE mw_common mw_hardening)
@@ -202,6 +209,8 @@ target_compile_definitions(test_daemon_dns_partial PRIVATE
     MW_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}")
 add_dependencies(test_daemon_dns_partial ${MW_PRODUCT_SLUG}-daemon)
 add_test(NAME daemon_dns_partial COMMAND test_daemon_dns_partial)
+# See RESOURCE_LOCK note above on daemon_dns_runtime: same real port-53 bind.
+set_tests_properties(daemon_dns_partial PROPERTIES RESOURCE_LOCK dns_port_53)
 
 add_executable(test_daemon_broadcast test_daemon_broadcast.c)
 target_link_libraries(test_daemon_broadcast PRIVATE mw_common mw_hardening)

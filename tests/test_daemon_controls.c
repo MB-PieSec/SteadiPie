@@ -3963,6 +3963,109 @@ int main(int argc, char **argv)
         (void)unlink(cli_err);
     }
 
+    /* D5a (TestPhase.md section 7): the daemon's own fw_truth probe
+     * (reply_status) must reflect the firewall backend's actual armed
+     * state, and must say "unknown" -- never a confident "armed" carried
+     * over from the kill-switch state machine's logical belief -- when the
+     * probe itself cannot be read. The state machine and the probe are
+     * deliberately driven out of step here (armed-ok vs. probe failure) to
+     * prove the UI-facing field reports reality, not intent. */
+    {
+        char d5_sock[256], d5_log[256], d5_cfg[256], d5_fail[256];
+        const char *old_fail = getenv("MW_FW_MOCK_FAIL_FILE");
+        char old_fail_val[256] = "";
+        int had_fail = old_fail != NULL;
+        pid_t d5pid;
+        int wst = 0, ffd;
+        mw_json_obj reply;
+        const char *truth;
+        const char *ks;
+
+        if (old_fail)
+            (void)snprintf(old_fail_val, sizeof old_fail_val, "%s", old_fail);
+        MW_CHECK(snprintf(d5_sock, sizeof d5_sock, "%s/d5a.sock", dir) > 0);
+        MW_CHECK(snprintf(d5_log, sizeof d5_log, "%s/d5a.log", dir) > 0);
+        MW_CHECK(snprintf(d5_cfg, sizeof d5_cfg, "%s/d5a.conf", dir) > 0);
+        MW_CHECK(snprintf(d5_fail, sizeof d5_fail, "%s/d5a.fail", dir) > 0);
+        (void)unlink(profiles_path);
+        (void)unlink(rules_path);
+        (void)unlink(apps_path);
+        (void)unlink(history_path);
+        (void)unlink(d5_sock);
+        (void)unlink(d5_log);
+        (void)unlink(d5_cfg);
+        (void)unlink(d5_fail);
+        /* setenv here, BEFORE the fork, so the daemon child inherits the
+         * fail-file path at exec() time (an env change in this process
+         * afterwards never reaches an already-running child); the file
+         * itself (created/removed below) is what actually toggles the
+         * fault, since mock_fail_requested() re-checks it on every call. */
+        MW_CHECK(setenv("MW_FW_MOCK_FAIL_FILE", d5_fail, 1) == 0);
+
+        d5pid = fork();
+        if (d5pid == 0) {
+            execl(MW_DAEMON_PATH, MW_DAEMON_PATH, "--socket", d5_sock,
+                  "--log", d5_log, "--profiles", profiles_path, "--rules",
+                  rules_path, "--apps", apps_path, "--history", history_path,
+                  "--config", d5_cfg, "--kill-switch", "--expect-ip",
+                  "198.51.100.42", "--auto-resume", "0", "--fw-backend",
+                  "mock", (char *)NULL);
+            _exit(127);
+        }
+        MW_CHECK(d5pid > 0);
+        if (d5pid > 0) {
+            MW_CHECK(wait_listen(d5_sock));
+            /* No endpoint is configured, so panic/resume (not a real IP
+             * check) is what reaches ARMED_OK here, same as Batch H above. */
+            MW_CHECK(send_json(d5_sock, "{\"id\":38,\"cmd\":\"panic\"}",
+                               38, &reply) == 1);
+            MW_CHECK(send_json(d5_sock, "{\"id\":31,\"cmd\":\"resume\"}",
+                               31, &reply) == 1);
+            MW_CHECK(wait_ks_state(d5_sock, "armed-ok"));
+
+            MW_CHECK(status(d5_sock, &reply) == 1);
+            ks = ks_state(&reply);
+            MW_CHECK_STR(ks, "armed-ok");
+            truth = mw_json_str(&reply, "fw_truth");
+            MW_CHECK_STR(truth, "armed");
+
+            /* Force the probe itself to fail without touching apply/clear
+             * (mock_armed's own fault injection, added for this task): the
+             * state machine still believes armed-ok, but the truth field
+             * must flip to "unknown" rather than parroting that belief.
+             * The env var naming this file was already set before the
+             * daemon was forked/exec'd; creating the file now is what the
+             * already-running daemon actually observes on its next call. */
+            ffd = open(d5_fail, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+            MW_CHECK(ffd >= 0);
+            if (ffd >= 0)
+                MW_CHECK(close(ffd) == 0);
+            MW_CHECK(status(d5_sock, &reply) == 1);
+            ks = ks_state(&reply);
+            MW_CHECK_STR(ks, "armed-ok");
+            truth = mw_json_str(&reply, "fw_truth");
+            MW_CHECK_STR(truth, "unknown");
+
+            /* Recovery: once the probe works again, truth follows it. */
+            (void)unlink(d5_fail);
+            MW_CHECK(status(d5_sock, &reply) == 1);
+            truth = mw_json_str(&reply, "fw_truth");
+            MW_CHECK_STR(truth, "armed");
+
+            (void)kill(d5pid, SIGTERM);
+            MW_CHECK(waitpid(d5pid, &wst, 0) == d5pid);
+            MW_CHECK(WIFEXITED(wst) && WEXITSTATUS(wst) == 0);
+        }
+        (void)unlink(d5_sock);
+        (void)unlink(d5_log);
+        (void)unlink(d5_cfg);
+        (void)unlink(d5_fail);
+        if (had_fail)
+            (void)setenv("MW_FW_MOCK_FAIL_FILE", old_fail_val, 1);
+        else
+            (void)unsetenv("MW_FW_MOCK_FAIL_FILE");
+    }
+
 cleanup_outer:
     (void)unlink(socket_path);
     (void)unlink(log_path);

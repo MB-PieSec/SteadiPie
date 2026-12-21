@@ -12,7 +12,9 @@ struct mock_ctx {
 };
 
 /* Test fault injection for daemon firewall transactions: when the named file
- * exists, apply/clear fail without changing the mock's recorded state. The
+ * exists, apply/clear/is_armed fail without changing the mock's recorded
+ * state (D5a: a failing probe must be reproducible so the daemon's "cannot
+ * verify" path, not just its apply/clear paths, has test coverage). The
  * mock backend never touches the system. */
 static int mock_fail_requested(void)
 {
@@ -72,6 +74,8 @@ static mw_err mock_armed(const void *ctx, int *out)
 {
     const struct mock_ctx *m = ctx;
 
+    if (mock_fail_requested())
+        return MW_ERR_IO;
     *out = m->armed;
     return MW_OK;
 }
