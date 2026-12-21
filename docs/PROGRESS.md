@@ -178,7 +178,7 @@ Defined by `TestPhase.md` (process authority for this phase). Reports go to `bug
 | C8   | Browser and extension tests                                             | pending     |
 | C9   | Resource and performance                                                | pending     |
 | C10  | Durability                                                              | pending     |
-| C11  | Privacy and egress audit                                                | pending     |
+| C11  | Privacy and egress audit                                                | confirmed   |
 | C12  | Real-host staged test                                                   | pending     |
 | D1   | IPC contract, single source of truth                                    | pending     |
 | D2   | Connection lifecycle in the UI                                          | pending     |
