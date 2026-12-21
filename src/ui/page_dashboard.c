@@ -221,6 +221,38 @@ static int kill_switch_unverified(const char *killswitch,
            has(fw_truth) && strcmp(fw_truth, "unknown") == 0;
 }
 
+/* D5b: maps the daemon's dns_truth field (present only when a takeover was
+ * requested, see main.c reply_status) to the same label text already used
+ * by the Settings -> DNS tab for the identical four values, so the dashboard
+ * and Settings never show different wording for the same state. Returns
+ * NULL when dns_truth is absent/empty -- the caller must then skip the card
+ * entirely (DESIGN 5.2: only for data the daemon reported). An unrecognized
+ * non-empty value falls back to the "ok" wording rather than hiding the
+ * card, consistent with the dns_tab() Settings page (page_settings.c) doing
+ * the same for forward compatibility with a daemon reporting a state this
+ * build does not know yet. Pure function so it can be unit tested without a
+ * CUI context. */
+static const char *dns_truth_label(const char *dns_truth)
+{
+    if (!has(dns_truth))
+        return NULL;
+    if (strcmp(dns_truth, "rollback_failed") == 0)
+        return text.dns_state_rollback_failed;
+    if (strcmp(dns_truth, "partial") == 0)
+        return text.dns_state_partial;
+    if (strcmp(dns_truth, "degraded") == 0)
+        return text.dns_state_degraded;
+    return text.dns_state_ok;
+}
+
+/* D5b: true for any dns_truth value other than "ok" -- degraded, partial and
+ * rollback_failed are all "do not trust this as confidently protected",
+ * same as kill_switch_unverified's warning gate above. */
+static int dns_truth_warning(const char *dns_truth)
+{
+    return has(dns_truth) && strcmp(dns_truth, "ok") != 0;
+}
+
 /* Maps a hero state to its colors, icon, word and animation gates. Kept
  * separate from draw_dashboard so the gating rules (DESIGN 5.3: only
  * Protected animates freely, only Blocked pulses) can be pinned by a test
@@ -279,6 +311,7 @@ void draw_dashboard(cui_ctx *ui, const char *socket_path,
     const mw_json_obj *status = &dashboard->status;
     const char *ip, *country, *region, *city, *timezone, *killswitch;
     const char *fw_truth;
+    const char *dns_truth;
     const char *expected;
     uint64_t tunnel = 0, pause_seconds = 0, panic = 0, since = 0;
     int have_pause, can_resume;
@@ -304,6 +337,10 @@ void draw_dashboard(cui_ctx *ui, const char *socket_path,
      * state machine believes it is armed (see test_daemon_controls.c D5).
      * "unknown" means the probe itself failed, not that rules are absent. */
     fw_truth = mw_json_str(status, "fw_truth");
+    /* D5b: present only when a DNS takeover was requested (main.c
+     * reply_status); its value is the same ok/degraded/partial/
+     * rollback_failed state dns-settings/dns-error already report. */
+    dns_truth = mw_json_str(status, "dns_truth");
     state = hero_state_of(dashboard->connected, killswitch);
     have_pause = mw_json_uint(status, "pause_seconds", &pause_seconds) != 0;
     explain(why, sizeof why, state, pause_seconds, have_pause);
@@ -471,6 +508,21 @@ void draw_dashboard(cui_ctx *ui, const char *socket_path,
                            unverified
                                ? cui_color_of(ui, CUI_COLOR_WARNING)
                                : cui_color_of(ui, CUI_COLOR_TEXT_SECONDARY));
+                }
+                {
+                    /* D5b: shown only when the daemon reported dns_truth,
+                     * i.e. only when a DNS takeover was requested (DESIGN
+                     * 5.2). Degraded/partial/rollback_failed all warn; the
+                     * wording matches the Settings -> DNS tab exactly. */
+                    const char *dns_label = dns_truth_label(dns_truth);
+
+                    if (dns_label)
+                        metric(ui, CUI_ICON_GLOBE, text.dns_truth_metric_label,
+                               dns_label, "",
+                               dns_truth_warning(dns_truth)
+                                   ? cui_color_of(ui, CUI_COLOR_WARNING)
+                                   : cui_color_of(ui,
+                                                 CUI_COLOR_TEXT_SECONDARY));
                 }
                 if (since) {
                     char since_value[48];

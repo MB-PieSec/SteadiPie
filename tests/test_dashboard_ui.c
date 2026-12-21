@@ -73,6 +73,32 @@ int main(void)
     CHECK(kill_switch_unverified("paused-by-user", "unknown") == 0);
     CHECK(kill_switch_unverified("init", "unknown") == 0);
 
+    /* D5b: the dashboard's DNS takeover card must only appear when the
+     * daemon actually reported dns_truth (a takeover was requested, see
+     * main.c reply_status) and must word each state exactly like the
+     * Settings -> DNS tab's existing takeover_state ladder
+     * (page_settings.c dns_tab), so the two surfaces never disagree. */
+    CHECK(dns_truth_label(NULL) == NULL);
+    CHECK(dns_truth_label("") == NULL);
+    CHECK(dns_truth_label("ok") == text.dns_state_ok);
+    CHECK(dns_truth_label("degraded") == text.dns_state_degraded);
+    CHECK(dns_truth_label("partial") == text.dns_state_partial);
+    CHECK(dns_truth_label("rollback_failed") ==
+          text.dns_state_rollback_failed);
+    /* An unrecognized value still gets a card (forward-compat with a newer
+     * daemon), worded as "ok" rather than silently vanishing. */
+    CHECK(dns_truth_label("some-future-state") == text.dns_state_ok);
+
+    /* Only "ok" is confident; everything else, including a value this
+     * build does not recognize, must warn rather than stay silent. */
+    CHECK(dns_truth_warning("ok") == 0);
+    CHECK(dns_truth_warning("degraded") == 1);
+    CHECK(dns_truth_warning("partial") == 1);
+    CHECK(dns_truth_warning("rollback_failed") == 1);
+    CHECK(dns_truth_warning("some-future-state") == 1);
+    CHECK(dns_truth_warning(NULL) == 0);
+    CHECK(dns_truth_warning("") == 0);
+
     /* Animation gates (DESIGN 5.3): beam+drift only in Protected, pulse only
      * in Blocked, nothing in Paused/Inactive/Unreachable. */
     check_gates(HERO_PROTECTED, 1, 1, 0);

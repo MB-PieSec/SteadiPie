@@ -415,6 +415,11 @@ typedef struct ui_strings {
      * detail, since an unconfirmed armed state is the more important thing
      * for the user to see. */
     const char *kill_switch_unverified;
+    /* D5b: label for the dashboard's DNS takeover metric card. Its value
+     * text reuses the existing dns_state_ok/degraded/partial/rollback_failed
+     * strings already defined above for the Settings -> DNS tab, so only the
+     * card's own label needs a new string. */
+    const char *dns_truth_metric_label;
 } ui_strings;
 
 extern const ui_strings text;

@@ -404,5 +404,6 @@ const ui_strings text = {
     "System DNS takeover: %s; resolv.conf %d, NetworkManager %d, resolved %d, listener %d",
     "Last DNS error: %s",
     "Active listener state: %s",
-    "Firewall check failed - this armed state is unconfirmed"
+    "Firewall check failed - this armed state is unconfirmed",
+    "DNS Takeover"
 };

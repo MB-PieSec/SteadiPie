@@ -363,6 +363,12 @@ static void dns_status_view(const struct daemon *d, struct dns_status_view *v)
                   v->resolved_state == 2 || v->resolved_state == 3);
 }
 
+/* D5b: forward declaration so reply_status (defined earlier in the file) can
+ * report the same honest takeover state the dns-settings/dns-error replies
+ * already use; the function body stays where it was, next to its other DNS
+ * reply callers. */
+static const char *dns_takeover_state_name(const struct dns_status_view *v);
+
 static void dns_set_error(struct daemon *d, const char *fmt, ...)
 {
     va_list ap;
@@ -1080,6 +1086,32 @@ static void reply_status(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
                 used += (size_t)n;
             }
         }
+    }
+
+    /* D5b DNS takeover truth check: the same honest signal dns-settings and
+     * dns-error already expose (dns_takeover_state_name over dns_status_view,
+     * see the D5a fw_truth precedent above), now also riding along on the
+     * ordinary status poll the dashboard already does -- so a DNS takeover
+     * problem is visible without opening Settings -> DNS or running the leak
+     * self-test. Only emitted when a takeover was actually requested, so its
+     * mere presence on the dashboard already means "this applies to you"
+     * (DESIGN 5.2: cards only for data the daemon reported). This reuses the
+     * daemon's own last-apply bookkeeping (dns_status_view), the same source
+     * dns-settings/dns-error already trust; it is not a fresh re-probe of the
+     * live resolv.conf/NetworkManager/resolvectl state on every poll -- doing
+     * that would add real IO/exec to every status request and is a bigger
+     * architectural step needing its own sign-off (see completion report). */
+    if (d->dns_takeover) {
+        struct dns_status_view dv;
+
+        dns_status_view(d, &dv);
+        n = snprintf(buf + used, sizeof buf - used, ",\"dns_truth\":\"%s\"",
+                     dns_takeover_state_name(&dv));
+        if (n < 0 || (size_t)n >= sizeof buf - used) {
+            reply_error(d, conn, id, "status reply too large");
+            return;
+        }
+        used += (size_t)n;
     }
 
     /* Reputation rides along so the dashboard can warn about a flagged IP

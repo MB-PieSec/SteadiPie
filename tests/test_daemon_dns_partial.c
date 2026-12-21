@@ -123,6 +123,14 @@ static int dns_settings(const char *socket_path, mw_json_obj *reply)
                      reply);
 }
 
+/* D5b: the ordinary status poll the dashboard already does. Used to confirm
+ * its new "dns_truth" field tracks dns-settings' "takeover_state" exactly,
+ * and is absent entirely when no takeover was ever requested. */
+static int daemon_status(const char *socket_path, mw_json_obj *reply)
+{
+    return send_json(socket_path, "{\"id\":9,\"cmd\":\"status\"}", 9, reply);
+}
+
 static int set_dns(const char *socket_path, int enabled, int takeover,
                    const char *listen, const char *upstream, mw_json_obj *reply)
 {
@@ -340,6 +348,10 @@ static void test_startup_clean_rollback(void)
     active = mw_json_str(&reply, "active_config");
     MW_CHECK(active && strstr(active, "127.0.0.1:9") != NULL);
     MW_CHECK(file_contains(p.nm, "original nm"));
+    /* D5b: the ordinary status poll must carry the same honest signal,
+     * not only the dedicated dns-settings reply. */
+    MW_CHECK(daemon_status(p.socket, &reply) == 1);
+    MW_CHECK_STR(mw_json_str(&reply, "dns_truth"), "degraded");
     MW_CHECK(rmdir(p.resolv) == 0);
     MW_CHECK(write_text_file(p.resolv, "nameserver 192.0.2.53\n", 0644));
     MW_CHECK(set_dns(p.socket, 1, 1, "127.0.0.1:53", "127.0.0.1:10", &reply) ==
@@ -415,6 +427,11 @@ static void test_startup_rollback_failure(void)
     MW_CHECK_STR(mw_json_str(&reply, "takeover_state"), "rollback_failed");
     MW_CHECK(mw_json_str(&reply, "last_error") &&
              mw_json_str(&reply, "last_error")[0] != '\0');
+    /* D5b: a rollback failure -- the daemon's own "I genuinely don't know
+     * the real state anymore" signal -- must reach the ordinary status
+     * poll too, not only someone who opens Settings -> DNS. */
+    MW_CHECK(daemon_status(p.socket, &reply) == 1);
+    MW_CHECK_STR(mw_json_str(&reply, "dns_truth"), "rollback_failed");
     MW_CHECK(set_dns(p.socket, 0, 0, "", "", &reply) == 1);
     MW_CHECK(dns_settings(p.socket, &reply) == 1);
     MW_CHECK(get_uint(&reply, "requested_takeover", 0));
@@ -422,6 +439,11 @@ static void test_startup_rollback_failure(void)
     MW_CHECK(get_uint(&reply, "nm_state", 0));
     MW_CHECK_STR(mw_json_str(&reply, "takeover_state"), "ok");
     MW_CHECK_STR(mw_json_str(&reply, "last_error"), "");
+    /* D5b: once takeover is turned off, dns_truth must disappear from the
+     * status poll entirely rather than keep reporting a stale "ok" --
+     * absence is itself the honest signal that no takeover applies. */
+    MW_CHECK(daemon_status(p.socket, &reply) == 1);
+    MW_CHECK(mw_json_str(&reply, "dns_truth") == NULL);
     MW_CHECK(stop_daemon(pid));
     MW_CHECK(rmdir(p.resolv) == 0);
     (void)write_text_file(p.resolv, "nameserver 192.0.2.53\n", 0644);
