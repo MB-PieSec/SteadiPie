@@ -52,3 +52,10 @@ mw_err mw_fw_is_armed(const mw_fw_backend *fw, int *armed)
         return MW_ERR_INVALID;
     return fw->ops->armed(fw->ctx, armed);
 }
+
+mw_err mw_fw_read_live(const mw_fw_backend *fw, char *out, size_t cap)
+{
+    if (!fw || !out || cap == 0)
+        return MW_ERR_INVALID;
+    return fw->ops->read_live(fw->ctx, out, cap);
+}

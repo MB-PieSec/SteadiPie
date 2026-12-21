@@ -1144,6 +1144,25 @@ static void reply_status(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
         used += (size_t)n;
     }
 
+    /* D5d-2 truth check: independent live-ruleset check, mirroring the
+     * fw_truth/dns_truth/tz_truth precedent -- see mw_ksctl_ruleset_truth().
+     * Only emitted when a kill-switch ruleset is actually supposed to be
+     * installed right now, so its mere presence means "this applies to you"
+     * (DESIGN 5.2), same convention as dns_truth/tz_truth above. */
+    {
+        const char *ruleset_truth = mw_ksctl_ruleset_truth(&d->ksctl);
+
+        if (ruleset_truth) {
+            n = snprintf(buf + used, sizeof buf - used,
+                         ",\"ruleset_truth\":\"%s\"", ruleset_truth);
+            if (n < 0 || (size_t)n >= sizeof buf - used) {
+                reply_error(d, conn, id, "status reply too large");
+                return;
+            }
+            used += (size_t)n;
+        }
+    }
+
     /* Reputation rides along so the dashboard can warn about a flagged IP
      * without another round trip. The detail is the server's first line,
      * already sanitized when stored; it is escaped again here. */

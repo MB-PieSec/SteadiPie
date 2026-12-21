@@ -185,6 +185,22 @@ int mw_ksctl_rules_applied(const mw_ksctl *c);
  * cfg.pin_count == 0. False for NULL. */
 int mw_ksctl_pin_blocked(const mw_ksctl *c);
 
+/* D5d-2: independent live-ruleset check, mirroring the fw_truth/dns_truth/
+ * tz_truth precedent (BUG-133, D5a-D5c): never trusts c->applied/
+ * c->rules_applied alone. Reads the backend's actually installed ruleset
+ * (mw_fw_read_live), parses it (mw_nft_parse_live), and diffs the three
+ * facts the parser recognizes (exempt interfaces, pins, LAN-accept
+ * presence) against c->cfg. Returns "match", "mismatch", or "unknown" (a
+ * read or parse failure -- never guesses). Returns NULL when neither the
+ * blocking nor the armed-baseline ruleset is currently supposed to be
+ * installed, counting a pending resync target as the logical installed
+ * state, so its mere
+ * presence on the dashboard means "this applies to you" (DESIGN 5.2),
+ * matching dns_truth/tz_truth's own "only when relevant" convention. NULL
+ * for a NULL c or a NULL/fw-less c as well, and for a backend whose
+ * read_live reports MW_ERR_UNSUPPORTED (e.g. WFP). */
+const char *mw_ksctl_ruleset_truth(const mw_ksctl *c);
+
 mw_ks_state mw_ksctl_state(const mw_ksctl *c);
 
 /* 1 while the blocking ruleset is applied (the daemon must not silently

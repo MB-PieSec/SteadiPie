@@ -281,6 +281,33 @@ static int tz_truth_warning(const char *tz_truth)
     return has(tz_truth) && strcmp(tz_truth, "match") != 0;
 }
 
+/* D5d-2: maps the daemon's ruleset_truth field (present only when a
+ * kill-switch ruleset is currently supposed to be installed, see main.c
+ * reply_status / mw_ksctl_ruleset_truth) to label text. Reuses the
+ * tz_state_* strings -- "match"/"mismatch"/"unknown" mean the identical
+ * thing for either card (an independent live read agrees, disagrees, or
+ * could not be taken), so only the metric label differs between them.
+ * Returns NULL when ruleset_truth is absent/empty -- the caller must then
+ * skip the card entirely (DESIGN 5.2). Same forward-compat fallback as
+ * dns_truth_label/tz_truth_label for a value this build does not know yet. */
+static const char *ruleset_truth_label(const char *ruleset_truth)
+{
+    if (!has(ruleset_truth))
+        return NULL;
+    if (strcmp(ruleset_truth, "unknown") == 0)
+        return text.tz_state_unknown;
+    if (strcmp(ruleset_truth, "mismatch") == 0)
+        return text.tz_state_mismatch;
+    return text.tz_state_match;
+}
+
+/* D5d-2: true for any ruleset_truth value other than "match", same gating
+ * convention as tz_truth_warning. */
+static int ruleset_truth_warning(const char *ruleset_truth)
+{
+    return has(ruleset_truth) && strcmp(ruleset_truth, "match") != 0;
+}
+
 /* Maps a hero state to its colors, icon, word and animation gates. Kept
  * separate from draw_dashboard so the gating rules (DESIGN 5.3: only
  * Protected animates freely, only Blocked pulses) can be pinned by a test
@@ -341,6 +368,7 @@ void draw_dashboard(cui_ctx *ui, const char *socket_path,
     const char *fw_truth;
     const char *dns_truth;
     const char *tz_truth;
+    const char *ruleset_truth;
     const char *expected;
     uint64_t tunnel = 0, pause_seconds = 0, panic = 0, since = 0;
     int have_pause, can_resume;
@@ -374,6 +402,11 @@ void draw_dashboard(cui_ctx *ui, const char *socket_path,
      * (main.c reply_status); match/mismatch/unknown against an independent
      * live read of the timezone backend. */
     tz_truth = mw_json_str(status, "tz_truth");
+    /* D5d-2: present only when a kill-switch ruleset (blocked or
+     * armed-baseline) is currently supposed to be installed (main.c
+     * reply_status, mw_ksctl_ruleset_truth); match/mismatch/unknown against
+     * an independent live read of the installed nft table. */
+    ruleset_truth = mw_json_str(status, "ruleset_truth");
     state = hero_state_of(dashboard->connected, killswitch);
     have_pause = mw_json_uint(status, "pause_seconds", &pause_seconds) != 0;
     explain(why, sizeof why, state, pause_seconds, have_pause);
@@ -569,6 +602,24 @@ void draw_dashboard(cui_ctx *ui, const char *socket_path,
                         metric(ui, CUI_ICON_CLOCK, text.tz_truth_metric_label,
                                tz_label, "",
                                tz_truth_warning(tz_truth)
+                                   ? cui_color_of(ui, CUI_COLOR_WARNING)
+                                   : cui_color_of(ui,
+                                                 CUI_COLOR_TEXT_SECONDARY));
+                }
+                {
+                    /* D5d-2: shown only when the daemon reported
+                     * ruleset_truth, i.e. only when a kill-switch ruleset is
+                     * currently supposed to be installed (DESIGN 5.2).
+                     * Mismatch and unknown both warn, same as the fw/dns/tz
+                     * truth cards above. */
+                    const char *ruleset_label =
+                        ruleset_truth_label(ruleset_truth);
+
+                    if (ruleset_label)
+                        metric(ui, CUI_ICON_SHIELD,
+                               text.ruleset_truth_metric_label,
+                               ruleset_label, "",
+                               ruleset_truth_warning(ruleset_truth)
                                    ? cui_color_of(ui, CUI_COLOR_WARNING)
                                    : cui_color_of(ui,
                                                  CUI_COLOR_TEXT_SECONDARY));

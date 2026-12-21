@@ -430,6 +430,17 @@ typedef struct ui_strings {
     const char *tz_state_match;
     const char *tz_state_mismatch;
     const char *tz_state_unknown;
+    /* D5d-2: label and value wording for the dashboard's ruleset-integrity
+     * metric card (main.c reply_status ruleset_truth, mw_ksctl_ruleset_truth),
+     * shown only when a kill-switch ruleset (blocked or armed-baseline) is
+     * currently supposed to be installed. "match" is the confident state;
+     * "mismatch" means an independent live read of the installed nft table
+     * disagrees with the configured exempt interfaces, pins, or LAN accept
+     * (something else changed it); "unknown" means the live read or parse
+     * itself failed. Reuses the tz_state_* wording values at the call site
+     * rather than duplicating them, since the three states mean the same
+     * thing for either card; only the metric label itself differs. */
+    const char *ruleset_truth_metric_label;
 } ui_strings;
 
 extern const ui_strings text;

@@ -119,6 +119,24 @@ int main(void)
     CHECK(tz_truth_warning(NULL) == 0);
     CHECK(tz_truth_warning("") == 0);
 
+    /* D5d-2: the dashboard's kill-switch-ruleset integrity card behaves the
+     * same way for ruleset_truth, reusing the tz_state_* wording. */
+    CHECK(ruleset_truth_label(NULL) == NULL);
+    CHECK(ruleset_truth_label("") == NULL);
+    CHECK(ruleset_truth_label("match") == text.tz_state_match);
+    CHECK(ruleset_truth_label("mismatch") == text.tz_state_mismatch);
+    CHECK(ruleset_truth_label("unknown") == text.tz_state_unknown);
+    /* Unrecognized non-empty value falls back to "match" wording, same
+     * forward-compat convention as tz_truth_label. */
+    CHECK(ruleset_truth_label("some-future-state") == text.tz_state_match);
+
+    CHECK(ruleset_truth_warning("match") == 0);
+    CHECK(ruleset_truth_warning("mismatch") == 1);
+    CHECK(ruleset_truth_warning("unknown") == 1);
+    CHECK(ruleset_truth_warning("some-future-state") == 1);
+    CHECK(ruleset_truth_warning(NULL) == 0);
+    CHECK(ruleset_truth_warning("") == 0);
+
     /* Animation gates (DESIGN 5.3): beam+drift only in Protected, pulse only
      * in Blocked, nothing in Paused/Inactive/Unreachable. */
     check_gates(HERO_PROTECTED, 1, 1, 0);

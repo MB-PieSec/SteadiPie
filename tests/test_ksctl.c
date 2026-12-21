@@ -1,6 +1,7 @@
 #include "mw_test.h"
 #include <mw/ksctl.h>
 #include "../src/fw/fw_internal.h"
+#include <stdlib.h>
 #include <string.h>
 
 static mw_public_ip ip_of(const char *text)
@@ -56,6 +57,13 @@ struct rec_fw {
     int fail_applies; /* mutate last then fail this many applies */
     int fail_clears; /* fail this many clears; mutate first if requested */
     int mutate_clear_fail; /* clear last before returning a failed clear */
+    /* D5d-2: when non-empty, rec_read_live() returns this instead of last,
+     * simulating something outside the app having changed the installed
+     * ruleset. When fail_read_live is set, rec_read_live() fails instead,
+     * simulating a probe failure (BUG-133 precedent). */
+    char live_override[REC_MAX];
+    int fail_read_live;
+    int unsupported_read_live;
 };
 
 static mw_err rec_apply(void *ctx, const char *ruleset)
@@ -107,8 +115,29 @@ static void rec_destroy(void *ctx)
     (void)ctx;
 }
 
+/* D5d-2: echoes back the fake backend's own recorded last-applied text, so
+ * existing tests that never touch mw_ksctl_ruleset_truth() keep seeing a
+ * backend that is trivially in sync with itself. */
+static mw_err rec_read_live(const void *ctx, char *out, size_t cap)
+{
+    const struct rec_fw *r = ctx;
+    const char *src;
+    size_t len;
+
+    if (r->fail_read_live)
+        return MW_ERR_IO;
+    if (r->unsupported_read_live)
+        return MW_ERR_UNSUPPORTED;
+    src = r->live_override[0] != '\0' ? r->live_override : r->last;
+    len = strlen(src);
+    if (len >= cap)
+        return MW_ERR_IO;
+    memcpy(out, src, len + 1);
+    return MW_OK;
+}
+
 static const mw_fw_ops rec_ops = {
-    "record", rec_apply, rec_clear, rec_armed, rec_destroy
+    "record", rec_apply, rec_clear, rec_armed, rec_read_live, rec_destroy
 };
 
 /* Build a disabled-controller failed-re-enable state: stale state kind 0..2
@@ -1930,5 +1959,139 @@ int main(void)
     mw_fw_close(fw3);
     mw_fw_close(fw2);
     mw_fw_close(fw);
+
+    /* D5d-2: mw_ksctl_ruleset_truth() -- never trusts applied/rules_applied
+     * alone, diffs an independent live read against cfg. */
+    {
+        mw_fw_backend *fw6 = NULL;
+        /* Stack-allocated, like every other rec_fw instance in this file --
+         * rec_destroy() is deliberately a no-op (ctx is never heap-owned by
+         * mw_fw_close() here), so this must not be calloc'd or it leaks. */
+        struct rec_fw rec6_storage;
+        struct rec_fw *rec6 = &rec6_storage;
+        mw_ksctl ctl6;
+        mw_ks_result obs6;
+        mw_nft_config cfg6;
+        mw_nft_config other6;
+        mw_public_ip expected6 = ip_of("203.0.113.9");
+        char other_text[REC_MAX];
+
+        memset(&ctl6, 0, sizeof ctl6);
+        /* Not yet initialized: no ruleset is supposed to be installed at
+         * all, so this must say nothing, not "unknown". */
+        MW_CHECK(mw_ksctl_ruleset_truth(&ctl6) == NULL);
+        MW_CHECK(mw_ksctl_ruleset_truth(NULL) == NULL);
+
+        memset(&cfg6, 0, sizeof cfg6);
+        MW_CHECK(mw_nft_pin_parse("203.0.113.9:51820", &cfg6.pins[0]) ==
+                 MW_OK);
+        cfg6.pin_count = 1;
+        MW_CHECK(mw_nft_ifname_valid("tun0"));
+        memcpy(cfg6.exempt[0], "tun0", 5);
+        cfg6.exempt_count = 1;
+
+        memset(rec6, 0, sizeof *rec6);
+        MW_CHECK(mw_fw_open("mock", &fw6) == MW_OK);
+        free(fw6->ctx);
+        fw6->ops = &rec_ops;
+        fw6->ctx = rec6;
+
+        MW_CHECK(mw_ksctl_init(&ctl6, fw6, &cfg6, &expected6, 0) == MW_OK);
+        gw_match_pin(&ctl6);
+
+        /* The blocking ruleset is installed at init (fail-closed INIT), and
+         * the fake backend's read_live() echoes back exactly what was
+         * applied by default -- an independent read agreeing with itself. */
+        MW_CHECK(mw_ksctl_applied(&ctl6) == 1);
+        MW_CHECK(strcmp(mw_ksctl_ruleset_truth(&ctl6), "match") == 0);
+
+        /* Something else changed the live table: render a different
+         * ruleset (an extra exempt interface) and make read_live() return
+         * that text instead of what was actually applied. */
+        memset(&other6, 0, sizeof other6);
+        MW_CHECK(mw_nft_pin_parse("203.0.113.9:51820", &other6.pins[0]) ==
+                 MW_OK);
+        other6.pin_count = 1;
+        memcpy(other6.exempt[0], "tun0", 5);
+        memcpy(other6.exempt[1], "eth9", 5);
+        other6.exempt_count = 2;
+        MW_CHECK(mw_nft_ruleset(&other6, other_text, sizeof other_text) ==
+                 MW_OK);
+        memcpy(rec6->live_override, other_text, strlen(other_text) + 1);
+        MW_CHECK(strcmp(mw_ksctl_ruleset_truth(&ctl6), "mismatch") == 0);
+
+        /* Arm the baseline (rules_applied path) and check the same truth
+         * semantics; then flip LAN and pin facts to exercise those mismatch
+         * branches too. */
+        rec6->live_override[0] = '\0';
+        MW_CHECK(mw_ksctl_observe(&ctl6, &expected6, 1, &obs6) == MW_OK);
+        MW_CHECK(mw_ksctl_state(&ctl6) == MW_KS_ARMED_OK);
+        MW_CHECK(mw_ksctl_rules_applied(&ctl6) == 1);
+        MW_CHECK(strcmp(mw_ksctl_ruleset_truth(&ctl6), "match") == 0);
+
+        memset(&other6, 0, sizeof other6);
+        MW_CHECK(mw_nft_pin_parse("203.0.113.9:51820", &other6.pins[0]) ==
+                 MW_OK);
+        other6.pin_count = 1;
+        memcpy(other6.exempt[0], "tun0", 5);
+        other6.exempt_count = 1;
+        other6.allow_lan = 1;
+        MW_CHECK(mw_nft_ruleset_armed(&other6, "", other_text,
+                                      sizeof other_text) == MW_OK);
+        memcpy(rec6->live_override, other_text, strlen(other_text) + 1);
+        MW_CHECK(strcmp(mw_ksctl_ruleset_truth(&ctl6), "mismatch") == 0);
+
+        memset(&other6, 0, sizeof other6);
+        MW_CHECK(mw_nft_pin_parse("203.0.113.9:51821", &other6.pins[0]) ==
+                 MW_OK);
+        other6.pin_count = 1;
+        memcpy(other6.exempt[0], "tun0", 5);
+        other6.exempt_count = 1;
+        MW_CHECK(mw_nft_ruleset_armed(&other6, "", other_text,
+                                      sizeof other_text) == MW_OK);
+        memcpy(rec6->live_override, other_text, strlen(other_text) + 1);
+        MW_CHECK(strcmp(mw_ksctl_ruleset_truth(&ctl6), "mismatch") == 0);
+        rec6->live_override[0] = '\0';
+
+        /* A live read that cannot be confidently recognized as this
+         * product's table (mw_nft_parse_live() leaves parsed == 0) must
+         * report "unknown", never guess a match or mismatch. */
+        memcpy(rec6->live_override, "not an nft table at all\n", 25);
+        MW_CHECK(strcmp(mw_ksctl_ruleset_truth(&ctl6), "unknown") == 0);
+
+        /* A read/probe failure itself (BUG-133 precedent: tool missing,
+         * permission, transient failure) must also report "unknown", never
+         * be treated as an absent or matching ruleset. */
+        rec6->live_override[0] = '\0';
+        rec6->fail_read_live = 1;
+        MW_CHECK(strcmp(mw_ksctl_ruleset_truth(&ctl6), "unknown") == 0);
+        rec6->fail_read_live = 0;
+
+        /* Backends without a text live read (e.g. WFP) report unsupported:
+         * hide the card rather than claiming unknown/mismatch. */
+        rec6->unsupported_read_live = 1;
+        MW_CHECK(mw_ksctl_ruleset_truth(&ctl6) == NULL);
+        rec6->unsupported_read_live = 0;
+
+        /* A pending resync target still counts as a ruleset that is supposed
+         * to be installed even when applied/rules_applied were cleared by a
+         * failed restore. */
+        MW_CHECK(mw_nft_ruleset(&cfg6, other_text, sizeof other_text) ==
+                 MW_OK);
+        memcpy(rec6->live_override, other_text, strlen(other_text) + 1);
+        ctl6.applied = 0;
+        ctl6.rules_applied = 0;
+        ctl6.resync_pending = 1;
+        ctl6.resync_target = MW_KS_RESYNC_BLOCKED;
+        MW_CHECK(mw_ksctl_ruleset_truth(&ctl6) != NULL);
+        MW_CHECK(strcmp(mw_ksctl_ruleset_truth(&ctl6), "match") == 0);
+        ctl6.resync_target = MW_KS_RESYNC_CLEAR;
+        MW_CHECK(mw_ksctl_ruleset_truth(&ctl6) == NULL);
+        ctl6.resync_pending = 0;
+        rec6->live_override[0] = '\0';
+
+        mw_fw_close(fw6);
+    }
+
     return mw_test_failures ? 1 : 0;
 }

@@ -266,6 +266,21 @@ static mw_err nft_armed(const void *ctx, int *out)
     return MW_OK;
 }
 
+/* D5d-2: captures the actually-installed table via a read-only `nft -s list
+ * table inet <slug>`, independent of nft_armed()'s presence-only probe. The
+ * `-s` flag asks for stateless output; mw_nft_parse_live() only looks for
+ * specific recognized line shapes and ignores the rest. Never applies,
+ * clears, or otherwise mutates anything -- this is a list, not a
+ * transaction. */
+static mw_err nft_read_live(const void *ctx, char *out, size_t cap)
+{
+    char *argv[] = {"nft", "-s", "list", "table", "inet",
+                    (char *)MW_PRODUCT_SLUG, NULL};
+
+    (void)ctx;
+    return run_nft_capture(argv, out, cap);
+}
+
 static void nft_destroy(void *ctx)
 {
     free(ctx);
@@ -276,6 +291,7 @@ static const mw_fw_ops nft_ops = {
     nft_apply,
     nft_clear,
     nft_armed,
+    nft_read_live,
     nft_destroy,
 };
 

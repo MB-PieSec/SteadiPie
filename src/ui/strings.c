@@ -409,5 +409,6 @@ const ui_strings text = {
     "Timezone Check",
     "Verified",
     "Changed outside the app",
-    "Could not verify"
+    "Could not verify",
+    "Firewall Rules"
 };

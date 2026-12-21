@@ -2,6 +2,7 @@
 #define MW_FW_INTERNAL_H
 
 #include <mw/fw.h>
+#include <stddef.h>
 
 /* Backend interface. Each backend owns ctx and is single-threaded, like the
  * daemon that drives it. destroy() releases ctx; mw_fw_close frees the
@@ -11,6 +12,8 @@ typedef struct mw_fw_ops {
     mw_err (*apply)(void *ctx, const char *ruleset);
     mw_err (*clear)(void *ctx);
     mw_err (*armed)(const void *ctx, int *out);
+    /* D5d-2: see mw_fw_read_live(). Read-only. */
+    mw_err (*read_live)(const void *ctx, char *out, size_t cap);
     void (*destroy)(void *ctx);
 } mw_fw_ops;
 

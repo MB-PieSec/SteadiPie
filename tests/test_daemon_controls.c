@@ -4220,6 +4220,107 @@ int main(int argc, char **argv)
             (void)unsetenv("MW_TZ_MOCK_FAIL_FILE");
     }
 
+    /* D5d-2: the daemon's status IPC must expose the independent live-ruleset
+     * check (ruleset_truth), not just trust its own applied flags. Uses the
+     * mock firewall backend plus MW_FW_MOCK_LIVE_FILE so this never touches
+     * real nftables. */
+    {
+        char d5d_sock[256], d5d_log[256], d5d_cfg[256], d5d_live[256];
+        char text[4096];
+        const char *old_live = getenv("MW_FW_MOCK_LIVE_FILE");
+        char old_live_val[256] = "";
+        int had_live = old_live != NULL;
+        pid_t d5dpid;
+        int wst3 = 0;
+        FILE *lfp;
+        mw_nft_config cfg;
+        mw_json_obj reply;
+        const char *truth;
+
+        if (old_live)
+            (void)snprintf(old_live_val, sizeof old_live_val, "%s", old_live);
+        MW_CHECK(snprintf(d5d_sock, sizeof d5d_sock, "%s/d5d.sock", dir) > 0);
+        MW_CHECK(snprintf(d5d_log, sizeof d5d_log, "%s/d5d.log", dir) > 0);
+        MW_CHECK(snprintf(d5d_cfg, sizeof d5d_cfg, "%s/d5d.conf", dir) > 0);
+        MW_CHECK(snprintf(d5d_live, sizeof d5d_live, "%s/d5d.live", dir) > 0);
+        (void)unlink(profiles_path);
+        (void)unlink(rules_path);
+        (void)unlink(apps_path);
+        (void)unlink(history_path);
+        (void)unlink(d5d_sock);
+        (void)unlink(d5d_log);
+        (void)unlink(d5d_cfg);
+        (void)unlink(d5d_live);
+        /* Seed the fake live table with the same blocked ruleset the daemon
+         * installs at INIT (empty config). */
+        memset(&cfg, 0, sizeof cfg);
+        MW_CHECK(mw_nft_ruleset(&cfg, text, sizeof text) == MW_OK);
+        lfp = fopen(d5d_live, "w");
+        MW_CHECK(lfp != NULL);
+        if (lfp) {
+            MW_CHECK(fputs(text, lfp) >= 0);
+            MW_CHECK(fclose(lfp) == 0);
+        }
+        MW_CHECK(setenv("MW_FW_MOCK_LIVE_FILE", d5d_live, 1) == 0);
+        d5dpid = fork();
+        if (d5dpid == 0) {
+            execl(MW_DAEMON_PATH, MW_DAEMON_PATH, "--socket", d5d_sock,
+                  "--log", d5d_log, "--profiles", profiles_path, "--rules",
+                  rules_path, "--apps", apps_path, "--history", history_path,
+                  "--config", d5d_cfg, "--kill-switch", "--expect-ip",
+                  "198.51.100.42", "--auto-resume", "0", "--fw-backend",
+                  "mock", (char *)NULL);
+            _exit(127);
+        }
+        MW_CHECK(d5dpid > 0);
+        if (d5dpid > 0) {
+            MW_CHECK(wait_listen(d5d_sock));
+            MW_CHECK(status(d5d_sock, &reply) == 1);
+            truth = mw_json_str(&reply, "ruleset_truth");
+            MW_CHECK_STR(truth, "match");
+
+            /* Something outside the app changes the live table: one extra
+             * exempt interface compared to cfg -> mismatch. */
+            memset(&cfg, 0, sizeof cfg);
+            MW_CHECK(mw_nft_ifname_valid("eth9"));
+            memcpy(cfg.exempt[0], "eth9", 5);
+            cfg.exempt_count = 1;
+            MW_CHECK(mw_nft_ruleset(&cfg, text, sizeof text) == MW_OK);
+            lfp = fopen(d5d_live, "w");
+            MW_CHECK(lfp != NULL);
+            if (lfp) {
+                MW_CHECK(fputs(text, lfp) >= 0);
+                MW_CHECK(fclose(lfp) == 0);
+            }
+            MW_CHECK(status(d5d_sock, &reply) == 1);
+            truth = mw_json_str(&reply, "ruleset_truth");
+            MW_CHECK_STR(truth, "mismatch");
+
+            /* Unrecognized live text -> unknown, never a guessed match. */
+            lfp = fopen(d5d_live, "w");
+            MW_CHECK(lfp != NULL);
+            if (lfp) {
+                MW_CHECK(fputs("not an nft table\n", lfp) >= 0);
+                MW_CHECK(fclose(lfp) == 0);
+            }
+            MW_CHECK(status(d5d_sock, &reply) == 1);
+            truth = mw_json_str(&reply, "ruleset_truth");
+            MW_CHECK_STR(truth, "unknown");
+
+            (void)kill(d5dpid, SIGTERM);
+            MW_CHECK(waitpid(d5dpid, &wst3, 0) == d5dpid);
+            MW_CHECK(WIFEXITED(wst3) && WEXITSTATUS(wst3) == 0);
+        }
+        (void)unlink(d5d_sock);
+        (void)unlink(d5d_log);
+        (void)unlink(d5d_cfg);
+        (void)unlink(d5d_live);
+        if (had_live)
+            (void)setenv("MW_FW_MOCK_LIVE_FILE", old_live_val, 1);
+        else
+            (void)unsetenv("MW_FW_MOCK_LIVE_FILE");
+    }
+
 cleanup_outer:
     (void)unlink(socket_path);
     (void)unlink(log_path);

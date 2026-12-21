@@ -35,6 +35,14 @@ static const char fake_nft[] =
     "    done < \"$2\"\n"
     "  fi\n"
     "} >> \"$MW_FAKE_NFT_LOG\"\n"
+    "if [ \"$1\" = \"-s\" ]; then\n"
+    "  if [ \"${MW_FAKE_LIVE_LONG:-0}\" = \"1\" ]; then\n"
+    "    i=0; while [ \"$i\" -lt 5000 ]; do printf 'x'; i=$((i + 1)); done\n"
+    "  else\n"
+    "    printf '%s' \"${MW_FAKE_LIVE_OUTPUT:-}\"\n"
+    "  fi\n"
+    "  exit \"${MW_FAKE_LIVE_EXIT:-0}\"\n"
+    "fi\n"
     "if [ \"$1\" = \"list\" ]; then\n"
     "  if [ \"$2\" = \"tables\" ]; then\n"
     "    printf '%s\\n' \"${MW_FAKE_TABLES_OUTPUT:-table inet filter}\"\n"
@@ -266,6 +274,39 @@ int main(void)
         MW_CHECK(rc == MW_ERR_PARSE && armed == 0);
         MW_CHECK(unsetenv("MW_FAKE_TABLES_OUTPUT") == 0);
         MW_CHECK(setenv("MW_FAKE_LIST_TABLES_EXIT", "0", 1) == 0);
+    }
+
+    /* D5d-2: read_live() captures the read-only `nft -s list table inet
+     * <slug>` output (argv order verified), errors on overflow/failure, and
+     * maps missing nft to NOTFOUND. */
+    {
+        char live[4096];
+        const char *fixture =
+            "table inet " MW_PRODUCT_SLUG " {\n"
+            "    chain output {\n"
+            "        type filter hook output priority 0; policy drop;\n"
+            "    }\n"
+            "}\n";
+
+        unlink(LOG_PATH);
+        MW_CHECK(setenv("MW_FAKE_LIVE_OUTPUT", fixture, 1) == 0);
+        MW_CHECK(mw_fw_read_live(fw, live, sizeof live) == MW_OK);
+        MW_CHECK_STR(live, fixture);
+        slurp(LOG_PATH, log, sizeof log);
+        MW_CHECK_STR(log, "ARG -s\nARG list\nARG table\nARG inet\nARG "
+                          MW_PRODUCT_SLUG "\n");
+        MW_CHECK(mw_fw_read_live(fw, live, 8) == MW_ERR_IO);
+
+        MW_CHECK(setenv("MW_FAKE_LIVE_LONG", "1", 1) == 0);
+        MW_CHECK(mw_fw_read_live(fw, live, sizeof live) == MW_ERR_IO);
+        MW_CHECK(unsetenv("MW_FAKE_LIVE_LONG") == 0);
+
+        MW_CHECK(setenv("MW_FAKE_LIVE_EXIT", "1", 1) == 0);
+        MW_CHECK(mw_fw_read_live(fw, live, sizeof live) == MW_ERR_IO);
+        MW_CHECK(setenv("MW_FAKE_LIVE_EXIT", "127", 1) == 0);
+        MW_CHECK(mw_fw_read_live(fw, live, sizeof live) == MW_ERR_NOTFOUND);
+        MW_CHECK(unsetenv("MW_FAKE_LIVE_EXIT") == 0);
+        MW_CHECK(unsetenv("MW_FAKE_LIVE_OUTPUT") == 0);
     }
 
     /* No nft on PATH is reported, not silently treated as success. */

@@ -482,6 +482,17 @@ static mw_err wfp_armed(const void *ctx, int *out)
     return MW_ERR_IO;
 }
 
+/* D5d-2: WFP has no text ruleset to read back (and this truth check is
+ * currently nft/mock only); report unsupported so the caller hides the card
+ * instead of claiming a false unknown/mismatch. */
+static mw_err wfp_read_live(const void *ctx, char *out, size_t cap)
+{
+    (void)ctx;
+    (void)out;
+    (void)cap;
+    return MW_ERR_UNSUPPORTED;
+}
+
 static void wfp_destroy(void *ctx)
 {
     struct wfp_ctx *w = ctx;
@@ -496,6 +507,7 @@ static const mw_fw_ops wfp_ops = {
     wfp_apply,
     wfp_clear,
     wfp_armed,
+    wfp_read_live,
     wfp_destroy,
 };
 

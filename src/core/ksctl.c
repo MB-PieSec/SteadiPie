@@ -1,4 +1,6 @@
 #include <mw/ksctl.h>
+#include <arpa/inet.h>
+#include <stdlib.h>
 #include <string.h>
 
 static int same_ip(const mw_public_ip *a, const mw_public_ip *b)
@@ -742,4 +744,137 @@ void mw_ksctl_set_gateway(mw_ksctl *c, const mw_gw_state *gw)
 int mw_ksctl_pin_blocked(const mw_ksctl *c)
 {
     return c ? c->pin_blocked : 0;
+}
+
+/* D5d-2: exempt-interface sets compare as unordered sets, not ordered lists
+ * -- mw_nft_parse_live()'s exempt_count/exempt[] come from a single oifname
+ * set statement whose member order is not part of the contract either
+ * renderer promises to preserve. */
+static int exempt_sets_equal(const mw_nft_config *cfg, const mw_nft_live *live)
+{
+    size_t i, j;
+
+    for (i = 0; i < cfg->exempt_count; i++) {
+        int found = 0;
+
+        for (j = 0; j < live->exempt_count; j++) {
+            if (strcmp(cfg->exempt[i], live->exempt[j]) == 0) {
+                found = 1;
+                break;
+            }
+        }
+        if (!found)
+            return 0;
+    }
+    for (j = 0; j < live->exempt_count; j++) {
+        int found = 0;
+
+        for (i = 0; i < cfg->exempt_count; i++) {
+            if (strcmp(cfg->exempt[i], live->exempt[j]) == 0) {
+                found = 1;
+                break;
+            }
+        }
+        if (!found)
+            return 0;
+    }
+    return 1;
+}
+
+/* D5d-2: compare pin addresses canonically (a valid noncanonical IPv6 text
+ * equals the canonical form live nft prints). */
+static int truth_pin_addr_equal(const char *a, const char *b)
+{
+    unsigned char x[16];
+    unsigned char y[16];
+
+    if (inet_pton(AF_INET, a, x) == 1 && inet_pton(AF_INET, b, y) == 1)
+        return memcmp(x, y, 4) == 0;
+    if (inet_pton(AF_INET6, a, x) == 1 && inet_pton(AF_INET6, b, y) == 1)
+        return memcmp(x, y, 16) == 0;
+    return 0;
+}
+
+/* D5d-2: pin sets likewise compare as unordered sets (ignoring duplicate
+ * config entries, since the parser dedups tcp+udp pairs for one pin), by
+ * canonical address and exact port. */
+static int pin_sets_equal(const mw_nft_config *cfg, const mw_nft_live *live)
+{
+    size_t i, j;
+
+    for (i = 0; i < cfg->pin_count; i++) {
+        int found = 0;
+
+        for (j = 0; j < live->pin_count; j++) {
+            if (cfg->pins[i].port == live->pins[j].port &&
+                truth_pin_addr_equal(cfg->pins[i].addr,
+                                     live->pins[j].addr)) {
+                found = 1;
+                break;
+            }
+        }
+        if (!found)
+            return 0;
+    }
+    for (j = 0; j < live->pin_count; j++) {
+        int found = 0;
+
+        for (i = 0; i < cfg->pin_count; i++) {
+            if (cfg->pins[i].port == live->pins[j].port &&
+                truth_pin_addr_equal(cfg->pins[i].addr,
+                                     live->pins[j].addr)) {
+                found = 1;
+                break;
+            }
+        }
+        if (!found)
+            return 0;
+    }
+    return 1;
+}
+
+const char *mw_ksctl_ruleset_truth(const mw_ksctl *c)
+{
+    /* Matches fw_nft.c's own `nft -s list table` capture buffer sizing
+     * (BUG-133 precedent: a real table listing can be large with counters,
+     * many pins/exemptions, and user cgroup rules embedded). */
+    static const size_t cap = 65536;
+    char *buf;
+    mw_nft_live live;
+    mw_err rc;
+    const char *result;
+
+    if (!c || !c->fw)
+        return NULL;
+    {
+        int logical_applied, logical_rules;
+
+        logical_snapshot_flags(c, &logical_applied, &logical_rules);
+        if (!logical_applied && !logical_rules)
+            return NULL;
+    }
+    buf = malloc(cap);
+    if (!buf)
+        return "unknown";
+    rc = mw_fw_read_live(c->fw, buf, cap);
+    if (rc == MW_ERR_UNSUPPORTED) {
+        free(buf);
+        return NULL;
+    }
+    if (rc != MW_OK) {
+        free(buf);
+        return "unknown";
+    }
+    rc = mw_nft_parse_live(buf, &live);
+    free(buf);
+    if (rc != MW_OK || !live.parsed)
+        return "unknown";
+    if (live.allow_lan != c->cfg.allow_lan)
+        return "mismatch";
+    if (!exempt_sets_equal(&c->cfg, &live))
+        return "mismatch";
+    if (!pin_sets_equal(&c->cfg, &live))
+        return "mismatch";
+    result = "match";
+    return result;
 }

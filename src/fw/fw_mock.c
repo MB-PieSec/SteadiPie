@@ -1,6 +1,7 @@
 #include "fw_internal.h"
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
 
 /* Records what was asked of it and enforces the same contract a real backend
@@ -9,6 +10,14 @@ struct mock_ctx {
     int armed;
     unsigned applies;
     unsigned clears;
+    /* D5d-2: malloc'd copy of the last successfully applied ruleset text, or
+     * NULL after a clear/before any apply. This is what read_live() returns
+     * by default, standing in for "the live installed table happens to
+     * match what we last applied" -- a test can override it via
+     * MW_FW_MOCK_LIVE_FILE below to simulate something else having changed
+     * it (the same drift tz_mock.c's MW_TZ_MOCK_FILE already simulates for
+     * timezone). */
+    char *last_ruleset;
 };
 
 /* Test fault injection for daemon firewall transactions: when the named file
@@ -47,11 +56,22 @@ static mw_err mock_dump_state(const char *content)
 static mw_err mock_apply(void *ctx, const char *ruleset)
 {
     struct mock_ctx *m = ctx;
+    char *copy;
+    size_t len;
 
     if (mock_fail_requested())
         return MW_ERR_IO;
     if (mock_dump_state(ruleset) != MW_OK)
         return MW_ERR_IO;
+    /* Manual copy instead of strdup(): strdup is POSIX, not C99, and this
+     * project builds strict C99 (AGENTS.md Sec. 3). */
+    len = strlen(ruleset);
+    copy = malloc(len + 1);
+    if (!copy)
+        return MW_ERR_NOMEM;
+    memcpy(copy, ruleset, len + 1);
+    free(m->last_ruleset);
+    m->last_ruleset = copy;
     m->applies++;
     m->armed = 1;
     return MW_OK;
@@ -65,6 +85,8 @@ static mw_err mock_clear(void *ctx)
         return MW_ERR_IO;
     if (mock_dump_state("") != MW_OK)
         return MW_ERR_IO;
+    free(m->last_ruleset);
+    m->last_ruleset = NULL;
     m->clears++;
     m->armed = 0;
     return MW_OK;
@@ -80,8 +102,64 @@ static mw_err mock_armed(const void *ctx, int *out)
     return MW_OK;
 }
 
+/* D5d-2: returns the mock's notion of the live installed ruleset text. When
+ * MW_FW_MOCK_LIVE_FILE names a nonempty path, its content is returned
+ * verbatim instead -- a test can rewrite that file to simulate something
+ * outside the app changing the installed table, the same convention
+ * tz_mock.c uses for an independently-settable "live" value. Otherwise
+ * returns the last successfully applied ruleset (or an empty table text
+ * when nothing has been applied), mirroring a real backend that is in sync
+ * with what it was told to apply. Shares the same fault-injection file as
+ * apply/clear/armed: a real backend's list/read can fail for the identical
+ * reasons (tool missing, permission, transient failure). */
+static mw_err mock_read_live(const void *ctx, char *out, size_t cap)
+{
+    const struct mock_ctx *m = ctx;
+    const char *live_path = getenv("MW_FW_MOCK_LIVE_FILE");
+    const char *text;
+    size_t len;
+
+    if (mock_fail_requested())
+        return MW_ERR_IO;
+    if (live_path && live_path[0] != '\0') {
+        FILE *fp = fopen(live_path, "r");
+        size_t n;
+        int overflow = 0;
+
+        if (!fp)
+            return MW_ERR_IO;
+        n = fread(out, 1, cap - 1, fp);
+        if (ferror(fp)) {
+            (void)fclose(fp);
+            return MW_ERR_IO;
+        }
+        if (n == cap - 1) {
+            int c = fgetc(fp);
+
+            if (c != EOF)
+                overflow = 1;
+            else if (ferror(fp))
+                overflow = 1;
+        }
+        if (fclose(fp) != 0 || overflow)
+            return MW_ERR_IO;
+        out[n] = '\0';
+        return MW_OK;
+    }
+    text = m->last_ruleset ? m->last_ruleset : "";
+    len = strlen(text);
+    if (len >= cap)
+        return MW_ERR_IO;
+    memcpy(out, text, len + 1);
+    return MW_OK;
+}
+
 static void mock_destroy(void *ctx)
 {
+    struct mock_ctx *m = ctx;
+
+    if (m)
+        free(m->last_ruleset);
     free(ctx);
 }
 
@@ -90,6 +168,7 @@ static const mw_fw_ops mock_ops = {
     mock_apply,
     mock_clear,
     mock_armed,
+    mock_read_live,
     mock_destroy,
 };
 

@@ -2,6 +2,7 @@
 #define MW_FW_H
 
 #include <mw/err.h>
+#include <stddef.h>
 
 /* Firewall backends apply a complete ruleset atomically: callers generate the
  * text, and a backend replaces its own state in one step. Nothing is ever
@@ -31,5 +32,14 @@ mw_err mw_fw_clear(mw_fw_backend *fw);
  * product ruleset is installed. Probe/tool errors (nft missing, permission or
  * execution failure) are returned as errors and must not be treated as 0. */
 mw_err mw_fw_is_armed(const mw_fw_backend *fw, int *armed);
+
+/* D5d-2: captures the backend's actual installed ruleset text, independent
+ * of what apply()/is_armed() believe -- the same "never trust our own belief
+ * blindly" precedent as mw_fw_is_armed() (BUG-133) and the fw_truth/
+ * dns_truth/tz_truth checks. Read-only: never applies, clears, or otherwise
+ * changes anything. Probe/tool errors (nft missing, permission or execution
+ * failure, output too large for cap) are returned as errors and must not be
+ * treated as an empty/absent ruleset. */
+mw_err mw_fw_read_live(const mw_fw_backend *fw, char *out, size_t cap);
 
 #endif /* MW_FW_H */
