@@ -438,5 +438,330 @@ int main(void)
         }
     }
 
+    /* D5d-1: pure parser for live-ruleset facts (no I/O). Primary fixtures
+     * are round-tripped through our own renderer, since no real `nft list`
+     * capture has been taken from this host (none has been run here -- see
+     * the D5d-1 completion report for why that matters). Hand-written
+     * fixtures separately exercise the fail-closed paths directly. */
+    {
+        mw_nft_config lcfg;
+        mw_nft_live live;
+        char text[4096];
+
+        /* Empty config, nothing to report but still a recognizable table. */
+        memset(&lcfg, 0, sizeof lcfg);
+        MW_CHECK(mw_nft_ruleset(&lcfg, text, sizeof text) == MW_OK);
+        MW_CHECK(mw_nft_parse_live(text, &live) == MW_OK);
+        MW_CHECK(live.parsed == 1);
+        MW_CHECK(live.exempt_count == 0);
+        MW_CHECK(live.pin_count == 0);
+        MW_CHECK(live.allow_lan == 0);
+
+        /* Real canonical nft output prints the filter priority symbolically
+         * ("priority filter"); that must parse identically to our renderer's
+         * "priority 0", while a non-drop policy must fail closed. */
+        MW_CHECK(mw_nft_parse_live(
+                     "table inet " MW_PRODUCT_SLUG " {\n"
+                     "    chain output {\n"
+                     "        type filter hook output priority filter;"
+                     " policy drop;\n"
+                     "        oifname \"lo\" accept\n"
+                     "    }\n"
+                     "}\n",
+                     &live) == MW_OK);
+        MW_CHECK(live.parsed == 1);
+        MW_CHECK(live.exempt_count == 0);
+        MW_CHECK(mw_nft_parse_live(
+                     "table inet " MW_PRODUCT_SLUG " {\n"
+                     "    chain output {\n"
+                     "        type filter hook output priority filter;"
+                     " policy accept;\n"
+                     "    }\n"
+                     "}\n",
+                     &live) == MW_OK);
+        MW_CHECK(live.parsed == 0);
+
+        /* Exempt interfaces, two pins (v4 + v6), and LAN -- armed baseline,
+         * so pins/exempt/LAN all render together with empty user rules. */
+        memset(&lcfg, 0, sizeof lcfg);
+        lcfg.allow_lan = 1;
+        lcfg.exempt_count = 2;
+        strcpy(lcfg.exempt[0], "eth0");
+        strcpy(lcfg.exempt[1], "docker0");
+        lcfg.pin_count = 2;
+        strcpy(lcfg.pins[0].addr, "203.0.113.9");
+        lcfg.pins[0].port = 51820;
+        strcpy(lcfg.pins[1].addr, "2001:db8::1");
+        lcfg.pins[1].port = 443;
+        MW_CHECK(mw_nft_ruleset_armed(&lcfg, "", text, sizeof text) == MW_OK);
+        MW_CHECK(mw_nft_parse_live(text, &live) == MW_OK);
+        MW_CHECK(live.parsed == 1);
+        MW_CHECK(live.allow_lan == 1);
+        MW_CHECK(live.exempt_count == 2);
+        MW_CHECK_STR(live.exempt[0], "eth0");
+        MW_CHECK_STR(live.exempt[1], "docker0");
+        MW_CHECK(live.pin_count == 2);
+        MW_CHECK_STR(live.pins[0].addr, "203.0.113.9");
+        MW_CHECK(live.pins[0].port == 51820);
+        MW_CHECK_STR(live.pins[1].addr, "2001:db8::1");
+        MW_CHECK(live.pins[1].port == 443);
+
+        /* The blocked ruleset renders the same three facts too. */
+        MW_CHECK(mw_nft_ruleset(&lcfg, text, sizeof text) == MW_OK);
+        MW_CHECK(mw_nft_parse_live(text, &live) == MW_OK);
+        MW_CHECK(live.parsed == 1);
+        MW_CHECK(live.allow_lan == 1);
+        MW_CHECK(live.exempt_count == 2);
+        MW_CHECK(live.pin_count == 2);
+
+        /* Fail-closed paths: never guess. */
+        MW_CHECK(mw_nft_parse_live(NULL, &live) == MW_ERR_INVALID);
+        MW_CHECK(mw_nft_parse_live(text, NULL) == MW_ERR_INVALID);
+
+        MW_CHECK(mw_nft_parse_live("", &live) == MW_OK);
+        MW_CHECK(live.parsed == 0);
+
+        MW_CHECK(mw_nft_parse_live("just some unrelated text\n", &live) ==
+                 MW_OK);
+        MW_CHECK(live.parsed == 0);
+
+        /* Header present but chain header missing. */
+        MW_CHECK(mw_nft_parse_live(
+                     "table inet " MW_PRODUCT_SLUG " {\n"
+                     "    oifname \"lo\" accept\n"
+                     "}\n",
+                     &live) == MW_OK);
+        MW_CHECK(live.parsed == 0);
+
+        /* Policy line missing: a chain without the default-drop policy must
+         * not parse as this product's kill-switch table. */
+        MW_CHECK(mw_nft_parse_live(
+                     "table inet " MW_PRODUCT_SLUG " {\n"
+                     "    chain output {\n"
+                     "        oifname \"lo\" accept\n"
+                     "    }\n"
+                     "}\n",
+                     &live) == MW_OK);
+        MW_CHECK(live.parsed == 0);
+
+        /* An extra single-name interface allow is recorded as exempt, not
+         * silently skipped, so an extra wg0 allow cannot hide. "lo" alone
+         * remains boilerplate. */
+        MW_CHECK(mw_nft_parse_live(
+                     "table inet " MW_PRODUCT_SLUG " {\n"
+                     "    chain output {\n"
+                     "        type filter hook output priority 0;"
+                     " policy drop;\n"
+                     "        oifname \"lo\" accept\n"
+                     "        oifname \"wg0\" accept\n"
+                     "    }\n"
+                     "}\n",
+                     &live) == MW_OK);
+        MW_CHECK(live.parsed == 1);
+        MW_CHECK(live.exempt_count == 1);
+        MW_CHECK_STR(live.exempt[0], "wg0");
+
+        /* Truncated exempt set (missing closing brace/accept). */
+        MW_CHECK(mw_nft_parse_live(
+                     "table inet " MW_PRODUCT_SLUG " {\n"
+                     "    chain output {\n"
+                     "        oifname { \"eth0\", \"docker0\"\n"
+                     "    }\n"
+                     "}\n",
+                     &live) == MW_OK);
+        MW_CHECK(live.parsed == 0);
+
+        /* Pin line with an invalid address never becomes a false pin. */
+        MW_CHECK(mw_nft_parse_live(
+                     "table inet " MW_PRODUCT_SLUG " {\n"
+                     "    chain output {\n"
+                     "        ip daddr not-an-address tcp dport 51820"
+                     " accept\n"
+                     "    }\n"
+                     "}\n",
+                     &live) == MW_OK);
+        MW_CHECK(live.parsed == 0);
+
+        /* Address-family mismatch: an IPv6 literal under the v4 "ip"
+         * keyword must not be accepted as a valid pin. */
+        MW_CHECK(mw_nft_parse_live(
+                     "table inet " MW_PRODUCT_SLUG " {\n"
+                     "    chain output {\n"
+                     "        ip daddr 2001:db8::1 tcp dport 443 accept\n"
+                     "    }\n"
+                     "}\n",
+                     &live) == MW_OK);
+        MW_CHECK(live.parsed == 0);
+
+        /* Pin line with an out-of-range port. */
+        MW_CHECK(mw_nft_parse_live(
+                     "table inet " MW_PRODUCT_SLUG " {\n"
+                     "    chain output {\n"
+                     "        ip daddr 203.0.113.9 tcp dport 70000"
+                     " accept\n"
+                     "    }\n"
+                     "}\n",
+                     &live) == MW_OK);
+        MW_CHECK(live.parsed == 0);
+
+        /* Pin line with a non-numeric port. */
+        MW_CHECK(mw_nft_parse_live(
+                     "table inet " MW_PRODUCT_SLUG " {\n"
+                     "    chain output {\n"
+                     "        ip daddr 203.0.113.9 tcp dport abc"
+                     " accept\n"
+                     "    }\n"
+                     "}\n",
+                     &live) == MW_OK);
+        MW_CHECK(live.parsed == 0);
+
+        /* Single-sided LAN block (only the ipv4 half) is inconsistent, not
+         * a confident \"LAN not allowed\". */
+        MW_CHECK(mw_nft_parse_live(
+                     "table inet " MW_PRODUCT_SLUG " {\n"
+                     "    chain output {\n"
+                     "        ip daddr { 10.0.0.0/8, 172.16.0.0/12,"
+                     " 192.168.0.0/16 } accept\n"
+                     "    }\n"
+                     "}\n",
+                     &live) == MW_OK);
+        MW_CHECK(live.parsed == 0);
+
+        /* Single-sided LAN block (only the ipv6 half). */
+        MW_CHECK(mw_nft_parse_live(
+                     "table inet " MW_PRODUCT_SLUG " {\n"
+                     "    chain output {\n"
+                     "        ip6 daddr { fc00::/7, fe80::/10 } accept\n"
+                     "    }\n"
+                     "}\n",
+                     &live) == MW_OK);
+        MW_CHECK(live.parsed == 0);
+
+        /* More exempt names than MW_NFT_MAX_EXEMPT in one set. */
+        {
+            char big[4096];
+            size_t i, used = 0;
+            int n;
+
+            n = snprintf(big, sizeof big,
+                         "table inet " MW_PRODUCT_SLUG " {\n"
+                         "    chain output {\n"
+                         "        oifname { ");
+            used = (size_t)n;
+            for (i = 0; i < MW_NFT_MAX_EXEMPT + 1; i++) {
+                n = snprintf(big + used, sizeof big - used, "%s\"if%zu\"",
+                             i > 0 ? ", " : "", i);
+                used += (size_t)n;
+            }
+            n = snprintf(big + used, sizeof big - used,
+                         " } accept\n    }\n}\n");
+            used += (size_t)n;
+            MW_CHECK(used < sizeof big);
+            MW_CHECK(mw_nft_parse_live(big, &live) == MW_OK);
+            MW_CHECK(live.parsed == 0);
+        }
+
+        /* More distinct pins than MW_NFT_MAX_PINS. */
+        {
+            char big[4096];
+            size_t i, used = 0;
+            int n;
+
+            n = snprintf(big, sizeof big,
+                         "table inet " MW_PRODUCT_SLUG " {\n"
+                         "    chain output {\n");
+            used = (size_t)n;
+            for (i = 0; i < MW_NFT_MAX_PINS + 1; i++) {
+                n = snprintf(big + used, sizeof big - used,
+                             "        ip daddr 203.0.113.%zu tcp dport 51820"
+                             " accept\n",
+                             i + 1);
+                used += (size_t)n;
+            }
+            n = snprintf(big + used, sizeof big - used, "    }\n}\n");
+            used += (size_t)n;
+            MW_CHECK(used < sizeof big);
+            MW_CHECK(mw_nft_parse_live(big, &live) == MW_OK);
+            MW_CHECK(live.parsed == 0);
+        }
+
+        /* Two exempt-set lines merge into one set; the second does not wipe
+         * the first. */
+        MW_CHECK(mw_nft_parse_live(
+                     "table inet " MW_PRODUCT_SLUG " {\n"
+                     "    chain output {\n"
+                     "        type filter hook output priority 0;"
+                     " policy drop;\n"
+                     "        oifname { \"eth0\" } accept\n"
+                     "        oifname { \"docker0\" } accept\n"
+                     "    }\n"
+                     "}\n",
+                     &live) == MW_OK);
+        MW_CHECK(live.parsed == 1);
+        MW_CHECK(live.exempt_count == 2);
+        MW_CHECK_STR(live.exempt[0], "eth0");
+        MW_CHECK_STR(live.exempt[1], "docker0");
+
+        /* A tcp line and a udp line for the SAME addr+port collapse into one
+         * pin, not two. */
+        MW_CHECK(mw_nft_parse_live(
+                     "table inet " MW_PRODUCT_SLUG " {\n"
+                     "    chain output {\n"
+                     "        type filter hook output priority 0;"
+                     " policy drop;\n"
+                     "        ip daddr 203.0.113.9 tcp dport 51820"
+                     " accept\n"
+                     "        ip daddr 203.0.113.9 udp dport 51820"
+                     " accept\n"
+                     "    }\n"
+                     "}\n",
+                     &live) == MW_OK);
+        MW_CHECK(live.parsed == 1);
+        MW_CHECK(live.pin_count == 1);
+        MW_CHECK_STR(live.pins[0].addr, "203.0.113.9");
+        MW_CHECK(live.pins[0].port == 51820);
+
+        /* Two DIFFERENT pins (different ports) are not conflated. */
+        MW_CHECK(mw_nft_parse_live(
+                     "table inet " MW_PRODUCT_SLUG " {\n"
+                     "    chain output {\n"
+                     "        type filter hook output priority 0;"
+                     " policy drop;\n"
+                     "        ip daddr 203.0.113.9 tcp dport 51820"
+                     " accept\n"
+                     "        ip daddr 203.0.113.9 tcp dport 443"
+                     " accept\n"
+                     "    }\n"
+                     "}\n",
+                     &live) == MW_OK);
+        MW_CHECK(live.parsed == 1);
+        MW_CHECK(live.pin_count == 2);
+
+        /* A near-miss line that looks almost like the exempt-set pattern but
+         * is missing the trailing " accept" must not be silently matched. */
+        MW_CHECK(mw_nft_parse_live(
+                     "table inet " MW_PRODUCT_SLUG " {\n"
+                     "    chain output {\n"
+                     "        oifname { \"eth0\" } reject\n"
+                     "    }\n"
+                     "}\n",
+                     &live) == MW_OK);
+        MW_CHECK(live.parsed == 0);
+
+        /* Extra single-interface accept is now parsed as an exempt entry;
+         * malformed single-name syntax fails closed. */
+        MW_CHECK(mw_nft_parse_live(
+                     "table inet " MW_PRODUCT_SLUG " {\n"
+                     "    chain output {\n"
+                     "        type filter hook output priority 0;"
+                     " policy drop;\n"
+                     "        oifname \"lo\" accept\n"
+                     "        oifname \"bad name\" accept\n"
+                     "    }\n"
+                     "}\n",
+                     &live) == MW_OK);
+        MW_CHECK(live.parsed == 0);
+    }
+
     return mw_test_failures ? 1 : 0;
 }

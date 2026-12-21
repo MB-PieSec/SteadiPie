@@ -237,6 +237,326 @@ mw_err mw_nft_ruleset(const mw_nft_config *cfg, char *out, size_t cap)
     return o.full ? MW_ERR_RANGE : MW_OK;
 }
 
+/* D5d-1 pure parser helpers (no I/O): see mw_nft_parse_live below. */
+
+static void nft_line_trim(const char *s, size_t len, const char **out_s,
+                          size_t *out_len)
+{
+    const char *e = s + len;
+
+    while (s < e && (*s == ' ' || *s == '\t' || *s == '\r'))
+        s++;
+    while (e > s && (e[-1] == ' ' || e[-1] == '\t' || e[-1] == '\r'))
+        e--;
+    *out_s = s;
+    *out_len = (size_t)(e - s);
+}
+
+static int nft_line_is(const char *s, size_t len, const char *lit)
+{
+    size_t n = strlen(lit);
+
+    return len == n && memcmp(s, lit, n) == 0;
+}
+
+static int nft_line_starts(const char *s, size_t len, const char *lit)
+{
+    size_t n = strlen(lit);
+
+    return len >= n && memcmp(s, lit, n) == 0;
+}
+
+static int nft_live_add_exempt(mw_nft_live *out, const char *name, size_t n)
+{
+    char tmp[MW_NFT_IFNAME_MAX];
+    size_t i;
+
+    if (n == 0 || n >= MW_NFT_IFNAME_MAX)
+        return -1;
+    memcpy(tmp, name, n);
+    tmp[n] = '\0';
+    if (!mw_nft_ifname_valid(tmp))
+        return -1;
+    for (i = 0; i < out->exempt_count; i++) {
+        if (strcmp(out->exempt[i], tmp) == 0)
+            return 1; /* same interface listed twice: one set member */
+    }
+    if (out->exempt_count >= MW_NFT_MAX_EXEMPT)
+        return -1;
+    memcpy(out->exempt[out->exempt_count], tmp, n + 1);
+    out->exempt_count++;
+    return 1;
+}
+
+/* "oifname { \"a\", \"b\" } accept" -> exempt set. Returns 1 on success, -1
+ * on a recognized-prefix line that fails to parse cleanly. Caller only
+ * invokes this once the "oifname { " prefix already matched. */
+static int nft_parse_exempt(const char *s, size_t len, mw_nft_live *out)
+{
+    static const char pre[] = "oifname { ";
+    static const char suf[] = " } accept";
+    size_t prelen = sizeof pre - 1, suflen = sizeof suf - 1;
+    const char *p, *end;
+    size_t added = 0;
+
+    if (len < prelen + suflen || memcmp(s + len - suflen, suf, suflen) != 0)
+        return -1;
+    p = s + prelen;
+    end = s + len - suflen;
+    while (p < end) {
+        const char *q;
+        size_t n;
+
+        if (*p != '"')
+            return -1;
+        p++;
+        q = memchr(p, '"', (size_t)(end - p));
+        if (!q)
+            return -1;
+        n = (size_t)(q - p);
+        if (nft_live_add_exempt(out, p, n) < 0)
+            return -1;
+        added++;
+        p = q + 1;
+        if (p == end)
+            break;
+        if ((size_t)(end - p) < 2 || p[0] != ',' || p[1] != ' ')
+            return -1;
+        p += 2;
+    }
+    return added > 0 ? 1 : -1;
+}
+
+/* Canonical nft output may serialize a one-member interface set as
+ * `oifname "eth0" accept` instead of braces. "lo" is the renderer's own
+ * loopback boilerplate; any other single-name accept is an allowed interface
+ * and must be recorded so an extra allow cannot hide behind a zero-exempt
+ * config. */
+static int nft_parse_exempt_single(const char *s, size_t len,
+                                   mw_nft_live *out)
+{
+    static const char pre[] = "oifname \"";
+    static const char suf[] = "\" accept";
+    size_t prelen = sizeof pre - 1, suflen = sizeof suf - 1;
+    const char *name;
+    size_t n;
+
+    if (len < prelen + suflen || memcmp(s, pre, prelen) != 0 ||
+        memcmp(s + len - suflen, suf, suflen) != 0)
+        return -1;
+    name = s + prelen;
+    n = len - prelen - suflen;
+    if (n == 2 && memcmp(name, "lo", 2) == 0)
+        return 1;
+    return nft_live_add_exempt(out, name, n);
+}
+
+/* "<kw> daddr <addr> tcp|udp dport <port> accept" -> one pin. kw is "ip" or
+ * "ip6"; the address family must match. Returns 1 on success, -1 on a
+ * recognized-prefix line that fails to parse cleanly. */
+static int nft_parse_pin(const char *s, size_t len, const char *kw,
+                         mw_nft_pin *pin_out)
+{
+    static const char daddr[] = "daddr ";
+    static const char dport[] = "dport ";
+    static const char tail[] = " accept";
+    size_t kwlen = strlen(kw);
+    const char *p = s, *end = s + len;
+    const char *addr_start, *addr_end;
+    char addrbuf[MW_NFT_ADDR_MAX];
+    char numbuf[8];
+    char *numend;
+    unsigned long port;
+    struct in_addr a4;
+    struct in6_addr a6;
+
+    if (len < kwlen + 1 || p[kwlen] != ' ')
+        return -1;
+    p += kwlen + 1;
+    if ((size_t)(end - p) < sizeof daddr - 1 ||
+        memcmp(p, daddr, sizeof daddr - 1) != 0)
+        return -1;
+    p += sizeof daddr - 1;
+    addr_start = p;
+    addr_end = memchr(p, ' ', (size_t)(end - p));
+    if (!addr_end || (size_t)(addr_end - addr_start) == 0 ||
+        (size_t)(addr_end - addr_start) >= sizeof addrbuf)
+        return -1;
+    memcpy(addrbuf, addr_start, (size_t)(addr_end - addr_start));
+    addrbuf[addr_end - addr_start] = '\0';
+    p = addr_end + 1;
+    if ((size_t)(end - p) > 4 && memcmp(p, "tcp ", 4) == 0)
+        p += 4;
+    else if ((size_t)(end - p) > 4 && memcmp(p, "udp ", 4) == 0)
+        p += 4;
+    else
+        return -1;
+    if ((size_t)(end - p) < sizeof dport - 1 ||
+        memcmp(p, dport, sizeof dport - 1) != 0)
+        return -1;
+    p += sizeof dport - 1;
+    {
+        const char *num_end = p;
+
+        while (num_end < end && *num_end >= '0' && *num_end <= '9')
+            num_end++;
+        if (num_end == p || (size_t)(num_end - p) >= sizeof numbuf)
+            return -1;
+        memcpy(numbuf, p, (size_t)(num_end - p));
+        numbuf[num_end - p] = '\0';
+        p = num_end;
+    }
+    if ((size_t)(end - p) != sizeof tail - 1 ||
+        memcmp(p, tail, sizeof tail - 1) != 0)
+        return -1;
+    errno = 0;
+    port = strtoul(numbuf, &numend, 10);
+    if (errno != 0 || *numend != '\0' || port < 1 || port > 65535)
+        return -1;
+    if (strcmp(kw, "ip") == 0) {
+        if (inet_pton(AF_INET, addrbuf, &a4) != 1)
+            return -1;
+    } else {
+        if (inet_pton(AF_INET6, addrbuf, &a6) != 1)
+            return -1;
+    }
+    memcpy(pin_out->addr, addrbuf, strlen(addrbuf) + 1);
+    pin_out->port = (unsigned)port;
+    return 1;
+}
+
+/* Real nft canonical output prints the filter priority symbolically
+ * (`priority filter`), while our renderer writes `priority 0`; both mean the
+ * same output chain with default drop. Any other priority/policy line is a
+ * recognized mismatch and must fail closed. */
+static int nft_line_policy(const char *s, size_t len)
+{
+    static const char pre[] = "type filter hook output priority ";
+    static const char suf[] = "; policy drop;";
+    size_t prelen = sizeof pre - 1, suflen = sizeof suf - 1;
+    size_t midlen;
+    const char *mid;
+
+    if (len < prelen + suflen || memcmp(s, pre, prelen) != 0 ||
+        memcmp(s + len - suflen, suf, suflen) != 0)
+        return 0;
+    mid = s + prelen;
+    midlen = len - prelen - suflen;
+    if ((midlen == 1 && mid[0] == '0') ||
+        (midlen == 6 && memcmp(mid, "filter", 6) == 0))
+        return 1;
+    return 0;
+}
+
+static int nft_live_add_pin(mw_nft_live *out, const mw_nft_pin *pin)
+{
+    size_t i;
+
+    for (i = 0; i < out->pin_count; i++) {
+        if (strcmp(out->pins[i].addr, pin->addr) == 0 &&
+            out->pins[i].port == pin->port)
+            return 1; /* tcp+udp pair for the same pin: already counted */
+    }
+    if (out->pin_count >= MW_NFT_MAX_PINS)
+        return -1;
+    out->pins[out->pin_count] = *pin;
+    out->pin_count++;
+    return 1;
+}
+
+mw_err mw_nft_parse_live(const char *text, mw_nft_live *out)
+{
+    static const char hdr[] = "table inet " MW_PRODUCT_SLUG " {";
+    static const char chain_hdr[] = "chain output {";
+    static const char lan4[] =
+        "ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } accept";
+    static const char lan6[] = "ip6 daddr { fc00::/7, fe80::/10 } accept";
+    const char *p;
+    int found_header = 0, found_chain = 0, found_policy = 0, malformed = 0;
+    int lan_v4 = 0, lan_v6 = 0;
+
+    if (!text || !out)
+        return MW_ERR_INVALID;
+    memset(out, 0, sizeof *out);
+
+    p = text;
+    while (*p != '\0') {
+        const char *raw = p;
+        const char *nl = strchr(p, '\n');
+        size_t rawlen = nl ? (size_t)(nl - raw) : strlen(raw);
+        const char *s;
+        size_t len;
+
+        p = nl ? nl + 1 : raw + rawlen;
+        nft_line_trim(raw, rawlen, &s, &len);
+        if (len == 0)
+            continue;
+
+        if (nft_line_is(s, len, hdr)) {
+            found_header = 1;
+            continue;
+        }
+        if (nft_line_is(s, len, chain_hdr)) {
+            found_chain = 1;
+            continue;
+        }
+        if (nft_line_starts(s, len, "type filter hook output")) {
+            if (nft_line_policy(s, len))
+                found_policy = 1;
+            else
+                malformed = 1;
+            continue;
+        }
+        if (nft_line_is(s, len, lan4)) {
+            lan_v4 = 1;
+            continue;
+        }
+        if (nft_line_is(s, len, lan6)) {
+            lan_v6 = 1;
+            continue;
+        }
+        if (nft_line_starts(s, len, "oifname { ")) {
+            if (nft_parse_exempt(s, len, out) < 0)
+                malformed = 1;
+            continue;
+        }
+        if (nft_line_starts(s, len, "oifname \"")) {
+            if (nft_parse_exempt_single(s, len, out) < 0)
+                malformed = 1;
+            continue;
+        }
+        if (nft_line_starts(s, len, "ip6 daddr ")) {
+            mw_nft_pin pin;
+
+            if (nft_parse_pin(s, len, "ip6", &pin) < 0 ||
+                nft_live_add_pin(out, &pin) < 0)
+                malformed = 1;
+            continue;
+        }
+        if (nft_line_starts(s, len, "ip daddr ")) {
+            mw_nft_pin pin;
+
+            if (nft_parse_pin(s, len, "ip", &pin) < 0 ||
+                nft_live_add_pin(out, &pin) < 0)
+                malformed = 1;
+            continue;
+        }
+        /* Anything else (hook/policy, mark accept, DNS-takeover drops,
+         * tunnel oifname accepts, trailing ipv6 drop, user cgroup lines,
+         * braces) is boilerplate this parser does not need to understand. */
+    }
+
+    if (malformed || !found_header || !found_chain || !found_policy ||
+        lan_v4 != lan_v6) {
+        memset(out, 0, sizeof *out);
+        out->parsed = 0;
+        return MW_OK;
+    }
+    out->parsed = 1;
+    out->allow_lan = lan_v4 && lan_v6;
+    return MW_OK;
+}
+
 mw_err mw_nft_ruleset_armed(const mw_nft_config *cfg, const char *lines,
                             char *out, size_t cap)
 {

@@ -70,4 +70,34 @@ mw_err mw_nft_ruleset(const mw_nft_config *cfg, char *out, size_t cap);
 mw_err mw_nft_ruleset_armed(const mw_nft_config *cfg, const char *lines,
                             char *out, size_t cap);
 
+/* D5d-1: live-ruleset facts extracted by mw_nft_parse_live(), only what the
+ * ruleset-truth check needs. parsed == 0 means the text was not confidently
+ * recognized as this product's table (absent, malformed, or a
+ * recognized-prefix line that failed to parse cleanly) -- callers must
+ * treat that as "unknown", never as "no exempt/pins/lan". */
+typedef struct mw_nft_live {
+    int parsed;
+    int allow_lan;
+    size_t exempt_count;
+    char exempt[MW_NFT_MAX_EXEMPT][MW_NFT_IFNAME_MAX];
+    size_t pin_count;
+    mw_nft_pin pins[MW_NFT_MAX_PINS];
+} mw_nft_live;
+
+/* Parses canonical `nft list table inet <slug>` output (or an equivalent
+ * live-read backend's text) extracting only the exempt-interface set, pin
+ * endpoints, and LAN-accept presence -- the three facts the D5d
+ * ruleset-truth check compares against mw_nft_config. Pure function: no I/O,
+ * never executes anything. Recognizes exactly the fixed line shapes
+ * mw_nft_ruleset()/mw_nft_ruleset_armed() themselves emit for these three
+ * facts (an oifname set, ip/ip6 daddr+dport pin accepts, and the literal LAN
+ * CIDR accept pair); any other line is skipped as boilerplate it does not
+ * need to understand. A recognized-prefix line that fails to parse cleanly,
+ * an inconsistent single-sided LAN block (only the ipv4 or only the ipv6 LAN
+ * line present), or a missing "table inet <slug> {" / "chain output {"
+ * header line leaves out->parsed == 0 -- it never guesses. MW_ERR_INVALID
+ * only for NULL arguments; a parse failure is reported via out->parsed, not
+ * an error return. */
+mw_err mw_nft_parse_live(const char *text, mw_nft_live *out);
+
 #endif /* MW_NFT_RULES_H */
