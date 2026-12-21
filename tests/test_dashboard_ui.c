@@ -99,6 +99,26 @@ int main(void)
     CHECK(dns_truth_warning(NULL) == 0);
     CHECK(dns_truth_warning("") == 0);
 
+    /* D5c: the dashboard's timezone-integrity card must only appear when
+     * the daemon actually reported tz_truth (a change was applied, see
+     * main.c reply_status), worded match/mismatch/unknown. */
+    CHECK(tz_truth_label(NULL) == NULL);
+    CHECK(tz_truth_label("") == NULL);
+    CHECK(tz_truth_label("match") == text.tz_state_match);
+    CHECK(tz_truth_label("mismatch") == text.tz_state_mismatch);
+    CHECK(tz_truth_label("unknown") == text.tz_state_unknown);
+    /* An unrecognized value still gets a card, worded as "match" rather
+     * than silently vanishing (forward-compat, same convention as
+     * dns_truth_label's fallback). */
+    CHECK(tz_truth_label("some-future-state") == text.tz_state_match);
+
+    CHECK(tz_truth_warning("match") == 0);
+    CHECK(tz_truth_warning("mismatch") == 1);
+    CHECK(tz_truth_warning("unknown") == 1);
+    CHECK(tz_truth_warning("some-future-state") == 1);
+    CHECK(tz_truth_warning(NULL) == 0);
+    CHECK(tz_truth_warning("") == 0);
+
     /* Animation gates (DESIGN 5.3): beam+drift only in Protected, pulse only
      * in Blocked, nothing in Paused/Inactive/Unreachable. */
     check_gates(HERO_PROTECTED, 1, 1, 0);

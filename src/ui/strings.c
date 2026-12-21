@@ -405,5 +405,9 @@ const ui_strings text = {
     "Last DNS error: %s",
     "Active listener state: %s",
     "Firewall check failed - this armed state is unconfirmed",
-    "DNS Takeover"
+    "DNS Takeover",
+    "Timezone Check",
+    "Verified",
+    "Changed outside the app",
+    "Could not verify"
 };

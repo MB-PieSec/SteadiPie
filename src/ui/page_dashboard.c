@@ -253,6 +253,34 @@ static int dns_truth_warning(const char *dns_truth)
     return has(dns_truth) && strcmp(dns_truth, "ok") != 0;
 }
 
+/* D5c: maps the daemon's tz_truth field (present only when this daemon has
+ * applied a timezone change, see main.c reply_status) to its label text.
+ * Returns NULL when tz_truth is absent/empty -- the caller must then skip
+ * the card entirely (DESIGN 5.2: only for data the daemon reported). An
+ * unrecognized non-empty value falls back to the "match" wording rather
+ * than silently vanishing, same forward-compat convention as
+ * dns_truth_label. Pure function so it can be unit tested without a CUI
+ * context. */
+static const char *tz_truth_label(const char *tz_truth)
+{
+    if (!has(tz_truth))
+        return NULL;
+    if (strcmp(tz_truth, "unknown") == 0)
+        return text.tz_state_unknown;
+    if (strcmp(tz_truth, "mismatch") == 0)
+        return text.tz_state_mismatch;
+    return text.tz_state_match;
+}
+
+/* D5c: true for any tz_truth value other than "match" -- a live read that
+ * disagrees with what the daemon applied, or one that could not be taken at
+ * all, both mean the dashboard should not show a confident timezone
+ * state. */
+static int tz_truth_warning(const char *tz_truth)
+{
+    return has(tz_truth) && strcmp(tz_truth, "match") != 0;
+}
+
 /* Maps a hero state to its colors, icon, word and animation gates. Kept
  * separate from draw_dashboard so the gating rules (DESIGN 5.3: only
  * Protected animates freely, only Blocked pulses) can be pinned by a test
@@ -312,6 +340,7 @@ void draw_dashboard(cui_ctx *ui, const char *socket_path,
     const char *ip, *country, *region, *city, *timezone, *killswitch;
     const char *fw_truth;
     const char *dns_truth;
+    const char *tz_truth;
     const char *expected;
     uint64_t tunnel = 0, pause_seconds = 0, panic = 0, since = 0;
     int have_pause, can_resume;
@@ -341,6 +370,10 @@ void draw_dashboard(cui_ctx *ui, const char *socket_path,
      * reply_status); its value is the same ok/degraded/partial/
      * rollback_failed state dns-settings/dns-error already report. */
     dns_truth = mw_json_str(status, "dns_truth");
+    /* D5c: present only when this daemon has applied a timezone change
+     * (main.c reply_status); match/mismatch/unknown against an independent
+     * live read of the timezone backend. */
+    tz_truth = mw_json_str(status, "tz_truth");
     state = hero_state_of(dashboard->connected, killswitch);
     have_pause = mw_json_uint(status, "pause_seconds", &pause_seconds) != 0;
     explain(why, sizeof why, state, pause_seconds, have_pause);
@@ -520,6 +553,22 @@ void draw_dashboard(cui_ctx *ui, const char *socket_path,
                         metric(ui, CUI_ICON_GLOBE, text.dns_truth_metric_label,
                                dns_label, "",
                                dns_truth_warning(dns_truth)
+                                   ? cui_color_of(ui, CUI_COLOR_WARNING)
+                                   : cui_color_of(ui,
+                                                 CUI_COLOR_TEXT_SECONDARY));
+                }
+                {
+                    /* D5c: shown only when the daemon reported tz_truth,
+                     * i.e. only when this daemon has applied a timezone
+                     * change (DESIGN 5.2). Mismatch and unknown both warn --
+                     * an independent live read either disagrees with what
+                     * was applied or could not be taken at all. */
+                    const char *tz_label = tz_truth_label(tz_truth);
+
+                    if (tz_label)
+                        metric(ui, CUI_ICON_CLOCK, text.tz_truth_metric_label,
+                               tz_label, "",
+                               tz_truth_warning(tz_truth)
                                    ? cui_color_of(ui, CUI_COLOR_WARNING)
                                    : cui_color_of(ui,
                                                  CUI_COLOR_TEXT_SECONDARY));

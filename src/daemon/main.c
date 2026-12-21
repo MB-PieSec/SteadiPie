@@ -146,6 +146,7 @@ struct daemon {
     int geo_valid;
     const char *fw_backend;
     mw_fw_backend *fw;
+    const char *tz_backend;
     int ks_enabled;
     mw_ksctl ksctl;
     mw_nft_config nft_cfg;
@@ -392,7 +393,8 @@ static void usage(void)
             "[--interval SECONDS] [--geo-url URL] [--geo-db PATH]\n"
             "       %s-daemon --kill-switch --expect-ip IP "
             "[--pin IP:PORT]... [--allow-lan] [--allow-ipv6-tunnel] "
-            "[--auto-resume SEC] [--fw-backend nft|mock] ...\n"
+            "[--auto-resume SEC] [--fw-backend nft|mock] "
+            "[--tz-backend linux|mock] ...\n"
             "       %s-daemon --dns-listen ADDR:PORT"
             " (--dns-upstream ADDR:PORT | --dns-doh HTTPS_URL |"
             " --dns-dot HOST:PORT)"
@@ -1107,6 +1109,34 @@ static void reply_status(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
         dns_status_view(d, &dv);
         n = snprintf(buf + used, sizeof buf - used, ",\"dns_truth\":\"%s\"",
                      dns_takeover_state_name(&dv));
+        if (n < 0 || (size_t)n >= sizeof buf - used) {
+            reply_error(d, conn, id, "status reply too large");
+            return;
+        }
+        used += (size_t)n;
+    }
+
+    /* D5c truth check: when this daemon applied a timezone change, report
+     * whether an independent live read (the same backend->get() tz-status
+     * already uses, see reply_tz_status) still agrees with what it thinks
+     * it applied, mirroring the D5a fw_truth / D5b dns_truth precedent --
+     * the daemon's own belief (d->tz.applied) is never trusted blindly.
+     * "unknown" means the live read itself failed (not that it disagrees);
+     * only emitted when mw_tz_changed() is true, so its mere presence means
+     * "this applies to you" (DESIGN 5.2). */
+    if (mw_tz_changed(&d->tz)) {
+        char live[MW_TZ_ID_MAX] = "";
+        mw_err tz_rc = d->tz.backend && d->tz.backend->get
+                           ? d->tz.backend->get(live, sizeof live)
+                           : MW_ERR_INVALID;
+        const char *tz_truth = tz_rc != MW_OK
+                                    ? "unknown"
+                                    : (strcmp(live, d->tz.applied) == 0
+                                           ? "match"
+                                           : "mismatch");
+
+        n = snprintf(buf + used, sizeof buf - used, ",\"tz_truth\":\"%s\"",
+                     tz_truth);
         if (n < 0 || (size_t)n >= sizeof buf - used) {
             reply_error(d, conn, id, "status reply too large");
             return;
@@ -5588,6 +5618,7 @@ int main(int argc, char **argv)
     d.resolvconf.dir_fd = -1;
     d.check_interval_ms = MW_CHECK_INTERVAL_MS;
     d.fw_backend = "nft";
+    d.tz_backend = "linux";
     d.daemon_euid = geteuid();
     d.ui_theme = 1; /* dark by default (DESIGN §4) */
     (void)snprintf(d.cgroup_root, sizeof d.cgroup_root, "%s",
@@ -5722,6 +5753,8 @@ int main(int argc, char **argv)
             flags_auto_resume = 1;
         } else if (strcmp(argv[i], "--fw-backend") == 0 && i + 1 < argc) {
             d.fw_backend = argv[++i];
+        } else if (strcmp(argv[i], "--tz-backend") == 0 && i + 1 < argc) {
+            d.tz_backend = argv[++i];
         } else if (strcmp(argv[i], "--cgroup-root") == 0 && i + 1 < argc) {
             if (strlen(argv[++i]) >= sizeof d.cgroup_root) {
                 fprintf(stderr, "%s-daemon: --cgroup-root path too long\n",
@@ -6190,7 +6223,9 @@ int main(int argc, char **argv)
      * now in effect as this run's original. When the leftover cannot be
      * restored the current zone is the applied one, so capturing it as the
      * original would poison the undo: changing stays off until it is fixed. */
-    mw_tz_state_init(&d.tz, &mw_tz_backend_linux);
+    mw_tz_state_init(&d.tz, strcmp(d.tz_backend, "mock") == 0
+                                ? &mw_tz_backend_mock
+                                : &mw_tz_backend_linux);
     {
         int restored = 1;
 

@@ -111,6 +111,7 @@ add_library(mw_common STATIC
     src/net/geo.c
     src/net/geodb.c
     src/net/tz_linux.c
+    src/net/tz_mock.c
     src/core/killswitch.c
     src/core/ksctl.c
     src/core/leakcheck.c

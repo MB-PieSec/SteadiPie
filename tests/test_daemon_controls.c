@@ -4066,6 +4066,160 @@ int main(int argc, char **argv)
             (void)unsetenv("MW_FW_MOCK_FAIL_FILE");
     }
 
+    /* D5c: the daemon's own tz_truth field (reply_status) must reflect an
+     * independent live read of the timezone backend, not just the belief
+     * recorded in d->tz.applied -- mirroring the D5a fw_truth precedent,
+     * now for timezone. Uses --tz-backend mock (tz_mock.c) so nothing here
+     * ever touches the real system clock, /etc/localtime or timedatectl;
+     * the mock's "live" file is rewritten directly, out from under the
+     * already-running daemon, to simulate something outside the app
+     * changing the zone. */
+    {
+        char d5c_sock[256], d5c_log[256], d5c_cfg[256];
+        char d5c_file[256], d5c_fail[256];
+        const char *old_file = getenv("MW_TZ_MOCK_FILE");
+        const char *old_fail2 = getenv("MW_TZ_MOCK_FAIL_FILE");
+        char old_file_val[256] = "", old_fail2_val[256] = "";
+        int had_file = old_file != NULL, had_fail2 = old_fail2 != NULL;
+        pid_t d5cpid;
+        int wst2 = 0, ffd2;
+        FILE *mfp;
+        mw_json_obj reply;
+        const char *truth;
+
+        if (old_file)
+            (void)snprintf(old_file_val, sizeof old_file_val, "%s", old_file);
+        if (old_fail2)
+            (void)snprintf(old_fail2_val, sizeof old_fail2_val, "%s",
+                           old_fail2);
+        MW_CHECK(snprintf(d5c_sock, sizeof d5c_sock, "%s/d5c.sock", dir) > 0);
+        MW_CHECK(snprintf(d5c_log, sizeof d5c_log, "%s/d5c.log", dir) > 0);
+        MW_CHECK(snprintf(d5c_cfg, sizeof d5c_cfg, "%s/d5c.conf", dir) > 0);
+        MW_CHECK(snprintf(d5c_file, sizeof d5c_file, "%s/d5c.tz", dir) > 0);
+        MW_CHECK(snprintf(d5c_fail, sizeof d5c_fail, "%s/d5c.fail", dir) > 0);
+        (void)unlink(profiles_path);
+        (void)unlink(rules_path);
+        (void)unlink(apps_path);
+        (void)unlink(history_path);
+        (void)unlink(d5c_sock);
+        (void)unlink(d5c_log);
+        (void)unlink(d5c_cfg);
+        (void)unlink(d5c_file);
+        (void)unlink(d5c_fail);
+        /* Seed the mock's "live" file with the zone that will be applied,
+         * and set both env vars before fork(), same reasoning as D5a: an
+         * env change after exec() never reaches the already-running
+         * child. */
+        mfp = fopen(d5c_file, "w");
+        MW_CHECK(mfp != NULL);
+        if (mfp) {
+            MW_CHECK(fputs("UTC", mfp) >= 0);
+            MW_CHECK(fclose(mfp) == 0);
+        }
+        /* Both env vars before fork(), same reasoning as D5a: a setenv in
+         * this process after exec() never reaches the already-running
+         * child. MW_TZ_MOCK_FAIL_FILE names the fail-file path now but the
+         * file itself is not created yet, so the mock's get() stays healthy
+         * until the file is actually created below -- its existence, not
+         * the env var, is what toggles the fault. */
+        MW_CHECK(setenv("MW_TZ_MOCK_FILE", d5c_file, 1) == 0);
+        MW_CHECK(setenv("MW_TZ_MOCK_FAIL_FILE", d5c_fail, 1) == 0);
+
+        d5cpid = fork();
+        if (d5cpid == 0) {
+            execl(MW_DAEMON_PATH, MW_DAEMON_PATH, "--socket", d5c_sock,
+                  "--log", d5c_log, "--profiles", profiles_path, "--rules",
+                  rules_path, "--apps", apps_path, "--history", history_path,
+                  "--config", d5c_cfg, "--tz-backend", "mock",
+                  (char *)NULL);
+            _exit(127);
+        }
+        MW_CHECK(d5cpid > 0);
+        if (d5cpid > 0) {
+            MW_CHECK(wait_listen(d5c_sock));
+
+            /* Nothing applied yet: tz_truth must be absent from status. */
+            MW_CHECK(status(d5c_sock, &reply) == 1);
+            truth = mw_json_str(&reply, "tz_truth");
+            MW_CHECK(truth == NULL);
+
+            /* Apply the same zone the mock already reports as live: an
+             * honest "match". */
+            MW_CHECK(send_json(d5c_sock,
+                               "{\"id\":23,\"cmd\":\"tz-set\","
+                               "\"zone\":\"UTC\"}",
+                               23, &reply) == 1);
+            MW_CHECK(status(d5c_sock, &reply) == 1);
+            truth = mw_json_str(&reply, "tz_truth");
+            MW_CHECK_STR(truth, "match");
+
+            /* Something outside the app rewrites the mock's "live" file
+             * directly, out from under the already-running daemon: the
+             * daemon's belief (applied="UTC") now disagrees with an
+             * independent live read, and tz_truth must say so. */
+            mfp = fopen(d5c_file, "w");
+            MW_CHECK(mfp != NULL);
+            if (mfp) {
+                MW_CHECK(fputs("Europe/London", mfp) >= 0);
+                MW_CHECK(fclose(mfp) == 0);
+            }
+            MW_CHECK(status(d5c_sock, &reply) == 1);
+            truth = mw_json_str(&reply, "tz_truth");
+            MW_CHECK_STR(truth, "mismatch");
+
+            /* The live read itself now fails: tz_truth must say "unknown",
+             * never fall back to a confident match or mismatch. */
+            ffd2 = open(d5c_fail, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+            MW_CHECK(ffd2 >= 0);
+            if (ffd2 >= 0)
+                MW_CHECK(close(ffd2) == 0);
+            MW_CHECK(status(d5c_sock, &reply) == 1);
+            truth = mw_json_str(&reply, "tz_truth");
+            MW_CHECK_STR(truth, "unknown");
+
+            /* Recovery (mirrors D5a): once the live read works again and
+             * agrees with what was applied, truth follows it back. Two
+             * things to undo, not one: the fault file (so get() succeeds
+             * at all) and the "live" zone itself, which the mismatch step
+             * above deliberately left at "Europe/London" -- without
+             * putting it back to the applied "UTC", get() would succeed
+             * but still disagree, still reporting "mismatch". Clearing the
+             * fault before shutdown also matters for its own sake here --
+             * tz_mock_set() checks the same fault file as tz_mock_get(),
+             * so leaving it in place would make the daemon's real
+             * shutdown-time timezone revert fail for real instead of
+             * exercising the clean-shutdown path this test is meant to
+             * cover. */
+            (void)unlink(d5c_fail);
+            mfp = fopen(d5c_file, "w");
+            MW_CHECK(mfp != NULL);
+            if (mfp) {
+                MW_CHECK(fputs("UTC", mfp) >= 0);
+                MW_CHECK(fclose(mfp) == 0);
+            }
+            MW_CHECK(status(d5c_sock, &reply) == 1);
+            truth = mw_json_str(&reply, "tz_truth");
+            MW_CHECK_STR(truth, "match");
+
+            (void)kill(d5cpid, SIGTERM);
+            MW_CHECK(waitpid(d5cpid, &wst2, 0) == d5cpid);
+            MW_CHECK(WIFEXITED(wst2) && WEXITSTATUS(wst2) == 0);
+        }
+        (void)unlink(d5c_sock);
+        (void)unlink(d5c_log);
+        (void)unlink(d5c_cfg);
+        (void)unlink(d5c_file);
+        (void)unlink(d5c_fail);
+        if (had_file)
+            (void)setenv("MW_TZ_MOCK_FILE", old_file_val, 1);
+        else
+            (void)unsetenv("MW_TZ_MOCK_FILE");
+        if (had_fail2)
+            (void)setenv("MW_TZ_MOCK_FAIL_FILE", old_fail2_val, 1);
+        else
+            (void)unsetenv("MW_TZ_MOCK_FAIL_FILE");
+    }
+
 cleanup_outer:
     (void)unlink(socket_path);
     (void)unlink(log_path);

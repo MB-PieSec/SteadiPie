@@ -41,6 +41,12 @@ extern const mw_tz_backend mw_tz_backend_linux;
 #ifdef _WIN32
 extern const mw_tz_backend mw_tz_backend_win32;
 #endif
+/* Mock (D5c): file-backed get/set driven by MW_TZ_MOCK_FILE/
+ * MW_TZ_MOCK_FAIL_FILE, so a test can change the "live" zone (or make it
+ * unreadable) without ever touching the real system clock, /etc/localtime
+ * or timedatectl. Test-only; selected only via an explicit --tz-backend
+ * mock flag, never the default. */
+extern const mw_tz_backend mw_tz_backend_mock;
 
 /* Linux: a zone id is 1..MW_TZ_ID_MAX-1 bytes from [A-Za-z0-9_+/-], with no
  * leading, trailing or doubled slash, no "." at all (a dot would allow leaving

@@ -420,6 +420,16 @@ typedef struct ui_strings {
      * strings already defined above for the Settings -> DNS tab, so only the
      * card's own label needs a new string. */
     const char *dns_truth_metric_label;
+    /* D5c: label and value wording for the dashboard's timezone-integrity
+     * metric card (main.c reply_status tz_truth), shown only when this
+     * daemon has applied a timezone change. "match" is the confident state;
+     * "mismatch" means an independent live read disagrees with what the
+     * daemon believes it applied (something else changed it); "unknown"
+     * means the live read itself failed. */
+    const char *tz_truth_metric_label;
+    const char *tz_state_match;
+    const char *tz_state_mismatch;
+    const char *tz_state_unknown;
 } ui_strings;
 
 extern const ui_strings text;
