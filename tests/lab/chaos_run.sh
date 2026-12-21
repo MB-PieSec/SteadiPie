@@ -98,7 +98,9 @@ sample_resources() {
     [ -n "$DPID" ] || return 0
     [ -d "/proc/$DPID" ] || return 0
     local rss fds
-    rss=$(awk '/VmRSS/{print $2}' "/proc/$DPID/status" 2>/dev/null)
+    # awk is not guaranteed present in the lab namespace (found missing in
+    # testing); use sed/grep like the rest of this lab's scripts do instead.
+    rss=$(sed -n 's/^VmRSS:[[:space:]]*\([0-9]\+\).*/\1/p' "/proc/$DPID/status" 2>/dev/null)
     fds=$(find "/proc/$DPID/fd" -mindepth 1 2>/dev/null | wc -l)
     [ -n "$rss" ] && [ "$rss" -gt "$max_rss" ] && max_rss=$rss
     [ -n "$fds" ] && [ "$fds" -gt "$max_fds" ] && max_fds=$fds
