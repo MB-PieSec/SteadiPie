@@ -2093,5 +2093,129 @@ int main(void)
         mw_fw_close(fw6);
     }
 
+    /* D5e-1: mw_ksctl_app_rules_truth() -- the embedded user cgroup rule
+     * region, independently diffed against c->rules; mirrors the D5d-2
+     * ruleset_truth fixture pattern above. */
+    {
+        mw_fw_backend *fw7 = NULL;
+        struct rec_fw rec7_storage;
+        struct rec_fw *rec7 = &rec7_storage;
+        mw_ksctl ctl7;
+        mw_ks_result obs7;
+        mw_nft_config cfg7;
+        mw_public_ip expected7 = ip_of("203.0.113.9");
+        char compiled[256];
+        char live_text[REC_MAX];
+
+        memset(&ctl7, 0, sizeof ctl7);
+        /* Not yet initialized, and no cgroup rules configured: nothing to
+         * check, not "unknown". */
+        MW_CHECK(mw_ksctl_app_rules_truth(&ctl7) == NULL);
+        MW_CHECK(mw_ksctl_app_rules_truth(NULL) == NULL);
+
+        memset(&cfg7, 0, sizeof cfg7);
+        MW_CHECK(mw_nft_pin_parse("203.0.113.9:51820", &cfg7.pins[0]) ==
+                 MW_OK);
+        cfg7.pin_count = 1;
+
+        memset(rec7, 0, sizeof *rec7);
+        MW_CHECK(mw_fw_open("mock", &fw7) == MW_OK);
+        free(fw7->ctx);
+        fw7->ops = &rec_ops;
+        fw7->ctx = rec7;
+
+        MW_CHECK(mw_ksctl_init(&ctl7, fw7, &cfg7, &expected7, 0) == MW_OK);
+        gw_match_pin(&ctl7);
+
+        /* Still no cgroup rules configured even once ARMED_OK: NULL, not
+         * "match". */
+        MW_CHECK(mw_ksctl_observe(&ctl7, &expected7, 1, &obs7) == MW_OK);
+        MW_CHECK(mw_ksctl_state(&ctl7) == MW_KS_ARMED_OK);
+        MW_CHECK(mw_ksctl_rules_applied(&ctl7) == 1);
+        MW_CHECK(mw_ksctl_app_rules_truth(&ctl7) == NULL);
+
+        /* Configure one cgroup block rule; set_user_rules re-renders the
+         * armed baseline with it embedded, and the fake backend's
+         * read_live() echoes back exactly what was applied by default -- an
+         * independent read agreeing with itself. */
+        (void)snprintf(compiled, sizeof compiled,
+                       "        socket cgroupv2 level 2"
+                       " \"test.slice/a.scope\" drop\n");
+        MW_CHECK(mw_ksctl_set_user_rules(&ctl7, compiled) == MW_OK);
+        MW_CHECK(mw_ksctl_rules_applied(&ctl7) == 1);
+        MW_CHECK(strcmp(mw_ksctl_app_rules_truth(&ctl7), "match") == 0);
+
+        /* Something else changed the live table: the embedded region now
+         * carries a different cgroup statement than c->rules. */
+        MW_CHECK(mw_nft_ruleset_armed(&cfg7,
+                                      "        socket cgroupv2 level 2"
+                                      " \"other.slice/b.scope\" drop\n",
+                                      live_text, sizeof live_text) == MW_OK);
+        memcpy(rec7->live_override, live_text, strlen(live_text) + 1);
+        MW_CHECK(strcmp(mw_ksctl_app_rules_truth(&ctl7), "mismatch") == 0);
+        rec7->live_override[0] = '\0';
+
+        /* A direct rule round-trips the same way. */
+        (void)snprintf(compiled, sizeof compiled,
+                       "        meta nfproto ipv4 socket cgroupv2 level 2"
+                       " \"test.slice/a.scope\" accept\n");
+        MW_CHECK(mw_ksctl_set_user_rules(&ctl7, compiled) == MW_OK);
+        MW_CHECK(strcmp(mw_ksctl_app_rules_truth(&ctl7), "match") == 0);
+
+        /* A live read that cannot be confidently recognized as this
+         * product's table must report "unknown", never guess. */
+        memcpy(rec7->live_override, "not an nft table at all\n", 25);
+        MW_CHECK(strcmp(mw_ksctl_app_rules_truth(&ctl7), "unknown") == 0);
+        rec7->live_override[0] = '\0';
+
+        /* A read/probe failure itself must also report "unknown". */
+        rec7->fail_read_live = 1;
+        MW_CHECK(strcmp(mw_ksctl_app_rules_truth(&ctl7), "unknown") == 0);
+        rec7->fail_read_live = 0;
+
+        /* Backends without a text live read (e.g. WFP) report unsupported:
+         * hide the card rather than claiming unknown/mismatch. */
+        rec7->unsupported_read_live = 1;
+        MW_CHECK(mw_ksctl_app_rules_truth(&ctl7) == NULL);
+        rec7->unsupported_read_live = 0;
+
+        /* Clearing user rules back to empty is NULL again (nothing
+         * configured to check), even though the armed baseline stays
+         * installed. */
+        MW_CHECK(mw_ksctl_set_user_rules(&ctl7, "") == MW_OK);
+        MW_CHECK(mw_ksctl_rules_applied(&ctl7) == 1);
+        MW_CHECK(mw_ksctl_app_rules_truth(&ctl7) == NULL);
+
+        /* Re-configure non-empty rules, then trigger BLOCKED (kill switch
+         * tripped): the blocked ruleset never embeds cgroup statements by
+         * design, so the live region being empty there is still "match",
+         * not "mismatch", even though c->rules is non-empty. */
+        (void)snprintf(compiled, sizeof compiled,
+                       "        socket cgroupv2 level 2"
+                       " \"test.slice/a.scope\" drop\n");
+        MW_CHECK(mw_ksctl_set_user_rules(&ctl7, compiled) == MW_OK);
+        {
+            mw_public_ip other_ip7 = ip_of("198.51.100.5");
+
+            MW_CHECK(mw_ksctl_observe(&ctl7, &other_ip7, 2, &obs7) == MW_OK);
+        }
+        MW_CHECK(mw_ksctl_state(&ctl7) == MW_KS_BLOCKED_IP_CHANGED);
+        MW_CHECK(mw_ksctl_applied(&ctl7) == 1);
+        MW_CHECK(strcmp(mw_ksctl_app_rules_truth(&ctl7), "match") == 0);
+
+        /* A leaked direct/block statement surviving into the blocked
+         * ruleset would be a real bug (the kill switch must always win
+         * over a "direct" rule, F8) and must still be reported, not waved
+         * away as "match" just because the controller is logically
+         * blocked. */
+        MW_CHECK(mw_nft_ruleset_armed(&cfg7, compiled, live_text,
+                                      sizeof live_text) == MW_OK);
+        memcpy(rec7->live_override, live_text, strlen(live_text) + 1);
+        MW_CHECK(strcmp(mw_ksctl_app_rules_truth(&ctl7), "mismatch") == 0);
+        rec7->live_override[0] = '\0';
+
+        mw_fw_close(fw7);
+    }
+
     return mw_test_failures ? 1 : 0;
 }

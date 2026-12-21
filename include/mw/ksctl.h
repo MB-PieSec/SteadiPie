@@ -201,6 +201,25 @@ int mw_ksctl_pin_blocked(const mw_ksctl *c);
  * read_live reports MW_ERR_UNSUPPORTED (e.g. WFP). */
 const char *mw_ksctl_ruleset_truth(const mw_ksctl *c);
 
+/* D5e-1: like mw_ksctl_ruleset_truth(), but for the embedded user cgroup
+ * block/direct statements (c->rules, compiled by mw_rules_compile_nft and
+ * stored by mw_ksctl_set_user_rules) instead of the three baseline facts.
+ * Reads and parses the live ruleset the same way, extracts its embedded
+ * cgroup-rule region (mw_nft_live.app_rules), and compares it against
+ * c->rules verbatim, in rule order. "match"/"mismatch"/"unknown" carry the
+ * same read/parse-failure meaning as mw_ksctl_ruleset_truth, which this
+ * does not change. Returns NULL when c->rules[0] == '\0' (no cgroup rules
+ * configured) or when neither the blocking nor the armed-baseline ruleset
+ * is the logically-installed state right now (the same applicability gate
+ * as mw_ksctl_ruleset_truth). Design note: the blocked ruleset never embeds
+ * cgroup statements by design -- the kill switch must always override a
+ * "direct" rule (F8) -- so while only the blocking ruleset is logically
+ * installed (not the armed baseline), this checks that the live embedded
+ * region is empty rather than diffing it against c->rules: an unexpected
+ * non-empty region there is still reported as "mismatch" (a real leak), but
+ * the ordinary, intentionally-empty case while BLOCKED is "match". */
+const char *mw_ksctl_app_rules_truth(const mw_ksctl *c);
+
 mw_ks_state mw_ksctl_state(const mw_ksctl *c);
 
 /* 1 while the blocking ruleset is applied (the daemon must not silently

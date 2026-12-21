@@ -532,6 +532,87 @@ int main(void)
         (void)unlink(path);
     }
 
+    /* D5e-1: mw_dns_rules_truth() -- independent readback/compare for the
+     * resolver policy mw_dns_set_rules() installs. */
+    {
+        mw_rule_set rules;
+        mw_rule_set other_rules;
+        mw_profile_set profiles;
+        mw_profile_set other_profiles;
+
+        memset(&rules, 0, sizeof rules);
+        memset(&profiles, 0, sizeof profiles);
+
+        /* An earlier block in this test installed an IP-only policy via
+         * mw_dns_set_rules() on this same dns object (site-memory checks
+         * above) and never cleared it, so explicitly reset to empty here
+         * first: this section otherwise tests mw_dns_rules_truth() against
+         * "nothing configured", and that has to actually be true rather
+         * than assumed. */
+        MW_CHECK(mw_dns_set_rules(dns, NULL, NULL, NULL, NULL) == MW_OK);
+        MW_CHECK(strcmp(mw_dns_rules_truth(dns, NULL, NULL, NULL, NULL),
+                        "match") == 0);
+
+        /* Design decision: expected rules configured but dns is NULL (the
+         * resolver is not running) is a real, surfaceable mismatch, not
+         * "nothing to check". */
+        rules.items[0].match = MW_RULE_DOMAIN;
+        rules.items[0].action = MW_RULE_BLOCK;
+        (void)snprintf(rules.items[0].pattern,
+                       sizeof rules.items[0].pattern, "%s",
+                       "*.example.test");
+        rules.count = 1;
+        MW_CHECK(strcmp(mw_dns_rules_truth(NULL, &rules, NULL, NULL, NULL),
+                        "mismatch") == 0);
+        /* But a NULL dns with no rules expected either is still "nothing
+         * running, nothing expected": match. */
+        MW_CHECK(strcmp(mw_dns_rules_truth(NULL, NULL, NULL, NULL, NULL),
+                        "match") == 0);
+
+        /* Install the policy, then verify a readback with the same values
+         * matches. */
+        profiles.items[0].tz_mode = MW_TZ_FOLLOW_IP;
+        (void)snprintf(profiles.items[0].name,
+                       sizeof profiles.items[0].name, "%s", "home");
+        profiles.count = 1;
+        MW_CHECK(mw_dns_set_rules(dns, &rules, &profiles, "203.0.113.9",
+                                  "US") == MW_OK);
+        MW_CHECK(strcmp(mw_dns_rules_truth(dns, &rules, &profiles,
+                                           "203.0.113.9", "US"),
+                        "match") == 0);
+
+        /* Mismatch after changing one field at a time: rules, profiles,
+         * ip, country. */
+        other_rules = rules;
+        (void)snprintf(other_rules.items[0].pattern,
+                       sizeof other_rules.items[0].pattern, "%s",
+                       "*.other.test");
+        MW_CHECK(strcmp(mw_dns_rules_truth(dns, &other_rules, &profiles,
+                                           "203.0.113.9", "US"),
+                        "mismatch") == 0);
+
+        other_profiles = profiles;
+        (void)snprintf(other_profiles.items[0].name,
+                       sizeof other_profiles.items[0].name, "%s", "away");
+        MW_CHECK(strcmp(mw_dns_rules_truth(dns, &rules, &other_profiles,
+                                           "203.0.113.9", "US"),
+                        "mismatch") == 0);
+
+        MW_CHECK(strcmp(mw_dns_rules_truth(dns, &rules, &profiles,
+                                           "198.51.100.5", "US"),
+                        "mismatch") == 0);
+
+        MW_CHECK(strcmp(mw_dns_rules_truth(dns, &rules, &profiles,
+                                           "203.0.113.9", "DE"),
+                        "mismatch") == 0);
+
+        /* Clear policy back to empty: readback against the same empty
+         * expectation matches again. */
+        MW_CHECK(mw_dns_set_rules(dns, NULL, NULL, NULL, NULL) == MW_OK);
+        MW_CHECK(strcmp(mw_dns_rules_truth(dns, NULL, NULL, NULL, NULL),
+                        "match") == 0);
+    }
+
     mw_dns_close(dns);
     close(up);
     close(client);

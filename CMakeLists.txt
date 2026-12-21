@@ -117,6 +117,7 @@ add_library(mw_common STATIC
     src/core/leakcheck.c
     src/core/profile.c
     src/core/rules.c
+    src/core/rules_truth.c
     src/core/apps.c
     src/core/psl.c
     src/core/history.c

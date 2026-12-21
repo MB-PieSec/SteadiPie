@@ -829,6 +829,82 @@ mw_err mw_dns_set_rules(mw_dns *dns, const mw_rule_set *rules,
     return MW_OK;
 }
 
+/* D5e-1: field-by-field equality for mw_rule_set -- struct padding makes a
+ * raw memcmp unsafe, and order matters (rules are first-match, not a set). */
+static int rule_set_equal(const mw_rule_set *a, const mw_rule_set *b)
+{
+    size_t i;
+
+    if (a->count != b->count)
+        return 0;
+    for (i = 0; i < a->count; i++) {
+        const mw_rule *x = &a->items[i];
+        const mw_rule *y = &b->items[i];
+
+        if (x->match != y->match || x->action != y->action)
+            return 0;
+        if (strcmp(x->pattern, y->pattern) != 0)
+            return 0;
+        if (strcmp(x->target, y->target) != 0)
+            return 0;
+    }
+    return 1;
+}
+
+/* D5e-1: field-by-field equality for mw_profile_set, same padding/order
+ * reasoning as rule_set_equal. */
+static int profile_set_equal(const mw_profile_set *a, const mw_profile_set *b)
+{
+    size_t i;
+
+    if (a->count != b->count)
+        return 0;
+    for (i = 0; i < a->count; i++) {
+        const mw_profile *x = &a->items[i];
+        const mw_profile *y = &b->items[i];
+
+        if (strcmp(x->name, y->name) != 0)
+            return 0;
+        if (strcmp(x->expect_ip, y->expect_ip) != 0)
+            return 0;
+        if (strcmp(x->country, y->country) != 0)
+            return 0;
+        if (x->tz_mode != y->tz_mode)
+            return 0;
+        if (strcmp(x->tz, y->tz) != 0)
+            return 0;
+        if (strcmp(x->locale, y->locale) != 0)
+            return 0;
+    }
+    return 1;
+}
+
+/* D5e-1: see the header doc comment for the full NULL-dns design rationale. */
+const char *mw_dns_rules_truth(const mw_dns *dns,
+                               const mw_rule_set *expected_rules,
+                               const mw_profile_set *expected_profiles,
+                               const char *expected_ip,
+                               const char *expected_country)
+{
+    static const mw_rule_set empty_rules;
+    static const mw_profile_set empty_profiles;
+    const mw_rule_set *er = expected_rules ? expected_rules : &empty_rules;
+    const mw_profile_set *ep = expected_profiles ? expected_profiles
+                                                 : &empty_profiles;
+
+    if (!dns)
+        return er->count == 0 ? "match" : "mismatch";
+    if (!rule_set_equal(&dns->rules, er))
+        return "mismatch";
+    if (!profile_set_equal(&dns->profiles, ep))
+        return "mismatch";
+    if (strcmp(dns->current_ip, expected_ip ? expected_ip : "") != 0)
+        return "mismatch";
+    if (strcmp(dns->country, expected_country ? expected_country : "") != 0)
+        return "mismatch";
+    return "match";
+}
+
 mw_err mw_dns_set_history(mw_dns *dns, const mw_history *history,
                           mw_dns_site_cb cb, void *user)
 {

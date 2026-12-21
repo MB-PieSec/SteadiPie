@@ -330,6 +330,17 @@ target_compile_definitions(test_rules PRIVATE
     MW_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}")
 add_test(NAME rules COMMAND test_rules)
 
+add_executable(test_rules_truth test_rules_truth.c)
+target_link_libraries(test_rules_truth PRIVATE mw_common mw_hardening)
+# Fault injection for the root-unreadable OS-error branch (an EACCES-class
+# failure): chmod cannot safely reproduce this here, since stat() only
+# needs search permission on cgroup_root's parent, not on cgroup_root
+# itself, and chmod'ing a shared parent under the build tree is unsafe.
+target_link_options(test_rules_truth PRIVATE -Wl,--wrap=stat)
+target_compile_definitions(test_rules_truth PRIVATE
+    MW_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+add_test(NAME rules_truth COMMAND test_rules_truth)
+
 add_executable(test_history test_history.c)
 target_link_libraries(test_history PRIVATE mw_common mw_hardening)
 target_compile_definitions(test_history PRIVATE

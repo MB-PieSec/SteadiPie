@@ -266,6 +266,37 @@ static int nft_line_starts(const char *s, size_t len, const char *lit)
     return len >= n && memcmp(s, lit, n) == 0;
 }
 
+/* D5e-1: like nft_line_starts, but anchored at the end of the line. */
+static int nft_line_ends(const char *s, size_t len, const char *lit)
+{
+    size_t n = strlen(lit);
+
+    return len >= n && memcmp(s + len - n, lit, n) == 0;
+}
+
+/* D5e-1: appends one recognized embedded user-cgroup-rule line (its exact
+ * "socket cgroupv2 level N ... drop"/"meta nfproto ipv4 socket cgroupv2
+ * level N ... accept" shape already confirmed by the caller) to the live
+ * app-rules capture, re-adding the same fixed 8-space indent and trailing
+ * newline mw_rules_compile_nft()/mw_nft_ruleset_armed() embed it with, in
+ * the order found -- so a match against the compiled c->rules text compares
+ * byte for byte. Returns -1 if it would overflow the bounded buffer. */
+static int nft_live_add_app_rule(mw_nft_live *out, const char *s, size_t len)
+{
+    static const char indent[] = "        ";
+    size_t ilen = sizeof indent - 1;
+
+    if (out->app_rules_len + ilen + len + 2 > sizeof out->app_rules)
+        return -1;
+    memcpy(out->app_rules + out->app_rules_len, indent, ilen);
+    out->app_rules_len += ilen;
+    memcpy(out->app_rules + out->app_rules_len, s, len);
+    out->app_rules_len += len;
+    out->app_rules[out->app_rules_len++] = '\n';
+    out->app_rules[out->app_rules_len] = '\0';
+    return 1;
+}
+
 static int nft_live_add_exempt(mw_nft_live *out, const char *name, size_t n)
 {
     char tmp[MW_NFT_IFNAME_MAX];
@@ -541,9 +572,25 @@ mw_err mw_nft_parse_live(const char *text, mw_nft_live *out)
                 malformed = 1;
             continue;
         }
+        /* D5e-1: the embedded user cgroup block/direct statements
+         * (mw_rules_compile_nft's own fixed output shapes). The direct
+         * ("meta nfproto ipv4 socket cgroupv2 ...") shape is checked first
+         * since it is the longer, more specific prefix. */
+        if (nft_line_starts(s, len, "meta nfproto ipv4 socket cgroupv2 level ") &&
+            nft_line_ends(s, len, "\" accept")) {
+            if (nft_live_add_app_rule(out, s, len) < 0)
+                malformed = 1;
+            continue;
+        }
+        if (nft_line_starts(s, len, "socket cgroupv2 level ") &&
+            nft_line_ends(s, len, "\" drop")) {
+            if (nft_live_add_app_rule(out, s, len) < 0)
+                malformed = 1;
+            continue;
+        }
         /* Anything else (hook/policy, mark accept, DNS-takeover drops,
-         * tunnel oifname accepts, trailing ipv6 drop, user cgroup lines,
-         * braces) is boilerplate this parser does not need to understand. */
+         * tunnel oifname accepts, trailing ipv6 drop, braces) is
+         * boilerplate this parser does not need to understand. */
     }
 
     if (malformed || !found_header || !found_chain || !found_policy ||

@@ -68,6 +68,37 @@ mw_err mw_dns_set_rules(mw_dns *dns, const mw_rule_set *rules,
                         const mw_profile_set *profiles, const char *ip,
                         const char *country);
 
+/* D5e-1: independent readback/compare for the resolver policy
+ * mw_dns_set_rules() installs (M6.4), mirroring the fw_truth/dns_truth/
+ * tz_truth "truth" precedent (BUG-133) for this plane.
+ *
+ * Design decision (deliberately not NULL-if-dns-is-NULL): when
+ * expected_rules carries no site/domain rule (NULL or an empty set), there
+ * is nothing for a resolver to enforce either way, so a NULL dns (resolver
+ * not running) is consistent and this returns "match". But when
+ * expected_rules has at least one rule while dns is NULL, that is a real,
+ * surfaceable gap -- site/domain rules are configured but there is no
+ * resolver instance to enforce them -- so this returns "mismatch" rather
+ * than NULL. NULL is reserved for "truly nothing to check" (no rules
+ * expected at all), matching dns_truth/tz_truth's "only when relevant"
+ * convention; unlike those, a missing dns is never treated as inapplicable
+ * by itself here, because policy with no resolver behind it is exactly the
+ * silent enforcement gap this check exists to catch.
+ *
+ * When dns is non-NULL: compares dns->rules against *expected_rules field
+ * by field (mw_rule_set has no padding-safe memcmp contract), dns->profiles
+ * against *expected_profiles the same way, and dns->current_ip/dns->country
+ * against expected_ip/expected_country (NULL treated as ""). "match" only
+ * if all agree; "mismatch" otherwise. There is no real "unknown" case here
+ * -- a pure in-memory comparison cannot fail to read -- so it is never
+ * returned. NULL expected_rules/expected_profiles are treated as an empty
+ * set, matching mw_dns_set_rules()'s own NULL handling. */
+const char *mw_dns_rules_truth(const mw_dns *dns,
+                               const mw_rule_set *expected_rules,
+                               const mw_profile_set *expected_profiles,
+                               const char *expected_ip,
+                               const char *expected_country);
+
 /* Site memory hook (F6, M7.3). Called with the registrable domain of a query
  * once the store is unlocked and the current IP is known. seen_ip is NULL for
  * a site the store does not know yet (the daemon records now_ip); otherwise

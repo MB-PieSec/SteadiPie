@@ -878,3 +878,51 @@ const char *mw_ksctl_ruleset_truth(const mw_ksctl *c)
     result = "match";
     return result;
 }
+
+/* D5e-1: independent check for the embedded user cgroup block/direct
+ * statements -- see the header doc comment for the full applicability and
+ * BLOCKED-state design rationale. Deliberately self-contained (does not
+ * share mw_ksctl_ruleset_truth's read/parse block) so this addition stays
+ * purely additive to this file and the existing function's three-fact
+ * behavior above is left completely untouched. */
+const char *mw_ksctl_app_rules_truth(const mw_ksctl *c)
+{
+    static const size_t cap = 65536;
+    char *buf;
+    mw_nft_live live;
+    mw_err rc;
+    int logical_applied, logical_rules;
+
+    if (!c || !c->fw)
+        return NULL;
+    if (c->rules[0] == '\0')
+        return NULL;
+    logical_snapshot_flags(c, &logical_applied, &logical_rules);
+    if (!logical_applied && !logical_rules)
+        return NULL;
+    buf = malloc(cap);
+    if (!buf)
+        return "unknown";
+    rc = mw_fw_read_live(c->fw, buf, cap);
+    if (rc == MW_ERR_UNSUPPORTED) {
+        free(buf);
+        return NULL;
+    }
+    if (rc != MW_OK) {
+        free(buf);
+        return "unknown";
+    }
+    rc = mw_nft_parse_live(buf, &live);
+    free(buf);
+    if (rc != MW_OK || !live.parsed)
+        return "unknown";
+    /* The blocked ruleset never embeds user cgroup statements by design --
+     * the kill switch must always override a "direct" rule (F8) -- so
+     * while only the blocking ruleset is logically installed (not the
+     * armed baseline), the live embedded region is expected to be empty
+     * regardless of c->rules; a non-empty region there would itself be a
+     * real leak and must still be reported as a mismatch. */
+    if (!logical_rules)
+        return live.app_rules_len == 0 ? "match" : "mismatch";
+    return strcmp(live.app_rules, c->rules) == 0 ? "match" : "mismatch";
+}
