@@ -56,6 +56,25 @@ armed_state() {
     done
     return 2
 }
+
+# Defect 2 fix: armed_state()'s own retry loop only re-polls while the
+# daemon is unreachable (empty status output) -- the moment it responds at
+# all it returns immediately, even if it is mid --auto-resume and not yet
+# armed-ok. That is correct for check_invariant's use during chaos (a
+# transient "reachable, not armed" sample is not itself a violation), but
+# wrong for a final "did it actually finish recovering" check, which needs
+# to keep polling across that auto-resume window. wait_for_armed() polls
+# armed_state with a single try each second so a reachable-but-not-yet-armed
+# daemon is retried, not accepted as a final failure on the first sample.
+wait_for_armed() {
+    local timeout=${1:-20} i
+    for ((i = 0; i < timeout; i++)); do
+        armed_state 1
+        [ $? -eq 0 ] && return 0
+        sleep 1
+    done
+    return 1
+}
 fw_table() { "$C" fw dry-run | sed -n 's/^table inet \([^ ]*\) { }$/\1/p' | head -n1; }
 fw_on() { nft list tables 2>/dev/null | grep -q "$(fw_table)"; }
 fw_policy_drop() { nft list table inet "$(fw_table)" 2>/dev/null | grep -q 'policy drop'; }
@@ -179,7 +198,9 @@ labctl dns up >/dev/null 2>&1 || true
 sleep 2
 check_invariant
 final_armed=0
-armed_state 20 && final_armed=1
+# was: armed_state 20 (see Defect 2 above -- that returned on the first
+# reachable-but-not-armed sample instead of waiting out --auto-resume).
+wait_for_armed 20 && final_armed=1
 
 stop_daemon
 
