@@ -172,7 +172,7 @@ Defined by `TestPhase.md` (process authority for this phase). Reports go to `bug
 | C2   | Fuzzing beyond IPC/JSON                                                 | confirmed   |
 | C3   | IPC abuse tests                                                         | confirmed |
 | C4   | Kill switch lab matrix                                                  | confirmed      |
-| C5   | Chaos run                                                               | pending     |
+| C5   | Chaos run                                                               | confirmed   |
 | C6   | Soak test                                                               | pending     |
 | C7   | UI tests                                                                | pending     |
 | C8   | Browser and extension tests                                             | pending     |
