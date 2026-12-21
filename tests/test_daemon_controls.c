@@ -1011,25 +1011,28 @@ int main(int argc, char **argv)
             mw_ipc_conn_close(silent);
         }
     }
-    /* BUG-DRAFT-C7: idle/incomplete clients must be expired at their 2 s
-     * deadline even when poll() only times out. Filling all 32 slots proves
-     * the reaper runs without any other fd event waking the loop. */
+    /* BUG-DRAFT-C7 / D3: idle/incomplete clients must be expired at their
+     * 2 s deadline even when poll() only times out. Fill this uid's 16
+     * pending slots, prove the next connection is rejected by the per-uid
+     * cap, then prove the reaper frees them without another fd event. */
     {
-        mw_ipc_conn *idle[32];
+        mw_ipc_conn *idle[16];
         uint8_t header[6] = { 0, 1, 0, 0, 0, 10 };
         size_t k;
 
         (void)signal(SIGPIPE, SIG_IGN);
-        for (k = 0; k < 32; k++) {
+        for (k = 0; k < 16; k++) {
             idle[k] = NULL;
             MW_CHECK(mw_ipc_client_connect(socket_path, &idle[k]) == MW_OK);
             if (idle[k])
                 MW_CHECK(write(mw_ipc_conn_fd(idle[k]), header,
                                sizeof header) == (ssize_t)sizeof header);
         }
+        wait_ms(300);
+        MW_CHECK(status(socket_path, &reply) == 0);
         wait_ms(2500);
         MW_CHECK(status(socket_path, &reply) == 1);
-        for (k = 0; k < 32; k++)
+        for (k = 0; k < 16; k++)
             if (idle[k])
                 mw_ipc_conn_close(idle[k]);
     }
@@ -2668,6 +2671,28 @@ int main(int argc, char **argv)
             MW_CHECK(status(socket2, &reply) == 0);
             {
                 mw_ipc_conn *raw = NULL;
+                const void *probe_body = NULL;
+                size_t probe_len = 0;
+                struct timespec t0, t1;
+                long elapsed_ms;
+
+                /* D3: rejection happens at accept, before reading any frame,
+                 * so even a silent disallowed peer is closed immediately
+                 * rather than at the 2 s pending deadline. */
+                MW_CHECK(mw_ipc_client_connect(socket2, &raw) == MW_OK);
+                if (raw) {
+                    (void)clock_gettime(CLOCK_MONOTONIC, &t0);
+                    MW_CHECK(mw_ipc_conn_recv(raw, &probe_body,
+                                              &probe_len) != MW_OK);
+                    (void)clock_gettime(CLOCK_MONOTONIC, &t1);
+                    elapsed_ms = (long)(t1.tv_sec - t0.tv_sec) * 1000L +
+                                 (t1.tv_nsec - t0.tv_nsec) / 1000000L;
+                    MW_CHECK(elapsed_ms < 500);
+                    mw_ipc_conn_close(raw);
+                }
+            }
+            {
+                mw_ipc_conn *raw = NULL;
 
                 MW_CHECK(mw_ipc_client_connect(socket2, &raw) == MW_OK);
                 if (raw) {
@@ -2892,7 +2917,23 @@ int main(int argc, char **argv)
         }
         MW_CHECK(pid2 > 0);
         if (pid2 > 0) {
+            unsigned served = 0, stopped = 0;
+            int fi;
+
             MW_CHECK(wait_listen(socket2));
+            MW_CHECK(status(socket2, &reply) == 1);
+            /* D3: a sustained connection flood from one allowed uid is
+             * throttled, while normal clients stay served before and after
+             * the bucket refills. */
+            for (fi = 0; fi < 2000; fi++) {
+                if (status(socket2, &reply) == 1)
+                    served++;
+                else
+                    stopped++;
+            }
+            MW_CHECK(served >= 100);
+            MW_CHECK(stopped > 0);
+            wait_ms(1200);
             MW_CHECK(status(socket2, &reply) == 1);
             (void)kill(pid2, SIGTERM);
             MW_CHECK(waitpid(pid2, &wstatus, 0) == pid2);

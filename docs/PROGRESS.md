@@ -182,7 +182,7 @@ Defined by `TestPhase.md` (process authority for this phase). Reports go to `bug
 | C12  | Real-host staged test                                                   | pending     |
 | D1   | IPC contract, single source of truth                                    | pending     |
 | D2   | Connection lifecycle in the UI                                          | pending     |
-| D3   | Socket path, permissions, authentication                                | pending     |
+| D3   | Socket path, permissions, authentication                                | confirmed   |
 | D4   | Settings matrix                                                         | pending     |
 | D5   | Truth check                                                             | pending     |
 | D6   | Error propagation                                                       | pending     |

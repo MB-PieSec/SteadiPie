@@ -600,13 +600,16 @@ N bytes  JSON object body
   lifetime and the lock file is never unlinked (it may remain after clean
   exit).
 - `SO_PEERCRED` pid/uid/gid collected on Linux (`mw_ipc_ctx_peer`); peer uid
-  is used by `launch-prep` to chown the cgroup and is checked before parsing
-  every request against root, the allow-list (`--users`, default
-  `/etc/<slug>/users.conf` when present), or the daemon euid fallback when no
-  strict users file exists. A strict users file must be a regular file owned
-  by root or the daemon euid and not group/world writable; authorized clients
-  are accepted, rejected peers are closed and logged at most five lines per
-  uid per minute (with suppressed summaries).
+  is used by `launch-prep` to chown the cgroup and is checked at accept,
+  before reading or parsing any frame, against root, the allow-list
+  (`--users`, default `/etc/<slug>/users.conf` when present), or the daemon
+  euid fallback when no strict users file exists. A strict users file must be
+  a regular file owned by root or the daemon euid and not group/world
+  writable. Authorized peers pass a per-uid token-bucket rate limit (burst
+  1024, refill 16 connections/s) and a per-uid cap of 16 pending slots
+  (global cap 32), so one uid cannot starve another. Unauthorized, rate-limited
+  and over-cap peers are closed before entering a pending slot and logged at
+  most five lines per uid per minute (with suppressed summaries).
 - Request body must be a flat JSON object: `{"id":<uint>,"cmd":"<name>", ...}`.
   `id` and `cmd` are required for dispatch; replies echo the same `id`.
 - Success reply: `{"id":N,"ok":1, ...fields}`. Error reply:
@@ -615,8 +618,9 @@ N bytes  JSON object body
   the connection open and pushes `ip-changed` events:
   `{"event":"ip-changed","ip":"...","family":<int>,"tunnel":<int>,"since":<uint>,"country":"...","city":"...","timezone":"..."[,"loc":"lat,lon"]}`
   (geo fields only when geo has data; `loc` only when coordinates exist).
-  Subscribers share the daemon's 32 bounded IPC slots (`MW_IPC_PENDING`)
-  with ordinary requests. Idle/incomplete requests expire after 2 s.
+  Subscribers share the daemon's 32 bounded IPC slots (`MW_IPC_PENDING`,
+  at most 16 per uid) with ordinary requests. Idle/incomplete requests
+  expire after 2 s.
   Subscriber events use a one-frame output queue; while output is pending
   only `POLLOUT` is polled. `mw_ipc_conn_send` queues one frame and returns
   `MW_ERR_TIMEOUT` while it is queued, or `MW_ERR_BUSY` if a frame is already

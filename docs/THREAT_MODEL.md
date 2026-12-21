@@ -362,8 +362,9 @@ public IP. It does not change the IP; it aligns everything around it.
   no key material exists in the daemon and the resolver enforces no site
   policy. What this does not cover: the passphrase travels hex-encoded over the
   local IPC socket (the daemon authenticates the peer uid against
-  `/etc/<slug>/users.conf` / `--users` before parsing, TD2; runtime dir 0755
-  and socket mode 0666 make the allow-list the sole gate) and the daemon holds
+  `/etc/<slug>/users.conf` / `--users` at accept, before reading or parsing,
+  TD2; runtime dir 0755 and socket mode 0666 make the allow-list the sole
+  gate; per-uid pending slots and connection rate are capped) and the daemon holds
   the derived key in memory until it locks, so a privileged attacker on the
   host, or one who can read the daemon's memory, is outside its protection. A
   forgotten passphrase means the history cannot be recovered.

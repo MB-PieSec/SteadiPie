@@ -115,7 +115,11 @@ static void notify_ready(void)
 }
 
 #define MW_IPC_PENDING 32
+#define MW_IPC_PENDING_PER_UID 16 /* fairness cap: one uid cannot fill all slots */
 #define MW_IPC_OUTPUT_TIMEOUT_MS 2000
+#define MW_IPC_RATE_BUCKETS (MW_USERS_MAX + 1) /* all allowed uids + root */
+#define MW_IPC_RATE_BURST 1024  /* connections per uid before throttling */
+#define MW_IPC_RATE_REFILL_PER_SEC 16
 
 struct pending_ipc {
     mw_ipc_conn *conn;
@@ -270,6 +274,15 @@ struct daemon {
         unsigned suppressed;
         int started;
     } reject_buckets[8];
+    /* Accepted-connection rate limit (D3): per-uid token bucket. A local
+     * uid can burst above normal UI/CLI use but cannot sustain a connection
+     * flood; excess connections are closed before entering pending slots. */
+    struct ipc_rate_bucket {
+        uid_t uid;
+        int64_t tokens;
+        int64_t last_ms;
+        int started;
+    } rate_buckets[MW_IPC_RATE_BUCKETS];
     /* UI appearance (R7b1). The daemon only stores it; the UI applies it. */
     int ui_theme;  /* 0 light, 1 dark, 2 follow the system */
     int ui_accent; /* index into the UI's accent list */
@@ -3139,6 +3152,108 @@ static int peer_authorized(const struct daemon *d, uid_t uid)
     return !d->users_strict && uid == d->daemon_euid;
 }
 
+static void log_ipc_reject(struct daemon *d, uid_t uid, long pid,
+                           const char *reason)
+{
+    struct reject_bucket *b = NULL;
+    size_t bi;
+    int64_t now;
+
+    for (bi = 0; bi < sizeof d->reject_buckets /
+                          sizeof d->reject_buckets[0]; bi++) {
+        if (d->reject_buckets[bi].started &&
+            d->reject_buckets[bi].uid == uid)
+            b = &d->reject_buckets[bi];
+    }
+    if (!b) {
+        /* Free slot, else evict the bucket with the oldest window. */
+        b = &d->reject_buckets[0];
+        for (bi = 0; bi < sizeof d->reject_buckets /
+                              sizeof d->reject_buckets[0]; bi++) {
+            if (!d->reject_buckets[bi].started ||
+                d->reject_buckets[bi].window_ms < b->window_ms)
+                b = &d->reject_buckets[bi];
+        }
+        memset(b, 0, sizeof *b);
+        b->uid = uid;
+    }
+    now = mono_ms();
+    if (!b->started || now - (int64_t)b->window_ms >= 60000) {
+        if (b->suppressed)
+            log_line(d, MW_LOG_WARN,
+                     "ipc: suppressed %u further rejected "
+                     "connections from uid %ld",
+                     b->suppressed, (long)uid);
+        b->window_ms = now > 0 ? (uint64_t)now : 1;
+        b->count = 0;
+        b->suppressed = 0;
+        b->started = 1;
+    }
+    if (b->count < 5) {
+        log_line(d, MW_LOG_WARN, "ipc: rejected pid %ld uid %ld (%s)",
+                 pid, (long)uid, reason);
+        b->count++;
+    } else {
+        b->suppressed++;
+    }
+}
+
+static int ipc_rate_allow(struct daemon *d, uid_t uid, int64_t now)
+{
+    struct ipc_rate_bucket *b = NULL;
+    size_t i;
+
+    for (i = 0; i < MW_IPC_RATE_BUCKETS; i++) {
+        if (d->rate_buckets[i].started && d->rate_buckets[i].uid == uid) {
+            b = &d->rate_buckets[i];
+            break;
+        }
+    }
+    if (!b) {
+        b = &d->rate_buckets[0];
+        for (i = 0; i < MW_IPC_RATE_BUCKETS; i++) {
+            if (!d->rate_buckets[i].started ||
+                d->rate_buckets[i].last_ms < b->last_ms)
+                b = &d->rate_buckets[i];
+        }
+        memset(b, 0, sizeof *b);
+        b->started = 1;
+        b->uid = uid;
+        b->tokens = MW_IPC_RATE_BURST;
+        b->last_ms = now;
+    }
+    if (now > b->last_ms) {
+        int64_t add = (now - b->last_ms) *
+                      MW_IPC_RATE_REFILL_PER_SEC / 1000;
+
+        if (add > 0) {
+            if (b->tokens + add >= MW_IPC_RATE_BURST) {
+                b->tokens = MW_IPC_RATE_BURST;
+                b->last_ms = now;
+            } else {
+                b->tokens += add;
+                b->last_ms += add * 1000 / MW_IPC_RATE_REFILL_PER_SEC;
+            }
+        }
+    }
+    if (b->tokens <= 0)
+        return 0;
+    b->tokens--;
+    return 1;
+}
+
+static size_t pending_for_uid(const struct daemon *d, uid_t uid)
+{
+    size_t i, count = 0;
+
+    for (i = 0; i < MW_IPC_PENDING; i++) {
+        if (d->pending[i].conn &&
+            mw_ipc_conn_peer(d->pending[i].conn)->uid == uid)
+            count++;
+    }
+    return count;
+}
+
 static int handle_conn(struct daemon *d, mw_ipc_conn *conn,
                        const void *body, size_t len)
 {
@@ -3150,53 +3265,11 @@ static int handle_conn(struct daemon *d, mw_ipc_conn *conn,
     int n;
     long peer = (long)mw_ipc_conn_peer(conn)->pid;
 
-    /* Authenticate before reading or parsing anything (TD2). */
+    /* Accepted peers were already authorized at accept; keep this check as
+     * defense in depth for any future non-socket caller (TD2). */
     if (!peer_authorized(d, mw_ipc_conn_peer(conn)->uid)) {
-        uid_t ruid = mw_ipc_conn_peer(conn)->uid;
-        struct reject_bucket *b = NULL;
-        size_t bi;
-
-        for (bi = 0; bi < sizeof d->reject_buckets /
-                              sizeof d->reject_buckets[0]; bi++) {
-            if (d->reject_buckets[bi].started &&
-                d->reject_buckets[bi].uid == ruid)
-                b = &d->reject_buckets[bi];
-        }
-        if (!b) {
-            /* Free slot, else evict the bucket with the oldest window. */
-            b = &d->reject_buckets[0];
-            for (bi = 0; bi < sizeof d->reject_buckets /
-                                  sizeof d->reject_buckets[0]; bi++) {
-                if (!d->reject_buckets[bi].started ||
-                    d->reject_buckets[bi].window_ms < b->window_ms)
-                    b = &d->reject_buckets[bi];
-            }
-            memset(b, 0, sizeof *b);
-            b->uid = ruid;
-        }
-        {
-            int64_t now = mono_ms();
-
-            if (!b->started || now - (int64_t)b->window_ms >= 60000) {
-                if (b->suppressed)
-                    log_line(d, MW_LOG_WARN,
-                             "ipc: suppressed %u further rejected "
-                             "connections from uid %ld",
-                             b->suppressed, (long)ruid);
-                b->window_ms = now > 0 ? (uint64_t)now : 1;
-                b->count = 0;
-                b->suppressed = 0;
-                b->started = 1;
-            }
-            if (b->count < 5) {
-                log_line(d, MW_LOG_WARN,
-                         "ipc: rejected pid %ld uid %ld (not authorized)",
-                         peer, (long)ruid);
-                b->count++;
-            } else {
-                b->suppressed++;
-            }
-        }
+        log_ipc_reject(d, mw_ipc_conn_peer(conn)->uid, peer,
+                       "not authorized");
         return 0;
     }
 
@@ -6341,23 +6414,39 @@ int main(int argc, char **argv)
 
             if (mw_ipc_server_accept(d.server, &conn) == MW_OK) {
                 size_t slot;
+                uid_t peer_uid = mw_ipc_conn_peer(conn)->uid;
+                long peer_pid = (long)mw_ipc_conn_peer(conn)->pid;
 
-                if (mw_ipc_conn_set_nonblocking(conn) != MW_OK) {
+                /* Reject unauthorized and flooding peers before reading any
+                 * frame or consuming a pending slot (D3). */
+                if (!peer_authorized(&d, peer_uid)) {
+                    log_ipc_reject(&d, peer_uid, peer_pid, "not authorized");
+                    mw_ipc_conn_close(conn);
+                } else if (!ipc_rate_allow(&d, peer_uid, mono_ms())) {
+                    log_ipc_reject(&d, peer_uid, peer_pid, "rate limited");
+                    mw_ipc_conn_close(conn);
+                } else if (pending_for_uid(&d, peer_uid) >=
+                           MW_IPC_PENDING_PER_UID) {
+                    log_ipc_reject(&d, peer_uid, peer_pid,
+                                   "too many pending clients");
+                    mw_ipc_conn_close(conn);
+                } else if (mw_ipc_conn_set_nonblocking(conn) != MW_OK) {
                     mw_ipc_conn_close(conn);
                     log_line(&d, MW_LOG_WARN, "ipc: accept setup failed");
-                    continue;
-                }
-                for (slot = 0; slot < MW_IPC_PENDING; slot++)
-                    if (!d.pending[slot].conn)
-                        break;
-                if (slot == MW_IPC_PENDING) {
-                    mw_ipc_conn_close(conn);
-                    log_line(&d, MW_LOG_WARN, "ipc: too many pending clients");
                 } else {
-                    d.pending[slot].conn = conn;
-                    d.pending[slot].deadline = mono_ms() + 2000;
-                    d.pending[slot].output_deadline = 0;
-                    d.pending[slot].subscribed = 0;
+                    for (slot = 0; slot < MW_IPC_PENDING; slot++)
+                        if (!d.pending[slot].conn)
+                            break;
+                    if (slot == MW_IPC_PENDING) {
+                        mw_ipc_conn_close(conn);
+                        log_ipc_reject(&d, peer_uid, peer_pid,
+                                       "too many pending clients");
+                    } else {
+                        d.pending[slot].conn = conn;
+                        d.pending[slot].deadline = mono_ms() + 2000;
+                        d.pending[slot].output_deadline = 0;
+                        d.pending[slot].subscribed = 0;
+                    }
                 }
             } else {
                 log_line(&d, MW_LOG_WARN, "ipc: accept failed");
