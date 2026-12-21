@@ -220,6 +220,14 @@ const char *mw_ksctl_ruleset_truth(const mw_ksctl *c);
  * the ordinary, intentionally-empty case while BLOCKED is "match". */
 const char *mw_ksctl_app_rules_truth(const mw_ksctl *c);
 
+/* D5e-2: evaluates both live-ruleset truth checks above from ONE backend
+ * read and parse, avoiding two nft captures per status poll. Either output
+ * pointer may be NULL; each receives the same value its singular function
+ * would return. */
+void mw_ksctl_rules_truth_pair(const mw_ksctl *c,
+                               const char **ruleset_truth,
+                               const char **app_rules_truth);
+
 mw_ks_state mw_ksctl_state(const mw_ksctl *c);
 
 /* 1 while the blocking ruleset is applied (the daemon must not silently

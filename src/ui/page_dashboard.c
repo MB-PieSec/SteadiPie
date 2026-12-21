@@ -290,22 +290,32 @@ static int tz_truth_warning(const char *tz_truth)
  * Returns NULL when ruleset_truth is absent/empty -- the caller must then
  * skip the card entirely (DESIGN 5.2). Same forward-compat fallback as
  * dns_truth_label/tz_truth_label for a value this build does not know yet. */
-static const char *ruleset_truth_label(const char *ruleset_truth)
+static const char *truth_state_label(const char *value)
 {
-    if (!has(ruleset_truth))
+    if (!has(value))
         return NULL;
-    if (strcmp(ruleset_truth, "unknown") == 0)
+    if (strcmp(value, "unknown") == 0)
         return text.tz_state_unknown;
-    if (strcmp(ruleset_truth, "mismatch") == 0)
+    if (strcmp(value, "mismatch") == 0)
         return text.tz_state_mismatch;
     return text.tz_state_match;
+}
+
+static int truth_state_warning(const char *value)
+{
+    return has(value) && strcmp(value, "match") != 0;
+}
+
+static const char *ruleset_truth_label(const char *ruleset_truth)
+{
+    return truth_state_label(ruleset_truth);
 }
 
 /* D5d-2: true for any ruleset_truth value other than "match", same gating
  * convention as tz_truth_warning. */
 static int ruleset_truth_warning(const char *ruleset_truth)
 {
-    return has(ruleset_truth) && strcmp(ruleset_truth, "match") != 0;
+    return truth_state_warning(ruleset_truth);
 }
 
 /* Maps a hero state to its colors, icon, word and animation gates. Kept
@@ -369,6 +379,9 @@ void draw_dashboard(cui_ctx *ui, const char *socket_path,
     const char *dns_truth;
     const char *tz_truth;
     const char *ruleset_truth;
+    const char *app_rules_truth;
+    const char *cgroup_dirs_truth;
+    const char *dns_rules_truth;
     const char *expected;
     uint64_t tunnel = 0, pause_seconds = 0, panic = 0, since = 0;
     int have_pause, can_resume;
@@ -407,6 +420,12 @@ void draw_dashboard(cui_ctx *ui, const char *socket_path,
      * reply_status, mw_ksctl_ruleset_truth); match/mismatch/unknown against
      * an independent live read of the installed nft table. */
     ruleset_truth = mw_json_str(status, "ruleset_truth");
+    /* D5e-2: per-app cgroup rules, cgroup directories, and resolver DNS
+     * rules truth fields; absent when the corresponding plane is not in
+     * use. */
+    app_rules_truth = mw_json_str(status, "app_rules_truth");
+    cgroup_dirs_truth = mw_json_str(status, "cgroup_dirs_truth");
+    dns_rules_truth = mw_json_str(status, "dns_rules_truth");
     state = hero_state_of(dashboard->connected, killswitch);
     have_pause = mw_json_uint(status, "pause_seconds", &pause_seconds) != 0;
     explain(why, sizeof why, state, pause_seconds, have_pause);
@@ -620,6 +639,39 @@ void draw_dashboard(cui_ctx *ui, const char *socket_path,
                                text.ruleset_truth_metric_label,
                                ruleset_label, "",
                                ruleset_truth_warning(ruleset_truth)
+                                   ? cui_color_of(ui, CUI_COLOR_WARNING)
+                                   : cui_color_of(ui,
+                                                 CUI_COLOR_TEXT_SECONDARY));
+                }
+                {
+                    const char *label = truth_state_label(app_rules_truth);
+
+                    if (label)
+                        metric(ui, CUI_ICON_SHIELD,
+                               text.app_rules_truth_metric_label, label, "",
+                               truth_state_warning(app_rules_truth)
+                                   ? cui_color_of(ui, CUI_COLOR_WARNING)
+                                   : cui_color_of(ui,
+                                                 CUI_COLOR_TEXT_SECONDARY));
+                }
+                {
+                    const char *label = truth_state_label(cgroup_dirs_truth);
+
+                    if (label)
+                        metric(ui, CUI_ICON_LINK,
+                               text.cgroup_dirs_truth_metric_label, label, "",
+                               truth_state_warning(cgroup_dirs_truth)
+                                   ? cui_color_of(ui, CUI_COLOR_WARNING)
+                                   : cui_color_of(ui,
+                                                 CUI_COLOR_TEXT_SECONDARY));
+                }
+                {
+                    const char *label = truth_state_label(dns_rules_truth);
+
+                    if (label)
+                        metric(ui, CUI_ICON_GLOBE,
+                               text.dns_rules_truth_metric_label, label, "",
+                               truth_state_warning(dns_rules_truth)
                                    ? cui_color_of(ui, CUI_COLOR_WARNING)
                                    : cui_color_of(ui,
                                                  CUI_COLOR_TEXT_SECONDARY));

@@ -184,7 +184,7 @@ Defined by `TestPhase.md` (process authority for this phase). Reports go to `bug
 | D2   | Connection lifecycle in the UI                                          | pending     |
 | D3   | Socket path, permissions, authentication                                | confirmed   |
 | D4   | Settings matrix                                                         | pending     |
-| D5   | Truth check                                                             | pending     |
+| D5   | Truth check                                                             | confirmed   |
 | D6   | Error propagation                                                       | pending     |
 | D7   | Install wiring (`.deb`)                                                 | pending     |
 | D8   | Shutdown and crash semantics                                            | pending     |

@@ -30,6 +30,7 @@
 #include <mw/reconnect.h>
 #include <mw/reputation.h>
 #include <mw/rules.h>
+#include <mw/rules_truth.h>
 #include <mw/resolvconf.h>
 #include <mw/resolved.h>
 #include <mw/tz.h>
@@ -1144,14 +1145,17 @@ static void reply_status(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
         used += (size_t)n;
     }
 
-    /* D5d-2 truth check: independent live-ruleset check, mirroring the
-     * fw_truth/dns_truth/tz_truth precedent -- see mw_ksctl_ruleset_truth().
-     * Only emitted when a kill-switch ruleset is actually supposed to be
-     * installed right now, so its mere presence means "this applies to you"
-     * (DESIGN 5.2), same convention as dns_truth/tz_truth above. */
+    /* D5d-2/D5e-2 truth checks: one shared live-ruleset capture produces
+     * both the baseline facts truth and the embedded per-app cgroup rules
+     * truth. Each is emitted only when its plane is supposed to be active. */
     {
-        const char *ruleset_truth = mw_ksctl_ruleset_truth(&d->ksctl);
+        const char *ruleset_truth;
+        const char *app_rules_truth;
 
+        mw_ksctl_rules_truth_pair(&d->ksctl, &ruleset_truth,
+                                  &app_rules_truth);
+        if (!d->ks_enabled)
+            app_rules_truth = NULL;
         if (ruleset_truth) {
             n = snprintf(buf + used, sizeof buf - used,
                          ",\"ruleset_truth\":\"%s\"", ruleset_truth);
@@ -1160,6 +1164,70 @@ static void reply_status(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
                 return;
             }
             used += (size_t)n;
+        }
+        if (app_rules_truth) {
+            n = snprintf(buf + used, sizeof buf - used,
+                         ",\"app_rules_truth\":\"%s\"", app_rules_truth);
+            if (n < 0 || (size_t)n >= sizeof buf - used) {
+                reply_error(d, conn, id, "status reply too large");
+                return;
+            }
+            used += (size_t)n;
+        }
+        /* Cgroup-directory existence is only relevant when app firewall
+         * rules are actually applicable: kill switch enabled, backend
+         * supports live read, rules configured and a ruleset applied
+         * (app_rules_truth is non-NULL in exactly those states). */
+        if (app_rules_truth) {
+            const char *cg_truth =
+                mw_rules_cgroup_dirs_truth(&d->rules, d->cgroup_root);
+
+            if (cg_truth) {
+                n = snprintf(buf + used, sizeof buf - used,
+                             ",\"cgroup_dirs_truth\":\"%s\"", cg_truth);
+                if (n < 0 || (size_t)n >= sizeof buf - used) {
+                    reply_error(d, conn, id, "status reply too large");
+                    return;
+                }
+                used += (size_t)n;
+            }
+        }
+    }
+    {
+        const mw_rule_set *active_rules =
+            mw_history_unlocked(&d->history) ? &d->rules : NULL;
+        int has_dns_rule = 0;
+
+        if (active_rules) {
+            size_t ri;
+
+            for (ri = 0; ri < active_rules->count; ri++) {
+                if (active_rules->items[ri].match == MW_RULE_SITE ||
+                    active_rules->items[ri].match == MW_RULE_DOMAIN) {
+                    has_dns_rule = 1;
+                    break;
+                }
+            }
+        }
+        if (d->dns || has_dns_rule) {
+            const char *ip = (d->state.flags & MW_IPSTATE_VALID)
+                                 ? d->state.ip.address
+                                 : "";
+            const char *country = d->geo_valid ? d->geo.country : "";
+            const char *dns_rules_truth =
+                mw_dns_rules_truth(d->dns, active_rules, &d->profiles, ip,
+                                   country);
+
+            if (dns_rules_truth) {
+                n = snprintf(buf + used, sizeof buf - used,
+                             ",\"dns_rules_truth\":\"%s\"",
+                             dns_rules_truth);
+                if (n < 0 || (size_t)n >= sizeof buf - used) {
+                    reply_error(d, conn, id, "status reply too large");
+                    return;
+                }
+                used += (size_t)n;
+            }
         }
     }
 

@@ -568,6 +568,22 @@ int main(void)
          * running, nothing expected": match. */
         MW_CHECK(strcmp(mw_dns_rules_truth(NULL, NULL, NULL, NULL, NULL),
                         "match") == 0);
+        /* Cgroup-only rules are not DNS-enforceable, so a missing resolver
+         * with no site/domain rules is still not a DNS-policy gap. */
+        {
+            mw_rule_set cg_only;
+
+            memset(&cg_only, 0, sizeof cg_only);
+            cg_only.items[0].match = MW_RULE_CGROUP;
+            cg_only.items[0].action = MW_RULE_BLOCK;
+            (void)snprintf(cg_only.items[0].pattern,
+                           sizeof cg_only.items[0].pattern, "%s",
+                           "user.slice/app.scope");
+            cg_only.count = 1;
+            MW_CHECK(strcmp(mw_dns_rules_truth(NULL, &cg_only, NULL, NULL,
+                                               NULL),
+                            "match") == 0);
+        }
 
         /* Install the policy, then verify a readback with the same values
          * matches. */

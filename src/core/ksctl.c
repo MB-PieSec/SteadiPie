@@ -833,7 +833,11 @@ static int pin_sets_equal(const mw_nft_config *cfg, const mw_nft_live *live)
     return 1;
 }
 
-const char *mw_ksctl_ruleset_truth(const mw_ksctl *c)
+/* D5d-2/D5e-2: evaluate both live-ruleset truth checks from a single
+ * backend read + parse. Ruleset facts and embedded cgroup statements come
+ * from the same table capture, so status polling must not invoke nft twice. */
+void mw_ksctl_rules_truth_pair(const mw_ksctl *c, const char **ruleset_truth,
+                               const char **app_rules_truth)
 {
     /* Matches fw_nft.c's own `nft -s list table` capture buffer sizing
      * (BUG-133 precedent: a real table listing can be large with counters,
@@ -842,87 +846,86 @@ const char *mw_ksctl_ruleset_truth(const mw_ksctl *c)
     char *buf;
     mw_nft_live live;
     mw_err rc;
-    const char *result;
+    int logical_applied, logical_rules, want_ruleset, want_app;
 
+    if (ruleset_truth)
+        *ruleset_truth = NULL;
+    if (app_rules_truth)
+        *app_rules_truth = NULL;
     if (!c || !c->fw)
-        return NULL;
-    {
-        int logical_applied, logical_rules;
-
-        logical_snapshot_flags(c, &logical_applied, &logical_rules);
-        if (!logical_applied && !logical_rules)
-            return NULL;
-    }
+        return;
+    logical_snapshot_flags(c, &logical_applied, &logical_rules);
+    want_ruleset = logical_applied || logical_rules;
+    want_app = c->rules[0] != '\0' && want_ruleset;
+    if (!want_ruleset && !want_app)
+        return;
     buf = malloc(cap);
-    if (!buf)
-        return "unknown";
+    if (!buf) {
+        if (want_ruleset && ruleset_truth)
+            *ruleset_truth = "unknown";
+        if (want_app && app_rules_truth)
+            *app_rules_truth = "unknown";
+        return;
+    }
     rc = mw_fw_read_live(c->fw, buf, cap);
     if (rc == MW_ERR_UNSUPPORTED) {
         free(buf);
-        return NULL;
+        return;
     }
     if (rc != MW_OK) {
         free(buf);
-        return "unknown";
+        if (want_ruleset && ruleset_truth)
+            *ruleset_truth = "unknown";
+        if (want_app && app_rules_truth)
+            *app_rules_truth = "unknown";
+        return;
     }
     rc = mw_nft_parse_live(buf, &live);
     free(buf);
-    if (rc != MW_OK || !live.parsed)
-        return "unknown";
-    if (live.allow_lan != c->cfg.allow_lan)
-        return "mismatch";
-    if (!exempt_sets_equal(&c->cfg, &live))
-        return "mismatch";
-    if (!pin_sets_equal(&c->cfg, &live))
-        return "mismatch";
-    result = "match";
-    return result;
+    if (rc != MW_OK || !live.parsed) {
+        if (want_ruleset && ruleset_truth)
+            *ruleset_truth = "unknown";
+        if (want_app && app_rules_truth)
+            *app_rules_truth = "unknown";
+        return;
+    }
+    if (ruleset_truth && want_ruleset) {
+        if (live.allow_lan != c->cfg.allow_lan ||
+            !exempt_sets_equal(&c->cfg, &live) ||
+            !pin_sets_equal(&c->cfg, &live))
+            *ruleset_truth = "mismatch";
+        else
+            *ruleset_truth = "match";
+    }
+    if (app_rules_truth && want_app) {
+        /* The blocked ruleset never embeds user cgroup statements by design
+         * -- the kill switch must always override a "direct" rule (F8) --
+         * so while only the blocking ruleset is logically installed (not
+         * the armed baseline), the live embedded region is expected to be
+         * empty regardless of c->rules; a non-empty region there would
+         * itself be a real leak and must still be reported as a mismatch. */
+        if (!logical_rules)
+            *app_rules_truth = live.app_rules_len == 0 ? "match" : "mismatch";
+        else
+            *app_rules_truth =
+                strcmp(live.app_rules, c->rules) == 0 ? "match" : "mismatch";
+    }
 }
 
-/* D5e-1: independent check for the embedded user cgroup block/direct
- * statements -- see the header doc comment for the full applicability and
- * BLOCKED-state design rationale. Deliberately self-contained (does not
- * share mw_ksctl_ruleset_truth's read/parse block) so this addition stays
- * purely additive to this file and the existing function's three-fact
- * behavior above is left completely untouched. */
+const char *mw_ksctl_ruleset_truth(const mw_ksctl *c)
+{
+    const char *ruleset_truth;
+    const char *app_rules_truth;
+
+    mw_ksctl_rules_truth_pair(c, &ruleset_truth, &app_rules_truth);
+    return ruleset_truth;
+}
+
 const char *mw_ksctl_app_rules_truth(const mw_ksctl *c)
 {
-    static const size_t cap = 65536;
-    char *buf;
-    mw_nft_live live;
-    mw_err rc;
-    int logical_applied, logical_rules;
+    const char *ruleset_truth;
+    const char *app_rules_truth;
 
-    if (!c || !c->fw)
-        return NULL;
-    if (c->rules[0] == '\0')
-        return NULL;
-    logical_snapshot_flags(c, &logical_applied, &logical_rules);
-    if (!logical_applied && !logical_rules)
-        return NULL;
-    buf = malloc(cap);
-    if (!buf)
-        return "unknown";
-    rc = mw_fw_read_live(c->fw, buf, cap);
-    if (rc == MW_ERR_UNSUPPORTED) {
-        free(buf);
-        return NULL;
-    }
-    if (rc != MW_OK) {
-        free(buf);
-        return "unknown";
-    }
-    rc = mw_nft_parse_live(buf, &live);
-    free(buf);
-    if (rc != MW_OK || !live.parsed)
-        return "unknown";
-    /* The blocked ruleset never embeds user cgroup statements by design --
-     * the kill switch must always override a "direct" rule (F8) -- so
-     * while only the blocking ruleset is logically installed (not the
-     * armed baseline), the live embedded region is expected to be empty
-     * regardless of c->rules; a non-empty region there would itself be a
-     * real leak and must still be reported as a mismatch. */
-    if (!logical_rules)
-        return live.app_rules_len == 0 ? "match" : "mismatch";
-    return strcmp(live.app_rules, c->rules) == 0 ? "match" : "mismatch";
+    mw_ksctl_rules_truth_pair(c, &ruleset_truth, &app_rules_truth);
+    return app_rules_truth;
 }

@@ -4321,6 +4321,131 @@ int main(int argc, char **argv)
             (void)unsetenv("MW_FW_MOCK_LIVE_FILE");
     }
 
+    /* D5e-2: status IPC exposes app_rules_truth, cgroup_dirs_truth, and
+     * dns_rules_truth. Uses mock firewall, a temp cgroup root, and a
+     * loopback port-0 DNS listener; no host firewall/cgroupfs state touched. */
+    {
+        char d5e_sock[256], d5e_log[256], d5e_cfg[256], d5e_rules[256];
+        char d5e_cg[300], d5e_sub[340], d5e_app[380], d5e_run[380];
+        char d5e_live[300], live_text[4096];
+        const char *old_live = getenv("MW_FW_MOCK_LIVE_FILE");
+        char old_live_val[256] = "";
+        int had_live = old_live != NULL;
+        pid_t d5epid;
+        int wst4 = 0;
+        FILE *lfp;
+        mw_nft_config live_cfg;
+        mw_json_obj reply;
+        const char *truth;
+
+        if (old_live)
+            (void)snprintf(old_live_val, sizeof old_live_val, "%s", old_live);
+        MW_CHECK(snprintf(d5e_sock, sizeof d5e_sock, "%s/d5e.sock", dir) > 0);
+        MW_CHECK(snprintf(d5e_log, sizeof d5e_log, "%s/d5e.log", dir) > 0);
+        MW_CHECK(snprintf(d5e_cfg, sizeof d5e_cfg, "%s/d5e.conf", dir) > 0);
+        MW_CHECK(snprintf(d5e_rules, sizeof d5e_rules, "%s/d5e-rules.conf",
+                          dir) > 0);
+        MW_CHECK(snprintf(d5e_cg, sizeof d5e_cg, "%s/d5e-cg", dir) > 0);
+        MW_CHECK(snprintf(d5e_sub, sizeof d5e_sub, "%s/user.slice",
+                          d5e_cg) > 0);
+        MW_CHECK(snprintf(d5e_app, sizeof d5e_app, "%s/app.scope",
+                          d5e_sub) > 0);
+        MW_CHECK(snprintf(d5e_run, sizeof d5e_run, "%s/%s-run", d5e_cg,
+                          MW_PRODUCT_SLUG) > 0);
+        MW_CHECK(snprintf(d5e_live, sizeof d5e_live, "%s/d5e.live", dir) > 0);
+        (void)unlink(d5e_sock);
+        (void)unlink(d5e_log);
+        (void)unlink(d5e_cfg);
+        (void)unlink(d5e_rules);
+        (void)unlink(d5e_live);
+        MW_CHECK(mkdir(d5e_cg, 0755) == 0);
+        MW_CHECK(mkdir(d5e_sub, 0755) == 0);
+        MW_CHECK(mkdir(d5e_app, 0755) == 0);
+        /* Seed the live override with the empty-config blocked ruleset the
+         * daemon installs at INIT, then make app rules diverge later. */
+        memset(&live_cfg, 0, sizeof live_cfg);
+        MW_CHECK(mw_nft_ruleset(&live_cfg, live_text, sizeof live_text) ==
+                 MW_OK);
+        lfp = fopen(d5e_live, "w");
+        MW_CHECK(lfp != NULL);
+        if (lfp) {
+            MW_CHECK(fputs(live_text, lfp) >= 0);
+            MW_CHECK(fclose(lfp) == 0);
+        }
+        MW_CHECK(setenv("MW_FW_MOCK_LIVE_FILE", d5e_live, 1) == 0);
+
+        d5epid = fork();
+        if (d5epid == 0) {
+            execl(MW_DAEMON_PATH, MW_DAEMON_PATH, "--socket", d5e_sock,
+                  "--log", d5e_log, "--profiles", profiles_path, "--rules",
+                  d5e_rules, "--apps", apps_path, "--history", history_path,
+                  "--config", d5e_cfg, "--fw-backend", "mock", "--kill-switch",
+                  "--expect-ip", "198.51.100.42", "--auto-resume", "0",
+                  "--cgroup-root", d5e_cg, "--dns-listen", "127.0.0.1:0",
+                  "--dns-upstream", "127.0.0.1:9", (char *)NULL);
+            _exit(127);
+        }
+        MW_CHECK(d5epid > 0);
+        if (d5epid > 0) {
+            MW_CHECK(wait_listen(d5e_sock));
+            MW_CHECK(status(d5e_sock, &reply) == 1);
+            MW_CHECK(mw_json_str(&reply, "app_rules_truth") == NULL);
+            MW_CHECK(mw_json_str(&reply, "cgroup_dirs_truth") == NULL);
+            truth = mw_json_str(&reply, "dns_rules_truth");
+            MW_CHECK_STR(truth, "match");
+
+            MW_CHECK(send_json(d5e_sock,
+                               "{\"id\":48,\"cmd\":\"set-rules\",\"rules\":"
+                               "\"cgroup|user.slice/app.scope|block|\\n\"}",
+                               48, &reply) == 1);
+            MW_CHECK(status(d5e_sock, &reply) == 1);
+            truth = mw_json_str(&reply, "app_rules_truth");
+            MW_CHECK_STR(truth, "match");
+            truth = mw_json_str(&reply, "cgroup_dirs_truth");
+            MW_CHECK_STR(truth, "match");
+            truth = mw_json_str(&reply, "dns_rules_truth");
+            MW_CHECK_STR(truth, "match");
+
+            /* Leak a compiled cgroup statement into the live table: the
+             * app-rules truth field must flip to mismatch through status. */
+            MW_CHECK(mw_nft_ruleset_armed(
+                         &live_cfg,
+                         "        socket cgroupv2 level 2"
+                         " \"user.slice/app.scope\" drop\n",
+                         live_text, sizeof live_text) == MW_OK);
+            lfp = fopen(d5e_live, "w");
+            MW_CHECK(lfp != NULL);
+            if (lfp) {
+                MW_CHECK(fputs(live_text, lfp) >= 0);
+                MW_CHECK(fclose(lfp) == 0);
+            }
+            MW_CHECK(status(d5e_sock, &reply) == 1);
+            truth = mw_json_str(&reply, "app_rules_truth");
+            MW_CHECK_STR(truth, "mismatch");
+
+            MW_CHECK(rmdir(d5e_app) == 0);
+            MW_CHECK(status(d5e_sock, &reply) == 1);
+            truth = mw_json_str(&reply, "cgroup_dirs_truth");
+            MW_CHECK_STR(truth, "mismatch");
+
+            (void)kill(d5epid, SIGTERM);
+            MW_CHECK(waitpid(d5epid, &wst4, 0) == d5epid);
+            MW_CHECK(WIFEXITED(wst4) && WEXITSTATUS(wst4) == 0);
+        }
+        (void)unlink(d5e_sock);
+        (void)unlink(d5e_log);
+        (void)unlink(d5e_cfg);
+        (void)unlink(d5e_rules);
+        (void)unlink(d5e_live);
+        if (had_live)
+            (void)setenv("MW_FW_MOCK_LIVE_FILE", old_live_val, 1);
+        else
+            (void)unsetenv("MW_FW_MOCK_LIVE_FILE");
+        (void)rmdir(d5e_run);
+        (void)rmdir(d5e_sub);
+        (void)rmdir(d5e_cg);
+    }
+
 cleanup_outer:
     (void)unlink(socket_path);
     (void)unlink(log_path);

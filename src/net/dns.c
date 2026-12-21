@@ -879,6 +879,18 @@ static int profile_set_equal(const mw_profile_set *a, const mw_profile_set *b)
     return 1;
 }
 
+static int rule_set_has_dns_rules(const mw_rule_set *rules)
+{
+    size_t i;
+
+    for (i = 0; i < rules->count; i++) {
+        if (rules->items[i].match == MW_RULE_SITE ||
+            rules->items[i].match == MW_RULE_DOMAIN)
+            return 1;
+    }
+    return 0;
+}
+
 /* D5e-1: see the header doc comment for the full NULL-dns design rationale. */
 const char *mw_dns_rules_truth(const mw_dns *dns,
                                const mw_rule_set *expected_rules,
@@ -893,7 +905,7 @@ const char *mw_dns_rules_truth(const mw_dns *dns,
                                                  : &empty_profiles;
 
     if (!dns)
-        return er->count == 0 ? "match" : "mismatch";
+        return rule_set_has_dns_rules(er) ? "mismatch" : "match";
     if (!rule_set_equal(&dns->rules, er))
         return "mismatch";
     if (!profile_set_equal(&dns->profiles, ep))

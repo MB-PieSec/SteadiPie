@@ -441,6 +441,12 @@ typedef struct ui_strings {
      * rather than duplicating them, since the three states mean the same
      * thing for either card; only the metric label itself differs. */
     const char *ruleset_truth_metric_label;
+    /* D5e-2: labels for the per-app cgroup rules, cgroup-directory existence,
+     * and resolver site/domain policy truth cards. Values reuse tz_state_*
+     * match/mismatch/unknown wording. */
+    const char *app_rules_truth_metric_label;
+    const char *cgroup_dirs_truth_metric_label;
+    const char *dns_rules_truth_metric_label;
 } ui_strings;
 
 extern const ui_strings text;

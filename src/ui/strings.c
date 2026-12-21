@@ -410,5 +410,8 @@ const ui_strings text = {
     "Verified",
     "Changed outside the app",
     "Could not verify",
-    "Firewall Rules"
+    "Firewall Rules",
+    "App Rules",
+    "Cgroup Directories",
+    "DNS Rules"
 };

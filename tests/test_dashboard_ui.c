@@ -137,6 +137,24 @@ int main(void)
     CHECK(ruleset_truth_warning(NULL) == 0);
     CHECK(ruleset_truth_warning("") == 0);
 
+    /* D5e-2: the three new rules truth cards share the same match/mismatch/
+     * unknown wording helper. */
+    CHECK(truth_state_label(NULL) == NULL);
+    CHECK(truth_state_label("") == NULL);
+    CHECK(truth_state_label("match") == text.tz_state_match);
+    CHECK(truth_state_label("mismatch") == text.tz_state_mismatch);
+    CHECK(truth_state_label("unknown") == text.tz_state_unknown);
+    CHECK(truth_state_label("future") == text.tz_state_match);
+    CHECK(truth_state_warning("match") == 0);
+    CHECK(truth_state_warning("mismatch") == 1);
+    CHECK(truth_state_warning("unknown") == 1);
+    CHECK(truth_state_warning("future") == 1);
+    CHECK(truth_state_warning(NULL) == 0);
+    CHECK(truth_state_warning("") == 0);
+    CHECK(text.app_rules_truth_metric_label != NULL);
+    CHECK(text.cgroup_dirs_truth_metric_label != NULL);
+    CHECK(text.dns_rules_truth_metric_label != NULL);
+
     /* Animation gates (DESIGN 5.3): beam+drift only in Protected, pulse only
      * in Blocked, nothing in Paused/Inactive/Unreachable. */
     check_gates(HERO_PROTECTED, 1, 1, 0);

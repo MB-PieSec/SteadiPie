@@ -2144,6 +2144,16 @@ int main(void)
         MW_CHECK(mw_ksctl_set_user_rules(&ctl7, compiled) == MW_OK);
         MW_CHECK(mw_ksctl_rules_applied(&ctl7) == 1);
         MW_CHECK(strcmp(mw_ksctl_app_rules_truth(&ctl7), "match") == 0);
+        {
+            const char *pair_ruleset = NULL;
+            const char *pair_app = NULL;
+
+            mw_ksctl_rules_truth_pair(&ctl7, &pair_ruleset, &pair_app);
+            MW_CHECK_STR(pair_ruleset, "match");
+            MW_CHECK_STR(pair_app, "match");
+            mw_ksctl_rules_truth_pair(NULL, &pair_ruleset, &pair_app);
+            MW_CHECK(pair_ruleset == NULL && pair_app == NULL);
+        }
 
         /* Something else changed the live table: the embedded region now
          * carries a different cgroup statement than c->rules. */
