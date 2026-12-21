@@ -175,7 +175,7 @@ Defined by `TestPhase.md` (process authority for this phase). Reports go to `bug
 | C5   | Chaos run                                                               | confirmed   |
 | C6   | Soak test                                                               | pending     |
 | C7   | UI tests                                                                | pending     |
-| C8   | Browser and extension tests                                             | pending     |
+| C8   | Browser and extension tests                                             | confirmed   |
 | C9   | Resource and performance                                                | pending     |
 | C10  | Durability                                                              | pending     |
 | C11  | Privacy and egress audit                                                | confirmed   |

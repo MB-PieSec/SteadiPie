@@ -114,13 +114,17 @@ the same values every session):
 
 ## Limits
 
-- Live-browser coverage is partial: Chromium/Brave were exercised during
-  M10.6 for the Accept-Language rule (headless local host and the owner's
-  Brave profile), while the script logic stays covered by
-  `tests/test_extension_webrtc.js`, `tests/test_extension_context.js` and
-  `tests/test_extension_interstitial.js` (stubbed APIs under Node). Firefox
-  and general browser load paths still need live verification; see
-  `docs/BROWSER.md` for the Brave public-host known issue.
+- Live-browser coverage is partial: C8 added `tests/live/run_c8_live.sh`,
+  an automated headless-Brave CDP suite covering extension load/id, WebRTC
+  privacy policy + ICE behavior, timezone/locale overrides, Accept-Language
+  (local host and host-resolver-mapped `example.com`), extension
+  reload/uninstall+re-add, and daemon/browser restarts. Firefox is probed
+  and skipped honestly when absent; stock Chromium is not exercised on the
+  test host. Geolocation coordinates and the live interstitial remain
+  covered by the Node vm tests and the manual procedure in
+  `tests/orv/C8-browser-manual.md`. The C8 Brave public-host retest did not
+  reproduce the old Accept-Language issue over mapped HTTP; see
+  `docs/BROWSER.md`.
 - The setting is per browser profile and resettable outside the extension.
   Browser mode changes made in the UI reach a running browser on the next
   context lookup: enabling re-applies the WebRTC policy; disabling stops

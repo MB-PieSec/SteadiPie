@@ -66,9 +66,18 @@ These are script-level overrides — detectable by fingerprinting that
 looks for them, and the HTTP `User-Agent` header is not rewritten.
 Documented honestly in `extension/README.md`; no invisibility promised.
 
-## Known issue (open): Brave public-host `Accept-Language`
+## Known issue (open, partially re-tested C8): Brave public-host `Accept-Language`
 
-**Status: open, to return to.** Filed 2026-12-15 during M10.6 live testing.
+**Status: open for now — automated C8 retest did not reproduce it.**
+Filed 2026-12-15 during M10.6 live testing.
+
+C8 retest (2026-12-22, `tests/live/run_c8_live.sh`): headless Brave
+159.1.101.63, extension loaded via `Extensions.loadUnpacked`, public host
+`example.com` host-resolver-mapped to the local HTTP echo server, same
+`modifyHeaders` rule/profile locale (`fr-FR`) — the request arrived with
+`Accept-Language: fr-FR,fr;q=0.9,en;q=0.8` (NOT-REPRODUCING). The owner's
+GUI Brave profile and a real HTTPS public site were not re-run in C8, so
+the issue stays open until that check.
 
 Observed behaviour, all with the same extension and rule
 (`modifyHeaders` set `Accept-Language: de-DE,de;q=0.9,en;q=0.8`,
