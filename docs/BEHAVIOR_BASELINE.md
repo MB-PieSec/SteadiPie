@@ -524,6 +524,9 @@ usage: steadipie-run [--socket PATH] [--cgroup-root PATH] [--netns]
   --browser launches that browser kind with a dedicated
   per-profile profile directory and preset prefs/flags instead
   of a command (extra args after -- go to the browser).
+  --browser-root overrides the browser profile directory and
+  requires --browser.
+  -h, --help  show this usage and exit.
 ```
 
 `steadipie-hotkey --help` (stderr):
@@ -868,7 +871,8 @@ exemptions still load when flags are given.
 Options (any order, before `<profile>`): `--socket PATH`;
 `--cgroup-root PATH` (default `/sys/fs/cgroup`); `--netns` (private network
 namespace with loopback only); `--browser firefox|chromium` (optional `--`
-and command; remaining args go to browser); `--browser-root PATH`. Positional
+and command; remaining args go to browser); `--browser-root PATH` (requires
+`--browser`; rejected as a usage error otherwise). Positional
 `<profile> -- <command> [args...]`; with `--browser`, `<profile>` alone is
 enough. Exit 2 on usage errors, 1 on daemon/profile failures, child exit code
 otherwise (netns setup failure exits 125). Environment set in child: `TZ` from

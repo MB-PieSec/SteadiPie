@@ -6461,6 +6461,13 @@ int main(int argc, char **argv)
             d.fw_backend = argv[++i];
         } else if (strcmp(argv[i], "--tz-backend") == 0 && i + 1 < argc) {
             d.tz_backend = argv[++i];
+            if (strcmp(d.tz_backend, "linux") != 0 &&
+                strcmp(d.tz_backend, "mock") != 0) {
+                fprintf(stderr,
+                        "%s-daemon: --tz-backend must be linux or mock\n",
+                        MW_PRODUCT_SLUG);
+                return EXIT_FAILURE;
+            }
         } else if (strcmp(argv[i], "--cgroup-root") == 0 && i + 1 < argc) {
             if (strlen(argv[++i]) >= sizeof d.cgroup_root) {
                 fprintf(stderr, "%s-daemon: --cgroup-root path too long\n",

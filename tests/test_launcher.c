@@ -208,6 +208,8 @@ int main(int argc, char **argv)
                              "--browser-root", "/tmp/br", "work", NULL };
             char *b_bad[] = { "run", "--browser", "safari", "work", NULL };
             char *b_noval[] = { "run", "--browser", NULL };
+            char *b_root_only[] = { "run", "--browser-root", "/tmp/br",
+                                    "work", "--", "/bin/true", NULL };
 
             MW_CHECK(parse_run_args(6, b_ff, &socket_path, &cgroup_root,
                                     &netns, &browser_kind, &browser_root,
@@ -224,6 +226,9 @@ int main(int argc, char **argv)
             MW_CHECK(!parse_run_args(2, b_noval, &socket_path, &cgroup_root,
                                      &netns, &browser_kind, &browser_root,
                                      &profile, &cmd_at));
+            MW_CHECK(!parse_run_args(6, b_root_only, &socket_path,
+                                     &cgroup_root, &netns, &browser_kind,
+                                     &browser_root, &profile, &cmd_at));
         }
         MW_CHECK(!parse_run_args(1, ok1, &socket_path, &cgroup_root, &netns, &browser_kind, &browser_root,
                                  &profile, &cmd_at));
@@ -249,6 +254,22 @@ int main(int argc, char **argv)
             MW_CHECK(!parse_run_args(2, ns_no_profile, &socket_path,
                                      &cgroup_root, &netns, &browser_kind, &browser_root, &profile, &cmd_at));
         }
+    }
+
+    /* --browser-root without --browser is rejected before any daemon
+     * connection (exit 2 with usage), never silently ignored. */
+    {
+        char *argv[] = { (char *)MW_RUN_PATH, "--browser-root", "/tmp/br",
+                         "work", "--", "/bin/true", NULL };
+        char out[1024], err[1024];
+        int rc;
+
+        out[0] = '\0';
+        err[0] = '\0';
+        rc = run_launcher_capture(argv, out, sizeof out, err, sizeof err, 0);
+        MW_CHECK(rc == 2);
+        MW_CHECK(strstr(err, "usage:") != NULL);
+        MW_CHECK(strstr(out, "usage:") == NULL);
     }
 
     /* Profile -> TZ mapping. */

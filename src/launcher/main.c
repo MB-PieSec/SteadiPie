@@ -144,6 +144,8 @@ static int parse_run_args(int argc, char **argv, const char **socket_path,
     }
     if (i >= argc)
         return 0;
+    if (*browser_root_out && *browser_kind_out == MW_BROWSER_NONE)
+        return 0;
     *profile = argv[i++];
     if (*browser_kind_out != MW_BROWSER_NONE) {
         if (i < argc && strcmp(argv[i], "--") == 0)
@@ -245,6 +247,8 @@ static void usage(void)
             "  --browser launches that browser kind with a dedicated\n"
             "  per-profile profile directory and preset prefs/flags instead\n"
             "  of a command (extra args after -- go to the browser).\n"
+            "  --browser-root overrides the browser profile directory and\n"
+            "  requires --browser.\n"
             "  -h, --help  show this usage and exit.\n",
             MW_PRODUCT_SLUG);
 }

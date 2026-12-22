@@ -63,6 +63,19 @@ if grep -q 'LeakSanitizer: detected memory leaks' "$tmp/output"; then
     exit 1
 fi
 
+# Unknown timezone backend must be rejected before startup, never treated as
+# linux by fallback.
+if "$daemon" --socket "$tmp/socket-tz-bad" --log "$tmp/events-tz-bad.log" \
+    --fw-backend mock --tz-backend bogus >"$tmp/tz-bad.out" 2>&1; then
+    echo "daemon unexpectedly accepted an unknown --tz-backend" >&2
+    exit 1
+fi
+grep -q -- '--tz-backend must be linux or mock' "$tmp/tz-bad.out" || {
+    cat "$tmp/tz-bad.out" >&2
+    echo "unknown --tz-backend failure did not name allowed backends" >&2
+    exit 1
+}
+
 # BUG-144: a DoT startup failure must fail clearly, naming the TLS mode and
 # upstream rather than falling back to plaintext DNS.
 if "$daemon" --socket "$tmp/socket-dot-bad" --log "$tmp/events-dot-bad.log" \
