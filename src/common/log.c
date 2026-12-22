@@ -17,16 +17,6 @@ static const char *level_name(mw_log_level level)
     return "?";
 }
 
-void mw_log_set_level(mw_log_level level)
-{
-    g_level = level;
-}
-
-mw_log_level mw_log_get_level(void)
-{
-    return g_level;
-}
-
 void mw_log(mw_log_level level, const char *fmt, ...)
 {
     char buf[1024];

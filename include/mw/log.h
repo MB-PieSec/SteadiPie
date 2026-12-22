@@ -15,10 +15,6 @@ typedef enum mw_log_level {
     MW_LOG_DEBUG
 } mw_log_level;
 
-/* Process-wide level; messages above it are dropped. Default: MW_LOG_INFO. */
-void mw_log_set_level(mw_log_level level);
-mw_log_level mw_log_get_level(void);
-
 /* Writes one line to stderr. Never log secrets. */
 void mw_log(mw_log_level level, const char *fmt, ...) MW_PRINTF(2, 3);
 

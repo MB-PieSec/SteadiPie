@@ -8,7 +8,6 @@ gw=${MW_LAB_GW_NS:-gw}
 inet=${MW_LAB_INET_NS:-internet}
 
 nsgw() { ip netns exec "$gw" "$@"; }
-nsinet() { ip netns exec "$inet" "$@"; }
 
 alive() {
     local pid=$1

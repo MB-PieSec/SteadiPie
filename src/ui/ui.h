@@ -20,7 +20,6 @@ typedef struct ui_strings {
     const char *ip_unknown;
     const char *location;
     const char *tunnel;
-    const char *tunnel_yes;
     const char *tunnel_no;
     const char *kill_switch;
     const char *kill_switch_not_armed;
@@ -34,7 +33,6 @@ typedef struct ui_strings {
     const char *resume_description;
     const char *resume_confirm;
     const char *cancel;
-    const char *paused_alert;
     const char *paused_description;
     const char *pause_remaining_format;
     const char *action_failed;
@@ -109,18 +107,12 @@ typedef struct ui_strings {
     const char *dns_upstream;
     const char *dns_doh;
     const char *dns_dot;
-    const char *dns_mode_plain;
-    const char *dns_mode_doh;
-    const char *dns_mode_dot;
     const char *dns_save;
     const char *dns_saved;
     const char *dns_invalid;
     const char *geo_settings;
     const char *geo_description;
     const char *geo_unavailable;
-    const char *geo_mode_off;
-    const char *geo_mode_online;
-    const char *geo_mode_offline;
     const char *geo_url;
     const char *geo_path;
     const char *geo_invalid;
@@ -128,7 +120,6 @@ typedef struct ui_strings {
     const char *section_tools;
     const char *section_system;
     const char *status_connected;
-    const char *status_unreachable;
     const char *status_version_mismatch;
     const char *hero_protected;
     const char *hero_paused;
@@ -229,7 +220,6 @@ typedef struct ui_strings {
     const char *history_created_toast;
     const char *history_sites_format;
     const char *loading;
-    const char *status_checking;
     const char *no_events_description;
     const char *export_button;
     const char *export_title;
@@ -245,7 +235,6 @@ typedef struct ui_strings {
     const char *unsafe_cause_unarmed;
     const char *unsafe_ongoing;
     const char *unsafe_started_format;
-    const char *unsafe_duration_format;
     const char *mismatch_title;
     const char *mismatch_description;
     const char *mismatch_seen_format;
