@@ -6,6 +6,7 @@
 #include <stddef.h>
 #include <sys/types.h>
 #include <mw/apps.h>
+#include <mw/diagnostics.h>
 #include <mw/geo.h>
 #include <mw/history.h>
 #include <mw/ipcheck.h>
@@ -292,6 +293,16 @@ typedef enum ui_link_state {
     UI_LINK_CONNECTION_FAILED  /* closed/malformed before a reply */
 } ui_link_state;
 
+typedef struct health_state {
+    int checked;
+    int running;
+    int include_ips;
+    mw_diag_report report;
+    int copying;
+    cui_tone notice_tone;
+    const char *notice;
+} health_state;
+
 typedef struct dashboard_state {
     mw_json_obj status;
     char events[MW_JSON_STR_MAX];
@@ -310,6 +321,7 @@ typedef struct dashboard_state {
     apps_state apps;
     browser_state browser;
     leak_state leak;
+    health_state health;
     history_state history;
     int connected;
     int version_mismatch; /* hello handshake failed: versions differ */

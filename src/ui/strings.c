@@ -437,5 +437,17 @@ const ui_strings text = {
     "DAEMON NOT RESPONDING",
     "The daemon accepted the connection but did not answer in time. It may be busy or hung; the app keeps retrying by itself.",
     "CONNECTION FAILED",
-    "The daemon closed the connection before answering. It may have stopped or restarted, be rate-limiting clients, or rejected this user's uid. Check that the uid is listed in /etc/" MW_PRODUCT_SLUG "/users.conf if you expect access; the app keeps retrying by itself."
+    "The daemon closed the connection before answering. It may have stopped or restarted, be rate-limiting clients, or rejected this user's uid. Check that the uid is listed in /etc/" MW_PRODUCT_SLUG "/users.conf if you expect access; the app keeps retrying by itself.",
+    "Health",
+    "Installation health checks for the daemon, permissions, firewall, DNS, timezone, browser bridge and config files, with plain-language fixes. Copy diagnostics makes a redacted report for sharing.",
+    "Run health checks",
+    "Re-run health checks",
+    "Copy diagnostics",
+    "Include IP addresses in diagnostics",
+    "Off by default: public and expected IP addresses are removed from the copied report.",
+    "Checking installation...",
+    "Diagnostics copied to clipboard (IP addresses removed).",
+    "Diagnostics copied to clipboard (IP addresses included).",
+    "Could not build diagnostics. Check that the daemon is reachable and try again.",
+    "Run the checks to see installation health."
 };

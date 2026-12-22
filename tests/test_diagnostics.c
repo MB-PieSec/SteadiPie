@@ -1,0 +1,254 @@
+/* D9 diagnostics: installation checks + redacted bundle. */
+#define _POSIX_C_SOURCE 200809L
+#include <mw/branding.h>
+#include <mw/diagnostics.h>
+#include <mw/ipc.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#ifndef MW_TEST_TMP_DIR
+#error MW_TEST_TMP_DIR required
+#endif
+
+static int failed;
+#define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); failed++; } } while (0)
+
+static void put(const char *path, const char *text, mode_t mode)
+{
+    FILE *fp = fopen(path, "w");
+    CHECK(fp != NULL);
+    if (fp) {
+        CHECK(fputs(text, fp) >= 0);
+        CHECK(fclose(fp) == 0);
+    }
+    CHECK(chmod(path, mode) == 0);
+}
+
+static const mw_diag_check *find_check(const mw_diag_report *r, const char *name)
+{
+    size_t i;
+    for (i = 0; i < r->count; i++)
+        if (strcmp(r->checks[i].name, name) == 0)
+            return &r->checks[i];
+    return NULL;
+}
+
+int main(void)
+{
+    char dir[512], sock[600], users[600], resolv[600], nm[600], dbus[600];
+    char manifest[600], helper[600], config[600], helper_json[1200];
+    char uid[32], cmd[2048];
+    mw_ipc_server *server = NULL;
+    mw_diag_report r;
+    const mw_diag_check *c;
+
+    snprintf(dir, sizeof dir, "%s/diag-%ld", MW_TEST_TMP_DIR, (long)getpid());
+    CHECK(mkdir(dir, 0700) == 0);
+    snprintf(sock, sizeof sock, "%s/daemon.sock", dir);
+    snprintf(users, sizeof users, "%s/users.conf", dir);
+    snprintf(resolv, sizeof resolv, "%s/resolv.conf", dir);
+    snprintf(nm, sizeof nm, "%s/nm", dir);
+    snprintf(dbus, sizeof dbus, "%s/dbus", dir);
+    snprintf(manifest, sizeof manifest, "%s/manifest.json", dir);
+    snprintf(helper, sizeof helper, "%s/helper", dir);
+    snprintf(config, sizeof config, "%s/settings.conf", dir);
+    CHECK(mkdir(nm, 0700) == 0);
+    put(dbus, "x", 0600);
+    put(resolv, "nameserver 127.0.0.1\n", 0644);
+    snprintf(uid, sizeof uid, "%u\n", (unsigned)geteuid());
+    put(users, uid, 0644);
+    put(helper, "#!/bin/sh\n", 0755);
+    snprintf(helper_json, sizeof helper_json,
+             "{\"name\":\"x\",\"path\":\"%s\",\"allowed_origins\":[\"chrome-extension://abcdefghijklmnopabcdefghijklmnop/\"]}",
+             helper);
+    put(manifest, helper_json, 0644);
+    put(config, "interval = 30\n", 0600);
+    CHECK(mw_ipc_server_open(sock, &server) == MW_OK);
+    if (server)
+        CHECK(chmod(sock, 0666) == 0);
+
+    setenv("MW_DIAG_SOCKET", sock, 1);
+    setenv("MW_DIAG_USERS", users, 1);
+    setenv("MW_DIAG_RESOLV", resolv, 1);
+    setenv("MW_DIAG_NET_DIR", nm, 1);
+    setenv("MW_DIAG_RESOLVED_DIR", "/no/resolved", 1);
+    setenv("MW_DIAG_DBUS", dbus, 1);
+    setenv("MW_DIAG_NFT", "/bin/true", 1);
+    setenv("MW_DIAG_MANIFEST", manifest, 1);
+    setenv("MW_DIAG_CONFIG", config, 1);
+    setenv("MW_DIAG_DAEMON_UID", uid, 1);
+    {
+        char *nl = strchr(getenv("MW_DIAG_DAEMON_UID"), '\n');
+        if (nl) *nl = '\0';
+    }
+    mw_diag_run(&r);
+    CHECK(r.count == 10);
+    CHECK(r.failed == 0 && r.warned == 0 && r.passed == 10);
+    c = find_check(&r, "Service active");
+    CHECK(c && c->status == MW_DIAG_PASS);
+    c = find_check(&r, "Extension id set");
+    CHECK(c && c->status == MW_DIAG_PASS);
+
+    /* Failing branches: socket mode, unsafe/empty allow-list, resolv modes,
+     * broken manifest/helper, missing/placeholder extension id. */
+    CHECK(chmod(sock, 0600) == 0);
+    mw_diag_run(&r);
+    c = find_check(&r, "Socket permissions");
+    CHECK(c && c->status == MW_DIAG_FAIL);
+    CHECK(chmod(sock, 0666) == 0);
+
+    setenv("MW_DIAG_UID", "12345", 1);
+    put(users, "", 0644);
+    mw_diag_run(&r);
+    unsetenv("MW_DIAG_UID");
+    c = find_check(&r, "Allow-list");
+    CHECK(c && c->status == MW_DIAG_FAIL &&
+          strstr(c->detail, "not listed") != NULL);
+    put(users, uid, 0666);
+    mw_diag_run(&r);
+    c = find_check(&r, "Allow-list");
+    CHECK(c && c->status == MW_DIAG_FAIL);
+    put(users, uid, 0644);
+
+    put(resolv, "", 0644);
+    mw_diag_run(&r);
+    c = find_check(&r, "resolv.conf mode");
+    CHECK(c && c->status == MW_DIAG_WARN);
+    put(resolv, "nameserver 127.0.0.10\n", 0644);
+    mw_diag_run(&r);
+    c = find_check(&r, "resolv.conf mode");
+    CHECK(c && c->status == MW_DIAG_WARN);
+    put(resolv, "nameserver 127.0.0.53:53\n", 0644);
+    mw_diag_run(&r);
+    c = find_check(&r, "resolv.conf mode");
+    CHECK(c && c->status == MW_DIAG_PASS);
+    put(resolv, "nameserver 127.0.0.1\n", 0644);
+
+    put(manifest, "{\"path\":\"/no/such/helper\",\"allowed_origins\":[\"chrome-extension://@MW_CHROMIUM_EXTENSION_ID@/\"]}", 0644);
+    mw_diag_run(&r);
+    c = find_check(&r, "Native messaging manifests");
+    CHECK(c && c->status == MW_DIAG_FAIL);
+    c = find_check(&r, "Extension id set");
+    CHECK(c && c->status == MW_DIAG_WARN);
+    put(manifest, "{\"path\":\"/no/such/helper\",\"allowed_origins\":[],\"allowed_extensions\":[]}", 0644);
+    mw_diag_run(&r);
+    c = find_check(&r, "Extension id set");
+    CHECK(c && c->status == MW_DIAG_WARN);
+    put(manifest, helper_json, 0644);
+
+    /* Multiarch lib dir manifest scanning. */
+    {
+        char lib[600], arch[700];
+
+        snprintf(lib, sizeof lib, "%s/lib", dir);
+        CHECK(mkdir(lib, 0700) == 0);
+        snprintf(arch, sizeof arch, "%s/aarch64-linux-gnu", lib);
+        CHECK(mkdir(arch, 0700) == 0);
+        snprintf(cmd, sizeof cmd, "%s/mozilla", arch);
+        CHECK(mkdir(cmd, 0700) == 0);
+        snprintf(cmd, sizeof cmd, "%s/mozilla/native-messaging-hosts", arch);
+        CHECK(mkdir(cmd, 0700) == 0);
+        snprintf(cmd, sizeof cmd,
+                 "%s/mozilla/native-messaging-hosts/" MW_PRODUCT_SLUG
+                 "_native_host.json", arch);
+        put(cmd, helper_json, 0644);
+        unsetenv("MW_DIAG_MANIFEST");
+        setenv("MW_DIAG_LIB_PARENT", lib, 1);
+        mw_diag_run(&r);
+        c = find_check(&r, "Native messaging manifests");
+        CHECK(c && c->status == MW_DIAG_PASS);
+        c = find_check(&r, "Extension id set");
+        CHECK(c && c->status == MW_DIAG_PASS);
+        setenv("MW_DIAG_MANIFEST", manifest, 1);
+        unsetenv("MW_DIAG_LIB_PARENT");
+    }
+
+    /* Explicit socket argument overrides MW_DIAG_SOCKET (UI --socket path). */
+    setenv("MW_DIAG_SOCKET", "/no/such/socket", 1);
+    mw_diag_run_for(&r, sock);
+    c = find_check(&r, "Service active");
+    CHECK(c && c->status == MW_DIAG_PASS);
+    setenv("MW_DIAG_SOCKET", sock, 1);
+
+    /* Missing socket is a failure with a plain-language fix. */
+    setenv("MW_DIAG_SOCKET", "/no/such/daemon.sock", 1);
+    mw_diag_run(&r);
+    c = find_check(&r, "Service active");
+    CHECK(c && c->status == MW_DIAG_FAIL && c->fix[0] != '\0');
+    CHECK(r.failed >= 1);
+
+    /* Bundle: no IPs unless opted in; version/state/interfaces/log present; no history/secret content. */
+    {
+        mw_diag_bundle_input in;
+        char bundle[MW_DIAG_BUNDLE_MAX];
+
+        memset(&in, 0, sizeof in);
+        in.ui_version = "1.2.3";
+        in.daemon_version = "1.2.3";
+        in.state_summary = "connected=1 killswitch=armed-ok ip=203.0.113.7 expected=203.0.113.7";
+        in.interfaces = "eth0 0\nwg0 1\nbad 198.51.100.4";
+        in.ruleset_summary = "ruleset_truth=match allow=198.51.100.9:443 key:203.0.113.8";
+        in.log_tail = "line ip=203.0.113.7 v6=2001:db8::1. key:2001:db8::2 IP:198.51.100.7:51820 short=::1 fd=fd00::\n"
+                      "site check: secret.example blocked\n"
+                      "site history: forgot private.example\n"
+                      "verylong: ............................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................\n";
+        in.include_ips = 0;
+        CHECK(mw_diag_bundle_format(&in, bundle, sizeof bundle) == 1);
+        CHECK(strstr(bundle, "1.2.3") != NULL);
+        CHECK(strstr(bundle, "armed-ok") != NULL);
+        CHECK(strstr(bundle, "<redacted-ip>") != NULL);
+        CHECK(strstr(bundle, "203.0.113.7") == NULL);
+        CHECK(strstr(bundle, "2001:db8::1") == NULL);
+        CHECK(strstr(bundle, "198.51.100.4") == NULL);
+        CHECK(strstr(bundle, "198.51.100.9") == NULL);
+        CHECK(strstr(bundle, "203.0.113.8") == NULL);
+        CHECK(strstr(bundle, "198.51.100.7") == NULL);
+        CHECK(strstr(bundle, "::1") == NULL && strstr(bundle, "fd00::") == NULL);
+        CHECK(strstr(bundle, "ruleset_truth=match") != NULL);
+        CHECK(strstr(bundle, "wg0 1") != NULL);
+        CHECK(strstr(bundle, "secret.example") == NULL);
+        CHECK(strstr(bundle, "private.example") == NULL);
+        in.include_ips = 1;
+        CHECK(mw_diag_bundle_format(&in, bundle, sizeof bundle) == 1);
+        CHECK(strstr(bundle, "203.0.113.7") != NULL);
+        CHECK(strstr(bundle, "2001:db8::1") != NULL);
+        CHECK(strstr(bundle, "198.51.100.4") != NULL);
+        CHECK(strstr(bundle, "198.51.100.9") != NULL);
+        CHECK(strstr(bundle, "203.0.113.8") != NULL);
+        CHECK(strstr(bundle, "IPs included by user choice") != NULL);
+        /* A very long log line (>2047) must not over-read/overflow. */
+        {
+            char lg[4096];
+            size_t li;
+
+            memcpy(lg, "long=", 5);
+            for (li = 5; li + 2 < sizeof lg; li++)
+                lg[li] = 'x';
+            lg[li++] = '\n';
+            lg[li] = '\0';
+            in.log_tail = lg;
+            in.include_ips = 0;
+            CHECK(mw_diag_bundle_format(&in, bundle, sizeof bundle) == 1);
+            CHECK(strstr(bundle, "long=") == NULL);
+        }
+    }
+
+    if (server)
+        mw_ipc_server_close(server);
+    (void)unlink(sock);
+    (void)unlink(users);
+    (void)unlink(resolv);
+    (void)unlink(dbus);
+    (void)unlink(manifest);
+    (void)unlink(helper);
+    (void)unlink(config);
+    (void)rmdir(nm);
+    (void)rmdir(dir);
+    if (failed) { printf("diagnostics: %d check(s) failed\n", failed); return 1; }
+    printf("diagnostics: all checks passed\n");
+    return 0;
+}

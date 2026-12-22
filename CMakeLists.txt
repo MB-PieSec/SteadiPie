@@ -88,6 +88,7 @@ if(NOT WIN32)
 add_library(mw_common STATIC
     src/common/version.c
     src/common/mono.c
+    src/common/diagnostics.c
     src/common/err.c
     src/common/log.c
     src/common/mem.c
@@ -252,6 +253,7 @@ add_executable(${MW_PRODUCT_SLUG}
     src/ui/page_apps.c
     src/ui/page_browser.c
     src/ui/page_leak.c
+    src/ui/page_health.c
     src/ui/demo.c
     src/ui/palette.c
     src/ui/shell.c)

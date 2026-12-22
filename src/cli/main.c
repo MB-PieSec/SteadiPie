@@ -2,6 +2,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include <mw/branding.h>
+#include <mw/diagnostics.h>
 #include <mw/fw.h>
 #include <mw/ipc.h>
 #include <mw/json.h>
@@ -32,6 +33,7 @@ static void usage(void)
             "usage: %sctl [--socket PATH] status\n"
             "       %sctl [--socket PATH] selftest [--drill]\n"
             "       %sctl [--socket PATH] panic\n"
+            "       %sctl [--socket PATH] doctor\n"
             "       %sctl [--socket PATH] events-export [FILE]\n"
             "       %sctl fw dry-run [--pin IP:PORT]... [--allow-lan]"
             " [--dns-takeover] [--allow-ipv6-tunnel]\n"
@@ -44,7 +46,8 @@ static void usage(void)
             "  -h, --help  show this usage and exit.\n",
             MW_PRODUCT_SLUG, MW_PRODUCT_SLUG, MW_PRODUCT_SLUG,
             MW_PRODUCT_SLUG, MW_PRODUCT_SLUG, MW_PRODUCT_SLUG,
-            MW_PRODUCT_SLUG, MW_PRODUCT_SLUG, MW_PRODUCT_SLUG);
+            MW_PRODUCT_SLUG, MW_PRODUCT_SLUG, MW_PRODUCT_SLUG,
+            MW_PRODUCT_SLUG);
 }
 
 static int require_root(void)
@@ -602,6 +605,26 @@ static int selftest_cmd(const char *sock_opt, int drill)
     return failed == 0 ? 0 : 1;
 }
 
+static int doctor_cmd(const char *socket_path)
+{
+    mw_diag_report report;
+    size_t i;
+
+    mw_diag_run_for(&report, socket_path);
+    for (i = 0; i < report.count; i++) {
+        const mw_diag_check *c = &report.checks[i];
+
+        printf("%-4s %s: %s\n", mw_diag_status_name(c->status), c->name,
+               c->detail);
+        if (c->status != MW_DIAG_PASS && c->fix[0])
+            printf("     fix: %s\n", c->fix);
+    }
+    printf("summary: %u passed, %u failed, %u warning%s\n",
+           report.passed, report.failed, report.warned,
+           report.warned == 1 ? "" : "s");
+    return report.failed == 0 ? 0 : 1;
+}
+
 int main(int argc, char **argv)
 {
     const char *sock_opt = NULL;
@@ -632,6 +655,32 @@ int main(int argc, char **argv)
     mw_err rc;
     int i;
 
+    if (argc >= 2) {
+        const char *doc_sock = NULL;
+        int ai = 1;
+
+        while (ai + 1 < argc && strcmp(argv[ai], "--socket") == 0) {
+            doc_sock = argv[ai + 1];
+            ai += 2;
+        }
+        if (ai < argc && strcmp(argv[ai], "doctor") == 0) {
+            int j;
+
+            for (j = ai + 1; j < argc; j++) {
+                if (is_help(argv[j])) {
+                    usage();
+                    return 0;
+                }
+                if (strcmp(argv[j], "--socket") == 0 && j + 1 < argc)
+                    doc_sock = argv[++j];
+                else {
+                    usage();
+                    return 2;
+                }
+            }
+            return doctor_cmd(doc_sock);
+        }
+    }
     if (argc >= 2 && strcmp(argv[1], "fw") == 0)
         return fw_cmd(argc - 2, argv + 2);
     if (argc >= 2 && strcmp(argv[1], "disarm") == 0)

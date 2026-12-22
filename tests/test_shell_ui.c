@@ -59,6 +59,7 @@ static int captured_badge_has(const char *needle)
 #include "../src/ui/page_apps.c"
 #include "../src/ui/page_browser.c"
 #include "../src/ui/page_leak.c"
+#include "../src/ui/page_health.c"
 #undef main
 
 #include <cui/cui_render.h>
@@ -154,11 +155,11 @@ int main(void)
     cui_set_reduced_motion(ui, true);
 
     count = shell_pages(pages, MW_PAGE_COUNT);
-    CHECK(count == 9);
+    CHECK(count == 10);
     for (i = 0; i < count; i++)
         seen |= 1 << pages[i].id;
-    CHECK(seen == 0x1ff); /* dashboard, event log, settings, profiles,
-                             rules, history, apps, browser, leak test */
+    CHECK(seen == 0x3ff); /* dashboard, event log, settings, profiles,
+                             rules, history, apps, browser, leak test, health */
     CHECK(strcmp(pages[0].label, text.dashboard) == 0);
 
     frames(ui, pages, count, &d, 3);
@@ -297,6 +298,69 @@ int main(void)
             leak_refresh(fd.path, &loaded.leak);
             CHECK(loaded.leak.checked && loaded.leak.ok &&
                   loaded.leak.count == 1);
+            loaded.health.checked = 1;
+            loaded.health.report.count = 1;
+            loaded.health.report.checks[0].name = "Service active";
+            loaded.health.report.checks[0].status = MW_DIAG_FAIL;
+            (void)snprintf(loaded.health.report.checks[0].detail,
+                           sizeof loaded.health.report.checks[0].detail,
+                           "daemon socket missing");
+            (void)snprintf(loaded.health.report.checks[0].fix,
+                           sizeof loaded.health.report.checks[0].fix,
+                           "Start the daemon service");
+            loaded.health.report.failed = 1;
+            /* D9: bundle copy/opt-in + newest-log tail behavior. */
+            {
+                bundle_ctx bctx;
+                char path[256];
+                FILE *tf;
+
+                loaded.health.include_ips = 0;
+                fill_bundle_ctx(&bctx, &loaded);
+                CHECK(strstr(bctx.state, "203.0.113.7") == NULL);
+                CHECK(bundle_worker(fd.path, &bctx) == 1);
+                CHECK(strstr(bctx.bundle, "diagnostics") != NULL);
+                CHECK(strstr(bctx.bundle, "203.0.113.7") == NULL);
+                loaded.health.include_ips = 1;
+                fill_bundle_ctx(&bctx, &loaded);
+                CHECK(strstr(bctx.state, "203.0.113.7") != NULL);
+                loaded.health.copying = 1;
+                CHECK(bundle_worker(fd.path, &bctx) == 1);
+                bundle_done(ui, &loaded, 1, &bctx, fd.path);
+                CHECK(loaded.health.notice == text.health_copied_ips);
+                CHECK(loaded.health.copying == 0);
+                loaded.health.include_ips = 0;
+                fill_bundle_ctx(&bctx, &loaded);
+                CHECK(bundle_worker(fd.path, &bctx) == 1);
+                bundle_done(ui, &loaded, 1, &bctx, fd.path);
+                CHECK(loaded.health.notice == text.health_copied_redacted);
+                (void)snprintf(path, sizeof path,
+                               "/tmp/mw-health-tail-%ld.log", (long)getpid());
+                tf = fopen(path, "w");
+                CHECK(tf != NULL);
+                if (tf) {
+                    int li;
+
+                    for (li = 1; li <= 205; li++)
+                        (void)fprintf(tf,
+                                      "2026 line%03d %050d\n", li, li);
+                    (void)fclose(tf);
+                    {
+                        char tail[512];
+
+                        tail_200(path, tail, sizeof tail);
+                        CHECK(strstr(tail, "line205") != NULL);
+                        CHECK(strstr(tail, "line001") == NULL);
+                        {
+                            char small[48];
+
+                            tail_200(path, small, sizeof small);
+                            CHECK(small[0] != '\0');
+                        }
+                    }
+                    (void)unlink(path);
+                }
+            }
             for (pi = 0; pi < count; pi++) {
                 loaded.tab = pages[pi].id;
                 for (fi = 0; fi < 2; fi++) {

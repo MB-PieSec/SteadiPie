@@ -29,6 +29,8 @@ int shell_pages(page *out, int max)
           MW_PAGE_LEAK, draw_leak },
         { text.event_log, CUI_ICON_LIST, text.section_tools,
           MW_PAGE_EVENT_LOG, draw_event_log },
+        { text.health_title, CUI_ICON_SHIELD, text.section_system,
+          MW_PAGE_HEALTH, draw_health },
         { text.settings, CUI_ICON_SETTINGS, text.section_system,
           MW_PAGE_SETTINGS, draw_settings },
     };

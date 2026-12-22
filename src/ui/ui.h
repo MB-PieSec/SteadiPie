@@ -474,6 +474,19 @@ typedef struct ui_strings {
     const char *hero_unresponsive_description;
     const char *hero_connection_failed;
     const char *hero_connection_failed_description;
+    /* D9 diagnostics / Health panel. */
+    const char *health_title;
+    const char *health_description;
+    const char *health_run;
+    const char *health_rerun;
+    const char *health_copy;
+    const char *health_include_ips;
+    const char *health_include_ips_hint;
+    const char *health_checking;
+    const char *health_copied_redacted;
+    const char *health_copied_ips;
+    const char *health_copy_failed;
+    const char *health_no_checks;
 } ui_strings;
 
 extern const ui_strings text;
@@ -499,6 +512,10 @@ void draw_browser(cui_ctx *ui, const char *socket_path,
                   dashboard_state *dashboard);
 void draw_leak(cui_ctx *ui, const char *socket_path,
                dashboard_state *dashboard);
+void draw_health(cui_ctx *ui, const char *socket_path,
+                 dashboard_state *dashboard);
+void health_request(cui_ctx *ui, const char *socket_path,
+                    dashboard_state *dashboard);
 /* Runs the self-test once against the daemon and fills the page state (M11.2).
  * Safe to call from the frame loop: it pages through the daemon's checks and
  * comes back when done or on the first failure. */

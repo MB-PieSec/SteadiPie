@@ -363,6 +363,12 @@ else()
     message(STATUS "python3 not found: packaging test skipped")
 endif()
 
+add_executable(test_diagnostics test_diagnostics.c)
+target_link_libraries(test_diagnostics PRIVATE mw_common mw_hardening)
+target_compile_definitions(test_diagnostics PRIVATE
+    MW_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+add_test(NAME diagnostics COMMAND test_diagnostics)
+
 add_executable(test_resolvconf test_resolvconf.c)
 target_link_libraries(test_resolvconf PRIVATE mw_common mw_hardening)
 # Fault injection for backup unlink and fsync cleanup failures.

@@ -140,6 +140,7 @@ int main(int argc, char **argv)
             /* A tab the user just opened has not been fetched for this visit:
              * its page shows the loading state until the read below. */
             fetch_wait = 1;
+            dashboard.health.checked = 0;
             if (dashboard.connected || demo) {
                 dashboard.settings_checked = 0;
                 dashboard.profiles.checked = 0;
@@ -167,6 +168,10 @@ int main(int argc, char **argv)
             dashboard.connected && !dashboard.leak.checked &&
             !ui_action_busy())
             leak_request(ui, socket_path, &dashboard);
+        if (!demo && dashboard.tab == MW_PAGE_HEALTH &&
+            !dashboard.health.checked && !dashboard.health.running &&
+            !ui_action_busy())
+            health_request(ui, socket_path, &dashboard);
 
         apply_appearance(app, ui, &dashboard.appearance, &applied_theme,
                          &applied_accent, &applied_motion);
