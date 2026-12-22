@@ -15,17 +15,20 @@ directions. The host:
 - validates that the message is one flat JSON object with a numeric `id`
   and a non-empty string `cmd` (the same shape the daemon's IPC parser
   accepts). Shape errors get a framed
-  `{"id":<id or 0>,"ok":0,"error":"invalid message"}` reply and the host
-  keeps serving;
+  `{"id":<id or 0>,"ok":0,"code":"invalid_message","error":"invalid message"}`
+  reply and the host keeps serving;
 - forwards valid messages byte for byte to the daemon over the usual IPC
   (one connection per message, like the launcher), checks the reply carries
   the same `id`, and frames the daemon's reply back unchanged;
 - refuses any `cmd` other than the four the extension sends
   (`browser-context`, `site-visit`, `site-action`, `browser-status`) with
-  a framed `command not allowed` reply, without opening a daemon
-  connection;
+  a framed `command not allowed` error (`code:"command_not_allowed"`),
+  without opening a daemon connection;
 - answers `daemon unreachable` / `daemon did not answer` /
-  `bad daemon reply` as framed errors instead of hanging the extension.
+  `bad daemon reply` with `code:"daemon_unreachable"` /
+  `"daemon_no_answer"` / `"bad_reply"` as framed errors instead of hanging
+  the extension. The command names, field names and error codes come from
+  the shared `include/mw/ipc_proto.h` contract (D1).
 
 The daemon re-validates everything it receives and authenticates the
 peer uid against its allow-list (`--users`, default

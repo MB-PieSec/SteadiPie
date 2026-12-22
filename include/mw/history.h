@@ -2,6 +2,7 @@
 #define MW_HISTORY_H
 
 #include <mw/err.h>
+#include <mw/ipc_proto.h>
 #include <stddef.h>
 
 /* Encrypted site memory (F6). One record per registrable domain: the hostname
@@ -24,11 +25,11 @@
  * The plaintext is one "host<TAB>ip\n" line per site (ip may be empty).
  */
 
-#define MW_HISTORY_MAX        1024
-#define MW_HISTORY_HOST_MAX   128
-#define MW_HISTORY_IP_MAX     64
-#define MW_HISTORY_PASS_MIN   8
-#define MW_HISTORY_PASS_MAX   256
+#define MW_HISTORY_MAX MW_IPC_HISTORY_MAX
+#define MW_HISTORY_HOST_MAX MW_IPC_HISTORY_HOST_MAX
+#define MW_HISTORY_IP_MAX MW_IPC_HISTORY_IP_MAX
+#define MW_HISTORY_PASS_MIN MW_IPC_HISTORY_PASS_MIN
+#define MW_HISTORY_PASS_MAX MW_IPC_HISTORY_PASS_MAX
 #define MW_HISTORY_KEY_MAX    32
 #define MW_HISTORY_PATH_MAX   512
 

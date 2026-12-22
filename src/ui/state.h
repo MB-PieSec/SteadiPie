@@ -51,8 +51,8 @@ typedef struct kill_switch_settings_state {
     int loaded;
     int enabled;
     int block_on_stop;
-    char expected[64];
-    char pins[MW_NFT_MAX_PINS][64];
+    char expected[MW_IPC_EXPECTED_IP_MAX];
+    char pins[MW_NFT_MAX_PINS][MW_IPC_PIN_TEXT_MAX];
     size_t pin_count;
     int allow_lan;
     int allow_ipv6_tunnel;
@@ -94,11 +94,11 @@ typedef struct dns_settings_state {
     int takeover_active;
     char takeover_state[32];
     char active_config[1024];
-    char last_error[160];
-    char listen[64];
-    char upstream[256];
-    char doh[MW_ENDPOINT_URL_MAX];
-    char dot[256];
+    char last_error[MW_IPC_LAST_ERROR_MAX];
+    char listen[MW_IPC_DNS_LISTEN_MAX];
+    char upstream[MW_IPC_DNS_UPSTREAM_MAX];
+    char doh[MW_IPC_DNS_DOH_MAX];
+    char dot[MW_IPC_DNS_DOT_MAX];
     int dirty; /* edited since the last load or successful save */
     cui_tone notice_tone;
     const char *notice;
@@ -281,6 +281,7 @@ typedef struct dashboard_state {
     leak_state leak;
     history_state history;
     int connected;
+    int version_mismatch; /* hello handshake failed: versions differ */
     int events_ok;
     int unsafe_ok;
     int status_checked;   /* a status read was attempted (loading is over) */

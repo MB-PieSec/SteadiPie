@@ -467,8 +467,8 @@ static int selftest_fetch(const char *path, uint64_t index, int drill,
     int n;
 
     n = snprintf(request, sizeof request,
-                 "{\"id\":39,\"cmd\":\"selftest\",\"index\":%llu%s}",
-                 (unsigned long long)index, drill ? ",\"drill\":1" : "");
+                 "{\"" MW_IPC_F_ID "\":39,\"" MW_IPC_F_CMD "\":\"" MW_IPC_CMD_SELFTEST "\",\"" MW_IPC_F_INDEX "\":%llu%s}",
+                 (unsigned long long)index, drill ? ",\"" MW_IPC_F_DRILL "\":1" : "");
     if (n < 0 || (size_t)n >= sizeof request) {
         fprintf(stderr, "%sctl: request too large\n", MW_PRODUCT_SLUG);
         return 0;
@@ -491,15 +491,15 @@ static int selftest_fetch(const char *path, uint64_t index, int drill,
     if (rc == MW_OK)
         rc = mw_json_parse(body, len, obj);
     mw_ipc_conn_close(conn);
-    if (rc != MW_OK || !mw_json_uint(obj, "id", &id) || id != 39 ||
-        !mw_json_uint(obj, "ok", &ok) || ok != 1) {
-        const char *error = mw_json_str(obj, "error");
+    if (rc != MW_OK || !mw_json_uint(obj, MW_IPC_F_ID, &id) || id != 39 ||
+        !mw_json_uint(obj, MW_IPC_F_OK, &ok) || ok != 1) {
+        const char *error = mw_json_str(obj, MW_IPC_F_ERROR);
 
         fprintf(stderr, "%sctl: %s\n", MW_PRODUCT_SLUG,
                 error ? error : "request failed");
         return 0;
     }
-    if (!mw_json_uint(obj, "count", count) || *count == 0 || *count > 32) {
+    if (!mw_json_uint(obj, MW_IPC_F_COUNT, count) || *count == 0 || *count > 32) {
         fprintf(stderr, "%sctl: unexpected reply from daemon\n",
                 MW_PRODUCT_SLUG);
         return 0;
@@ -523,7 +523,7 @@ static int panic_cmd(const char *sock_opt)
         }
         path = default_sock;
     }
-    rc = send_control(path, "{\"id\":38,\"cmd\":\"panic\"}", 38);
+    rc = send_control(path, "{\"" MW_IPC_F_ID "\":38,\"" MW_IPC_F_CMD "\":\"" MW_IPC_CMD_PANIC "\"}", 38);
     if (rc == 1) {
         printf("panic sent: all traffic blocked until you resume\n");
         return 0;
@@ -559,7 +559,7 @@ static int selftest_cmd(const char *sock_opt, int drill)
 
         if (!selftest_fetch(path, i, drill, &obj, &count))
             return 1;
-        if (!mw_json_uint(&obj, "index", &index) || index != i) {
+        if (!mw_json_uint(&obj, MW_IPC_F_INDEX, &index) || index != i) {
             fprintf(stderr, "%sctl: unexpected reply from daemon\n",
                     MW_PRODUCT_SLUG);
             return 1;
@@ -568,10 +568,10 @@ static int selftest_cmd(const char *sock_opt, int drill)
             printf("self-test: %llu check%s\n", (unsigned long long)count,
                    count == 1 ? "" : "s");
         }
-        status = mw_json_str(&obj, "status");
-        title = mw_json_str(&obj, "title");
-        detail = mw_json_str(&obj, "detail");
-        fix = mw_json_str(&obj, "fix");
+        status = mw_json_str(&obj, MW_IPC_F_STATUS);
+        title = mw_json_str(&obj, MW_IPC_F_TITLE);
+        detail = mw_json_str(&obj, MW_IPC_F_DETAIL);
+        fix = mw_json_str(&obj, MW_IPC_F_FIX);
         if (!status || !title)
             continue;
         if (strcmp(status, "pass") == 0) {
@@ -607,7 +607,7 @@ int main(int argc, char **argv)
     const char *sock_opt = NULL;
     const char *cmd = NULL;
     const char *path;
-    const char *request = "{\"id\":1,\"cmd\":\"status\"}";
+    const char *request = "{\"" MW_IPC_F_ID "\":1,\"" MW_IPC_F_CMD "\":\"" MW_IPC_CMD_STATUS "\"}";
     char default_path[128];
     const void *body = NULL;
     size_t len = 0;
@@ -667,7 +667,7 @@ int main(int argc, char **argv)
             usage();
             return 2;
         }
-        if (strcmp(cmd, "events-export") == 0) {
+        if (strcmp(cmd, MW_IPC_CMD_EVENTS_EXPORT) == 0) {
             char *sub_argv[1] = { (char *)extra };
 
             if (extra_count > 1) {
@@ -676,14 +676,14 @@ int main(int argc, char **argv)
             }
             return events_export_cmd(extra_count, sub_argv, sock_opt);
         }
-        if (strcmp(cmd, "selftest") == 0) {
+        if (strcmp(cmd, MW_IPC_CMD_SELFTEST) == 0) {
             if (extra_count) {
                 usage();
                 return 2;
             }
             return selftest_cmd(sock_opt, drill);
         }
-        if (strcmp(cmd, "panic") == 0) {
+        if (strcmp(cmd, MW_IPC_CMD_PANIC) == 0) {
             if (extra_count || drill) {
                 usage();
                 return 2;
@@ -694,7 +694,7 @@ int main(int argc, char **argv)
             usage();
             return 2;
         }
-        if (strcmp(cmd, "status") != 0) {
+        if (strcmp(cmd, MW_IPC_CMD_STATUS) != 0) {
             fprintf(stderr, "%sctl: unknown command '%s'\n",
                     MW_PRODUCT_SLUG, cmd);
             return 2;
@@ -739,21 +739,21 @@ int main(int argc, char **argv)
 
     rc = mw_json_parse(body, len, &obj);
     mw_ipc_conn_close(conn); /* parsed values now live in obj */
-    if (rc != MW_OK || !mw_json_uint(&obj, "id", &id) || id != MW_CTL_ID) {
+    if (rc != MW_OK || !mw_json_uint(&obj, MW_IPC_F_ID, &id) || id != MW_CTL_ID) {
         fprintf(stderr, "%sctl: unexpected reply from daemon\n", MW_PRODUCT_SLUG);
         return 1;
     }
 
-    if (!mw_json_uint(&obj, "ok", &ok) || ok != 1) {
-        error = mw_json_str(&obj, "error");
+    if (!mw_json_uint(&obj, MW_IPC_F_OK, &ok) || ok != 1) {
+        error = mw_json_str(&obj, MW_IPC_F_ERROR);
         fprintf(stderr, "%sctl: %s\n", MW_PRODUCT_SLUG,
                 error ? error : "request failed");
         return 1;
     }
 
-    status = mw_json_str(&obj, "status");
-    version = mw_json_str(&obj, "version");
-    if (!status || !version || !mw_json_uint(&obj, "pid", &pid)) {
+    status = mw_json_str(&obj, MW_IPC_F_STATUS);
+    version = mw_json_str(&obj, MW_IPC_F_VERSION);
+    if (!status || !version || !mw_json_uint(&obj, MW_IPC_F_PID, &pid)) {
         fprintf(stderr, "%sctl: incomplete reply from daemon\n", MW_PRODUCT_SLUG);
         return 1;
     }
@@ -761,20 +761,20 @@ int main(int argc, char **argv)
     printf("status: %s\npid: %llu\nversion: %s\n", status,
            (unsigned long long)pid, version);
 
-    ip = mw_json_str(&obj, "ip");
-    (void)mw_json_uint(&obj, "tunnel", &tunnel);
-    (void)mw_json_uint(&obj, "since", &since);
+    ip = mw_json_str(&obj, MW_IPC_F_IP);
+    (void)mw_json_uint(&obj, MW_IPC_F_TUNNEL, &tunnel);
+    (void)mw_json_uint(&obj, MW_IPC_F_SINCE, &since);
     if (ip && ip[0] != '\0')
         printf("ip: %s\ntunnel: %s\nsince: %llu\n", ip,
                tunnel ? "yes" : "no", (unsigned long long)since);
     else
         printf("ip: unknown (no endpoints configured or no answer yet)\n");
 
-    country = mw_json_str(&obj, "country");
-    region = mw_json_str(&obj, "region");
-    city = mw_json_str(&obj, "city");
-    timezone = mw_json_str(&obj, "timezone");
-    loc = mw_json_str(&obj, "loc");
+    country = mw_json_str(&obj, MW_IPC_F_COUNTRY);
+    region = mw_json_str(&obj, MW_IPC_F_REGION);
+    city = mw_json_str(&obj, MW_IPC_F_CITY);
+    timezone = mw_json_str(&obj, MW_IPC_F_TIMEZONE);
+    loc = mw_json_str(&obj, MW_IPC_F_LOC);
     if ((country && country[0] != '\0') || (timezone && timezone[0] != '\0')) {
         if (country && country[0] != '\0')
             printf("country: %s\n", country);
@@ -788,8 +788,8 @@ int main(int argc, char **argv)
             printf("location: %s\n", loc);
     }
 
-    killswitch = mw_json_str(&obj, "killswitch");
-    expected_ip = mw_json_str(&obj, "expected");
+    killswitch = mw_json_str(&obj, MW_IPC_F_KILLSWITCH);
+    expected_ip = mw_json_str(&obj, MW_IPC_F_EXPECTED);
     if (killswitch && killswitch[0] != '\0') {
         if (expected_ip && expected_ip[0] != '\0')
             printf("kill switch: %s (expected %s)\n", killswitch,

@@ -72,8 +72,8 @@ struct unsafe_period {
 
 /* Accent indexes are the UI's accent list (CUI's cui_accent values). The
  * daemon stores and range-checks them but never uses them. */
-#define MW_APPEARANCE_ACCENT_MAX 7u
-#define MW_APPEARANCE_THEME_MAX  2u
+#define MW_APPEARANCE_ACCENT_MAX MW_IPC_ACCENT_MAX
+#define MW_APPEARANCE_THEME_MAX  MW_IPC_THEME_MAX
 
 struct daemon;
 static void log_line(struct daemon *d, mw_log_level level, const char *fmt, ...);
@@ -174,10 +174,10 @@ struct daemon {
     const char *dns_dot;
     mw_dns *dns;
     /* Runtime DNS settings (M5.7): --dns-* seed these, set-dns replaces them. */
-    char dns_listen_text[64];
-    char dns_upstream_text[256];
-    char dns_doh_text[MW_ENDPOINT_URL_MAX];
-    char dns_dot_text[256];
+    char dns_listen_text[MW_IPC_DNS_LISTEN_MAX];
+    char dns_upstream_text[MW_IPC_DNS_UPSTREAM_MAX];
+    char dns_doh_text[MW_IPC_DNS_DOH_MAX];
+    char dns_dot_text[MW_IPC_DNS_DOT_MAX];
     int dns_mode; /* 0 plain, 1 DoH, 2 DoT */
     int dns_failing; /* only the first failure in a row is logged */
     const char *resolvconf_path; /* --resolvconf, only with --dns-takeover */
@@ -195,12 +195,12 @@ struct daemon {
     int nm_error;           /* apply/restore error or retained handle */
     int nm_restore_pending; /* restore reload failed; retry pending */
     int dns_rollback_failed; /* last runtime rollback left residual state */
-    char dns_last_error[160];
+    char dns_last_error[MW_IPC_LAST_ERROR_MAX];
     /* Active listener snapshot, separate from requested persisted fields. */
-    char dns_active_listen_text[64];
-    char dns_active_upstream_text[256];
-    char dns_active_doh_text[MW_ENDPOINT_URL_MAX];
-    char dns_active_dot_text[256];
+    char dns_active_listen_text[MW_IPC_DNS_LISTEN_MAX];
+    char dns_active_upstream_text[MW_IPC_DNS_UPSTREAM_MAX];
+    char dns_active_doh_text[MW_IPC_DNS_DOH_MAX];
+    char dns_active_dot_text[MW_IPC_DNS_DOT_MAX];
     int dns_active_mode;
     int runtime_dir_fd; /* validated /run/<slug> fd until socket setup */
     mw_profile_set profiles;
@@ -622,18 +622,28 @@ static int tunnel_present(void)
     return found;
 }
 
-static void reply_error(struct daemon *d, mw_ipc_conn *conn, uint64_t id,
-                        const char *message)
+static void reply_error_code(struct daemon *d, mw_ipc_conn *conn,
+                             uint64_t id, const char *code,
+                             const char *message)
 {
-    char buf[128];
+    char buf[MW_IPC_MAX_ERROR + MW_IPC_MAX_CODE + 96];
     int n;
 
-    n = snprintf(buf, sizeof buf, "{\"id\":%llu,\"ok\":0,\"error\":\"%s\"}",
-                 (unsigned long long)id, message);
+    n = snprintf(buf, sizeof buf,
+                 "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK "\":0,"
+                 "\"" MW_IPC_F_CODE "\":\"%s\",\"" MW_IPC_F_ERROR
+                 "\":\"%s\"}",
+                 (unsigned long long)id, code, message);
     if (n > 0 && (size_t)n < sizeof buf)
         send_reply(d, conn, buf, (size_t)n);
     else if (d)
         log_line(d, MW_LOG_ERROR, "ipc: error reply buffer too small");
+}
+
+static void reply_error(struct daemon *d, mw_ipc_conn *conn, uint64_t id,
+                        const char *message)
+{
+    reply_error_code(d, conn, id, MW_IPC_CODE_FAILED, message);
 }
 
 /* Writes len bytes of in to out as a JSON string body. Newline, quote and
@@ -688,7 +698,7 @@ static void reply_events(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
     json_escape(escaped, sizeof escaped, tail, used);
 
     n = snprintf(buf, sizeof buf,
-                 "{\"id\":%llu,\"ok\":1,\"events\":\"%s\"}",
+                 "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK "\":1,\"" MW_IPC_F_EVENTS "\":\"%s\"}",
                  (unsigned long long)id, escaped);
     if (n < 0 || (size_t)n >= sizeof buf) {
         reply_error(d, conn, id, "event log reply too large");
@@ -715,7 +725,7 @@ static void reply_events_export(struct daemon *d, mw_ipc_conn *conn,
     size_t used = 0;
     int n;
 
-    if (!mw_json_uint(req, "offset", &offset)) {
+    if (!mw_json_uint(req, MW_IPC_F_OFFSET, &offset)) {
         reply_error(d, conn, id, "missing export offset");
         return;
     }
@@ -727,7 +737,7 @@ static void reply_events_export(struct daemon *d, mw_ipc_conn *conn,
     json_escape(escaped, sizeof escaped, page, used);
 
     n = snprintf(buf, sizeof buf,
-                 "{\"id\":%llu,\"ok\":1,\"chunk\":\"%s\",\"next\":%llu}",
+                 "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK "\":1,\"" MW_IPC_F_CHUNK "\":\"%s\",\"" MW_IPC_F_NEXT "\":%llu}",
                  (unsigned long long)id, escaped,
                  (unsigned long long)next);
     if (n < 0 || (size_t)n >= sizeof buf) {
@@ -766,7 +776,7 @@ static void reply_unsafe_periods(struct daemon *d, mw_ipc_conn *conn,
     }
     json_escape(escaped, sizeof escaped, text, used);
 
-    n = snprintf(buf, sizeof buf, "{\"id\":%llu,\"ok\":1,\"periods\":\"%s\"}",
+    n = snprintf(buf, sizeof buf, "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK "\":1,\"" MW_IPC_F_PERIODS "\":\"%s\"}",
                  (unsigned long long)id, escaped);
     if (n == 0 || (size_t)n >= sizeof buf) {
         reply_error(d, conn, id, "unsafe periods reply too large");
@@ -798,7 +808,7 @@ static void reply_settings(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
     json_escape(escaped, sizeof escaped, ifaces, used);
 
     n = snprintf(buf, sizeof buf,
-                 "{\"id\":%llu,\"ok\":1,\"interval\":%lld,\"endpoint_count\":%zu",
+                 "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK "\":1,\"" MW_IPC_F_INTERVAL "\":%lld,\"" MW_IPC_F_ENDPOINT_COUNT "\":%zu",
                  (unsigned long long)id,
                  (long long)(d->check_interval_ms / 1000), d->endpoint_count);
     if (n < 0 || (size_t)n >= sizeof buf) {
@@ -809,7 +819,7 @@ static void reply_settings(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
 
     for (i = 0; i < d->endpoint_count; i++) {
         /* endpoint_valid() keeps URLs free of JSON metacharacters. */
-        n = snprintf(buf + used, sizeof buf - used, ",\"endpoint%zu\":\"%s\"",
+        n = snprintf(buf + used, sizeof buf - used, ",\"" MW_IPC_F_ENDPOINT_PREFIX "%zu\":\"%s\"",
                      i, d->endpoints[i]);
         if (n < 0 || (size_t)n >= sizeof buf - used) {
             reply_error(d, conn, id, "settings reply too large");
@@ -818,7 +828,7 @@ static void reply_settings(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
         used += (size_t)n;
     }
 
-    n = snprintf(buf + used, sizeof buf - used, ",\"interfaces\":\"%s\"}",
+    n = snprintf(buf + used, sizeof buf - used, ",\"" MW_IPC_F_INTERFACES "\":\"%s\"}",
                  escaped);
     if (n < 0 || (size_t)n >= sizeof buf - used) {
         reply_error(d, conn, id, "settings reply too large");
@@ -836,8 +846,8 @@ static void reply_kill_switch_settings(struct daemon *d, mw_ipc_conn *conn,
     int n, i;
 
     n = snprintf(buf, sizeof buf,
-                 "{\"id\":%llu,\"ok\":1,\"enabled\":%d,"
-                 "\"auto_resume\":%u,\"block_on_stop\":%d",
+                 "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK "\":1,\"" MW_IPC_F_ENABLED "\":%d,"
+                 "\"" MW_IPC_F_AUTO_RESUME "\":%u,\"" MW_IPC_F_BLOCK_ON_STOP "\":%d",
                  (unsigned long long)id, d->ks_enabled, d->auto_resume,
                  d->block_on_stop);
     if (n < 0 || (size_t)n >= sizeof buf) {
@@ -847,8 +857,8 @@ static void reply_kill_switch_settings(struct daemon *d, mw_ipc_conn *conn,
     used = (size_t)n;
     if (d->ks_enabled) {
         n = snprintf(buf + used, sizeof buf - used,
-                     ",\"expected\":\"%s\",\"allow_lan\":%d,"
-                     "\"allow_ipv6_tunnel\":%d,\"pin_count\":%zu",
+                     ",\"" MW_IPC_F_EXPECTED "\":\"%s\",\"" MW_IPC_F_ALLOW_LAN "\":%d,"
+                     "\"" MW_IPC_F_ALLOW_IPV6_TUNNEL "\":%d,\"" MW_IPC_F_PIN_COUNT "\":%zu",
                      mw_ksctl_expected(&d->ksctl)->address,
                      d->nft_cfg.allow_lan, d->nft_cfg.ipv6_allow_tunnel,
                      d->nft_cfg.pin_count);
@@ -859,8 +869,8 @@ static void reply_kill_switch_settings(struct daemon *d, mw_ipc_conn *conn,
         used += (size_t)n;
     } else {
         n = snprintf(buf + used, sizeof buf - used,
-                     ",\"expected\":\"\",\"allow_lan\":%d,"
-                     "\"allow_ipv6_tunnel\":%d,\"pin_count\":0",
+                     ",\"" MW_IPC_F_EXPECTED "\":\"\",\"" MW_IPC_F_ALLOW_LAN "\":%d,"
+                     "\"" MW_IPC_F_ALLOW_IPV6_TUNNEL "\":%d,\"" MW_IPC_F_PIN_COUNT "\":0",
                      d->nft_cfg.allow_lan, d->nft_cfg.ipv6_allow_tunnel);
         if (n < 0 || (size_t)n >= sizeof buf - used) {
             reply_error(d, conn, id, "settings reply too large");
@@ -876,14 +886,14 @@ static void reply_kill_switch_settings(struct daemon *d, mw_ipc_conn *conn,
             return;
         }
         n = snprintf(buf + used, sizeof buf - used,
-                     ",\"pin%u\":\"%s\"", (unsigned)i, pin_text);
+                     ",\"" MW_IPC_F_PIN_PREFIX "%u\":\"%s\"", (unsigned)i, pin_text);
         if (n < 0 || (size_t)n >= sizeof buf - used) {
             reply_error(d, conn, id, "settings reply too large");
             return;
         }
         used += (size_t)n;
     }
-    n = snprintf(buf + used, sizeof buf - used, ",\"exempt_count\":%zu",
+    n = snprintf(buf + used, sizeof buf - used, ",\"" MW_IPC_F_EXEMPT_COUNT "\":%zu",
                  d->nft_cfg.exempt_count);
     if (n < 0 || (size_t)n >= sizeof buf - used) {
         reply_error(d, conn, id, "settings reply too large");
@@ -891,7 +901,7 @@ static void reply_kill_switch_settings(struct daemon *d, mw_ipc_conn *conn,
     }
     used += (size_t)n;
     for (i = 0; i < (int)d->nft_cfg.exempt_count; i++) {
-        n = snprintf(buf + used, sizeof buf - used, ",\"exempt%u\":\"%s\"",
+        n = snprintf(buf + used, sizeof buf - used, ",\"" MW_IPC_F_EXEMPT_PREFIX "%u\":\"%s\"",
                      (unsigned)i, d->nft_cfg.exempt[i]);
         if (n < 0 || (size_t)n >= sizeof buf - used) {
             reply_error(d, conn, id, "settings reply too large");
@@ -933,8 +943,8 @@ static void reply_reconnect_settings(struct daemon *d, mw_ipc_conn *conn,
     if (d->reconnect.last_at != 0 && now > d->reconnect.last_at)
         age = now - d->reconnect.last_at;
     n = snprintf(buf, sizeof buf,
-                 "{\"id\":%llu,\"ok\":1,\"enabled\":%d,\"argc\":%zu,"
-                 "\"attempts\":%u,\"last_ok\":%d,\"last_age\":%llu",
+                 "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK "\":1,\"" MW_IPC_F_ENABLED "\":%d,\"" MW_IPC_F_ARGC "\":%zu,"
+                 "\"" MW_IPC_F_ATTEMPTS "\":%u,\"" MW_IPC_F_LAST_OK "\":%d,\"" MW_IPC_F_LAST_AGE "\":%llu",
                  (unsigned long long)id, d->reconnect.enabled,
                  d->reconnect.argc, d->reconnect.attempts,
                  d->reconnect.last_ok, age);
@@ -946,7 +956,7 @@ static void reply_reconnect_settings(struct daemon *d, mw_ipc_conn *conn,
     for (i = 0; i < d->reconnect.argc; i++) {
         json_escape(arg, sizeof arg, d->reconnect.args[i],
                     strlen(d->reconnect.args[i]));
-        n = snprintf(buf + used, sizeof buf - used, ",\"arg%zu\":\"%s\"", i,
+        n = snprintf(buf + used, sizeof buf - used, ",\"" MW_IPC_F_ARG_PREFIX "%zu\":\"%s\"", i,
                      arg);
         if (n < 0 || (size_t)n >= sizeof buf - used) {
             reply_error(d, conn, id, "reconnect settings reply too large");
@@ -984,12 +994,49 @@ static void handle_reconnect_run(struct daemon *d, mw_ipc_conn *conn,
     log_line(d, ok ? MW_LOG_INFO : MW_LOG_WARN,
              "reconnect command run on request: %s", ok ? "ok" : "failed");
     n = snprintf(buf, sizeof buf,
-                 "{\"id\":%llu,\"ok\":1,\"exit_ok\":%d}",
+                 "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK "\":1,\"" MW_IPC_F_EXIT_OK "\":%d}",
                  (unsigned long long)id, ok);
     if (n > 0 && (size_t)n < sizeof buf)
         send_reply(d, conn, buf, (size_t)n);
     else
         reply_error(d, conn, id, "reconnect reply too large");
+}
+
+/* Version handshake (D1): the client sends its protocol version and gets the
+ * daemon's protocol version and product version back. A protocol mismatch is
+ * an error reply that still carries both daemon versions so the UI can show
+ * the exact "restart the app or service" state. */
+static void reply_hello(struct daemon *d, mw_ipc_conn *conn,
+                        const mw_json_obj *req, uint64_t id)
+{
+    uint64_t protocol = 0;
+    char buf[MW_IPC_MAX_VERSION + MW_IPC_MAX_ERROR + 128];
+    int n;
+
+    if (!mw_json_uint(req, MW_IPC_F_PROTOCOL, &protocol) ||
+        protocol != MW_IPC_PROTO_VERSION) {
+        n = snprintf(buf, sizeof buf,
+                     "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK "\":0,"
+                     "\"" MW_IPC_F_CODE "\":\"" MW_IPC_CODE_VERSION_MISMATCH
+                     "\",\"" MW_IPC_F_ERROR "\":\""
+                     MW_IPC_ERR_VERSION_MISMATCH "\",\""
+                     MW_IPC_F_PROTOCOL "\":%d,\"" MW_IPC_F_VERSION
+                     "\":\"%s\"}",
+                     (unsigned long long)id, (int)MW_IPC_PROTO_VERSION,
+                     mw_version());
+    } else {
+        n = snprintf(buf, sizeof buf,
+                     "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK "\":1,"
+                     "\"" MW_IPC_F_PROTOCOL "\":%d,\"" MW_IPC_F_VERSION
+                     "\":\"%s\"}",
+                     (unsigned long long)id, (int)MW_IPC_PROTO_VERSION,
+                     mw_version());
+    }
+    if (n <= 0 || (size_t)n >= sizeof buf) {
+        reply_error(d, conn, id, "hello reply too large");
+        return;
+    }
+    send_reply(d, conn, buf, (size_t)n);
 }
 
 static void reply_status(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
@@ -1002,18 +1049,18 @@ static void reply_status(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
 
     if ((d->state.flags & MW_IPSTATE_VALID) != 0) {
         n = snprintf(buf, sizeof buf,
-                     "{\"id\":%llu,\"ok\":1,\"pid\":%ld,\"version\":\"%s\","
-                     "\"status\":\"running\",\"ip\":\"%s\",\"family\":%d,"
-                     "\"tunnel\":%d,\"since\":%llu",
+                     "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK "\":1,\"" MW_IPC_F_PID "\":%ld,\"" MW_IPC_F_VERSION "\":\"%s\","
+                     "\"" MW_IPC_F_STATUS "\":\"running\",\"" MW_IPC_F_IP "\":\"%s\",\"" MW_IPC_F_FAMILY "\":%d,"
+                     "\"" MW_IPC_F_TUNNEL "\":%d,\"" MW_IPC_F_SINCE "\":%llu",
                      (unsigned long long)id, (long)getpid(), mw_version(),
                      d->state.ip.address, (int)d->state.ip.family,
                      d->state.tunnel,
                      (unsigned long long)d->state.changed_at);
     } else {
         n = snprintf(buf, sizeof buf,
-                     "{\"id\":%llu,\"ok\":1,\"pid\":%ld,\"version\":\"%s\","
-                     "\"status\":\"running\",\"ip\":\"\",\"family\":0,"
-                     "\"tunnel\":0,\"since\":0",
+                     "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK "\":1,\"" MW_IPC_F_PID "\":%ld,\"" MW_IPC_F_VERSION "\":\"%s\","
+                     "\"" MW_IPC_F_STATUS "\":\"running\",\"" MW_IPC_F_IP "\":\"\",\"" MW_IPC_F_FAMILY "\":0,"
+                     "\"" MW_IPC_F_TUNNEL "\":0,\"" MW_IPC_F_SINCE "\":0",
                      (unsigned long long)id, (long)getpid(), mw_version());
     }
     if (n < 0 || (size_t)n >= sizeof buf) {
@@ -1030,8 +1077,8 @@ static void reply_status(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
             loc[0] = '\0';
         }
         n = snprintf(buf + used, sizeof buf - used,
-                     ",\"country\":\"%s\",\"region\":\"%s\",\"city\":\"%s\","
-                     "\"timezone\":\"%s\",\"loc\":\"%s\"",
+                     ",\"" MW_IPC_F_COUNTRY "\":\"%s\",\"" MW_IPC_F_REGION "\":\"%s\",\"" MW_IPC_F_CITY "\":\"%s\","
+                     "\"" MW_IPC_F_TIMEZONE "\":\"%s\",\"" MW_IPC_F_LOC "\":\"%s\"",
                      geo->country, geo->region, geo->city, geo->timezone, loc);
         if (n < 0 || (size_t)n >= sizeof buf - used) {
             reply_error(d, conn, id, "status reply too large");
@@ -1042,7 +1089,7 @@ static void reply_status(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
 
     if (d->ks_enabled) {
         n = snprintf(buf + used, sizeof buf - used,
-                     ",\"killswitch\":\"%s\",\"expected\":\"%s\"",
+                     ",\"" MW_IPC_F_KILLSWITCH "\":\"%s\",\"" MW_IPC_F_EXPECTED "\":\"%s\"",
                      mw_ks_state_name(mw_ksctl_state(&d->ksctl)),
                      mw_ksctl_expected(&d->ksctl)->address);
         if (n < 0 || (size_t)n >= sizeof buf - used) {
@@ -1063,7 +1110,7 @@ static void reply_status(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
                                  : MW_ERR_INVALID;
 
             n = snprintf(buf + used, sizeof buf - used,
-                         ",\"fw_truth\":\"%s\"",
+                         ",\"" MW_IPC_F_FW_TRUTH "\":\"%s\"",
                          fw_rc != MW_OK ? "unknown"
                                         : (fw_real_armed ? "armed" : "unarmed"));
             if (n < 0 || (size_t)n >= sizeof buf - used) {
@@ -1081,7 +1128,7 @@ static void reply_status(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
                 unsigned long long remaining = until > now ? until - now : 0;
 
                 n = snprintf(buf + used, sizeof buf - used,
-                             ",\"pause_seconds\":%llu", remaining);
+                             ",\"" MW_IPC_F_PAUSE_SECONDS "\":%llu", remaining);
                 if (n < 0 || (size_t)n >= sizeof buf - used) {
                     reply_error(d, conn, id, "status reply too large");
                     return;
@@ -1089,7 +1136,7 @@ static void reply_status(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
                 used += (size_t)n;
             }
             if (mw_ks_panic_latched(&d->ksctl.ks)) {
-                n = snprintf(buf + used, sizeof buf - used, ",\"panic\":1");
+                n = snprintf(buf + used, sizeof buf - used, ",\"" MW_IPC_F_PANIC "\":1");
                 if (n < 0 || (size_t)n >= sizeof buf - used) {
                     reply_error(d, conn, id, "status reply too large");
                     return;
@@ -1116,7 +1163,7 @@ static void reply_status(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
         struct dns_status_view dv;
 
         dns_status_view(d, &dv);
-        n = snprintf(buf + used, sizeof buf - used, ",\"dns_truth\":\"%s\"",
+        n = snprintf(buf + used, sizeof buf - used, ",\"" MW_IPC_F_DNS_TRUTH "\":\"%s\"",
                      dns_takeover_state_name(&dv));
         if (n < 0 || (size_t)n >= sizeof buf - used) {
             reply_error(d, conn, id, "status reply too large");
@@ -1144,7 +1191,7 @@ static void reply_status(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
                                            ? "match"
                                            : "mismatch");
 
-        n = snprintf(buf + used, sizeof buf - used, ",\"tz_truth\":\"%s\"",
+        n = snprintf(buf + used, sizeof buf - used, ",\"" MW_IPC_F_TZ_TRUTH "\":\"%s\"",
                      tz_truth);
         if (n < 0 || (size_t)n >= sizeof buf - used) {
             reply_error(d, conn, id, "status reply too large");
@@ -1166,7 +1213,7 @@ static void reply_status(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
             app_rules_truth = NULL;
         if (ruleset_truth) {
             n = snprintf(buf + used, sizeof buf - used,
-                         ",\"ruleset_truth\":\"%s\"", ruleset_truth);
+                         ",\"" MW_IPC_F_RULESET_TRUTH "\":\"%s\"", ruleset_truth);
             if (n < 0 || (size_t)n >= sizeof buf - used) {
                 reply_error(d, conn, id, "status reply too large");
                 return;
@@ -1175,7 +1222,7 @@ static void reply_status(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
         }
         if (app_rules_truth) {
             n = snprintf(buf + used, sizeof buf - used,
-                         ",\"app_rules_truth\":\"%s\"", app_rules_truth);
+                         ",\"" MW_IPC_F_APP_RULES_TRUTH "\":\"%s\"", app_rules_truth);
             if (n < 0 || (size_t)n >= sizeof buf - used) {
                 reply_error(d, conn, id, "status reply too large");
                 return;
@@ -1192,7 +1239,7 @@ static void reply_status(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
 
             if (cg_truth) {
                 n = snprintf(buf + used, sizeof buf - used,
-                             ",\"cgroup_dirs_truth\":\"%s\"", cg_truth);
+                             ",\"" MW_IPC_F_CGROUP_DIRS_TRUTH "\":\"%s\"", cg_truth);
                 if (n < 0 || (size_t)n >= sizeof buf - used) {
                     reply_error(d, conn, id, "status reply too large");
                     return;
@@ -1228,7 +1275,7 @@ static void reply_status(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
 
             if (dns_rules_truth) {
                 n = snprintf(buf + used, sizeof buf - used,
-                             ",\"dns_rules_truth\":\"%s\"",
+                             ",\"" MW_IPC_F_DNS_RULES_TRUTH "\":\"%s\"",
                              dns_rules_truth);
                 if (n < 0 || (size_t)n >= sizeof buf - used) {
                     reply_error(d, conn, id, "status reply too large");
@@ -1245,7 +1292,7 @@ static void reply_status(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
     {
         const char *state = reputation_name(d);
 
-        n = snprintf(buf + used, sizeof buf - used, ",\"reputation\":\"%s\"",
+        n = snprintf(buf + used, sizeof buf - used, ",\"" MW_IPC_F_REPUTATION "\":\"%s\"",
                      state);
         if (n < 0 || (size_t)n >= sizeof buf - used) {
             reply_error(d, conn, id, "status reply too large");
@@ -1260,7 +1307,7 @@ static void reply_status(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
             json_escape(detail, sizeof detail, d->reputation.detail,
                         strlen(d->reputation.detail));
             n = snprintf(buf + used, sizeof buf - used,
-                         ",\"reputation_detail\":\"%s\"", detail);
+                         ",\"" MW_IPC_F_REPUTATION_DETAIL "\":\"%s\"", detail);
             if (n < 0 || (size_t)n >= sizeof buf - used) {
                 reply_error(d, conn, id, "status reply too large");
                 return;
@@ -1280,7 +1327,7 @@ static void reply_status(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
 static void reply_ok(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
 {
     char buf[64];
-    int n = snprintf(buf, sizeof buf, "{\"id\":%llu,\"ok\":1}",
+    int n = snprintf(buf, sizeof buf, "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK "\":1}",
                      (unsigned long long)id);
 
     if (n > 0 && (size_t)n < sizeof buf)
@@ -1298,12 +1345,12 @@ static void handle_settings(struct daemon *d, mw_ipc_conn *conn,
     char key[24];
     uint64_t interval, count, i;
 
-    if (!mw_json_uint(req, "interval", &interval) ||
+    if (!mw_json_uint(req, MW_IPC_F_INTERVAL, &interval) ||
         interval < MW_POLL_MIN_S || interval > MW_POLL_MAX_S) {
         reply_error(d, conn, id, "interval out of range");
         return;
     }
-    if (!mw_json_uint(req, "endpoint_count", &count) ||
+    if (!mw_json_uint(req, MW_IPC_F_ENDPOINT_COUNT, &count) ||
         count > MW_ENDPOINT_MAX) {
         reply_error(d, conn, id, "bad endpoint count");
         return;
@@ -1311,7 +1358,7 @@ static void handle_settings(struct daemon *d, mw_ipc_conn *conn,
     for (i = 0; i < count; i++) {
         const char *url;
 
-        (void)snprintf(key, sizeof key, "endpoint%u", (unsigned)i);
+        (void)snprintf(key, sizeof key, MW_IPC_F_ENDPOINT_PREFIX "%u", (unsigned)i);
         url = mw_json_str(req, key);
         if (!endpoint_valid(url)) {
             reply_error(d, conn, id, "endpoint must be an https:// URL");
@@ -1348,23 +1395,23 @@ static void handle_kill_switch_settings(struct daemon *d, mw_ipc_conn *conn,
     uint64_t block_on_stop = (uint64_t)d->block_on_stop;
     mw_err rc;
 
-    if (!mw_json_uint(req, "enabled", &enabled) || enabled > 1 ||
-        !mw_json_uint(req, "auto_resume", &auto_resume) ||
+    if (!mw_json_uint(req, MW_IPC_F_ENABLED, &enabled) || enabled > 1 ||
+        !mw_json_uint(req, MW_IPC_F_AUTO_RESUME, &auto_resume) ||
         auto_resume > MW_KS_AUTO_RESUME_MAX)
         { reply_error(d, conn, id, "invalid kill switch settings"); return; }
-    if (mw_json_str(req, "block_on_stop") != NULL ||
-        (mw_json_uint(req, "block_on_stop", &block_on_stop) &&
+    if (mw_json_str(req, MW_IPC_F_BLOCK_ON_STOP) != NULL ||
+        (mw_json_uint(req, MW_IPC_F_BLOCK_ON_STOP, &block_on_stop) &&
          block_on_stop > 1))
         { reply_error(d, conn, id, "invalid stop setting"); return; }
 
     cfg = d->nft_cfg;
-    if (!mw_json_uint(req, "allow_lan", &i) || i > 1)
+    if (!mw_json_uint(req, MW_IPC_F_ALLOW_LAN, &i) || i > 1)
         { reply_error(d, conn, id, "invalid LAN setting"); return; }
     cfg.allow_lan = (int)i;
-    if (!mw_json_uint(req, "allow_ipv6_tunnel", &i) || i > 1)
+    if (!mw_json_uint(req, MW_IPC_F_ALLOW_IPV6_TUNNEL, &i) || i > 1)
         { reply_error(d, conn, id, "invalid IPv6 setting"); return; }
     cfg.ipv6_allow_tunnel = (int)i;
-    if (!mw_json_uint(req, "pin_count", &count) || count > MW_NFT_MAX_PINS)
+    if (!mw_json_uint(req, MW_IPC_F_PIN_COUNT, &count) || count > MW_NFT_MAX_PINS)
         { reply_error(d, conn, id, "bad pinned endpoint count"); return; }
 
     cfg.pin_count = 0;
@@ -1372,7 +1419,7 @@ static void handle_kill_switch_settings(struct daemon *d, mw_ipc_conn *conn,
         char key[32];
         const char *text;
 
-        (void)snprintf(key, sizeof key, "pin%llu", (unsigned long long)i);
+        (void)snprintf(key, sizeof key, MW_IPC_F_PIN_PREFIX "%llu", (unsigned long long)i);
         text = mw_json_str(req, key);
         if (!text || mw_nft_pin_parse(text, &cfg.pins[cfg.pin_count]) != MW_OK)
             { reply_error(d, conn, id, "invalid pinned endpoint"); return; }
@@ -1380,7 +1427,7 @@ static void handle_kill_switch_settings(struct daemon *d, mw_ipc_conn *conn,
     }
 
     /* Replace-all, like pins. Absent means no exemption: protect everything. */
-    if (!mw_json_uint(req, "exempt_count", &count))
+    if (!mw_json_uint(req, MW_IPC_F_EXEMPT_COUNT, &count))
         count = 0;
     if (count > MW_NFT_MAX_EXEMPT)
         { reply_error(d, conn, id, "bad exempt interface count"); return; }
@@ -1389,7 +1436,7 @@ static void handle_kill_switch_settings(struct daemon *d, mw_ipc_conn *conn,
         char key[32];
         const char *name;
 
-        (void)snprintf(key, sizeof key, "exempt%llu", (unsigned long long)i);
+        (void)snprintf(key, sizeof key, MW_IPC_F_EXEMPT_PREFIX "%llu", (unsigned long long)i);
         name = mw_json_str(req, key);
         if (!name || !mw_nft_ifname_valid(name))
             { reply_error(d, conn, id, "invalid exempt interface"); return; }
@@ -1399,7 +1446,7 @@ static void handle_kill_switch_settings(struct daemon *d, mw_ipc_conn *conn,
     }
 
     if (enabled) {
-        const char *expected_text = mw_json_str(req, "expected");
+        const char *expected_text = mw_json_str(req, MW_IPC_F_EXPECTED);
 
         if (!expected_text || mw_ip_parse(expected_text, strlen(expected_text),
                                           &expected) != MW_OK)
@@ -1487,15 +1534,15 @@ static void handle_reconnect_settings(struct daemon *d, mw_ipc_conn *conn,
     const char *args[MW_RECONNECT_MAX_ARGS];
     uint64_t enabled, count, i;
 
-    if (!mw_json_uint(req, "enabled", &enabled) || enabled > 1 ||
-        !mw_json_uint(req, "argc", &count) || count > MW_RECONNECT_MAX_ARGS) {
+    if (!mw_json_uint(req, MW_IPC_F_ENABLED, &enabled) || enabled > 1 ||
+        !mw_json_uint(req, MW_IPC_F_ARGC, &count) || count > MW_RECONNECT_MAX_ARGS) {
         reply_error(d, conn, id, "invalid reconnect settings");
         return;
     }
     for (i = 0; i < count; i++) {
         char key[24];
 
-        (void)snprintf(key, sizeof key, "arg%llu", (unsigned long long)i);
+        (void)snprintf(key, sizeof key, MW_IPC_F_ARG_PREFIX "%llu", (unsigned long long)i);
         args[i] = mw_json_str(req, key);
         if (!args[i]) {
             reply_error(d, conn, id, "missing reconnect argument");
@@ -1528,8 +1575,8 @@ static void handle_ks_command(struct daemon *d, mw_ipc_conn *conn,
         reply_error(d, conn, id, "kill switch is not enabled");
         return;
     }
-    if (strcmp(cmd, "pause") == 0) {
-        if (!mw_json_uint(req, "seconds", &seconds) || seconds == 0 ||
+    if (strcmp(cmd, MW_IPC_CMD_PAUSE) == 0) {
+        if (!mw_json_uint(req, MW_IPC_F_SECONDS, &seconds) || seconds == 0 ||
             seconds > MW_KS_PAUSE_MAX) {
             reply_error(d, conn, id, "pause seconds must be 1..86400");
             return;
@@ -1538,7 +1585,7 @@ static void handle_ks_command(struct daemon *d, mw_ipc_conn *conn,
         if (rc == MW_OK)
             log_line(d, MW_LOG_WARN, "kill switch paused for %llu seconds",
                      seconds);
-    } else if (strcmp(cmd, "resume") == 0) {
+    } else if (strcmp(cmd, MW_IPC_CMD_RESUME) == 0) {
         rc = mw_ksctl_resume(&d->ksctl, now, &result);
         if (rc == MW_OK)
             log_line(d, MW_LOG_WARN, "kill switch resume confirmed by user");
@@ -1836,7 +1883,7 @@ static void reply_profiles(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
     }
     json_escape(escaped, sizeof escaped, text, used);
     n = snprintf(buf, sizeof buf,
-                 "{\"id\":%llu,\"ok\":1,\"count\":%zu,\"profiles\":\"%s\"}",
+                 "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK "\":1,\"" MW_IPC_F_COUNT "\":%zu,\"" MW_IPC_F_PROFILES "\":\"%s\"}",
                  (unsigned long long)id, d->profiles.count, escaped);
     if (n < 0 || (size_t)n >= sizeof buf) {
         reply_error(d, conn, id, "profiles reply too large");
@@ -1861,7 +1908,7 @@ static int profile_exists(const mw_profile_set *set, const char *name)
 static void handle_profiles(struct daemon *d, mw_ipc_conn *conn,
                             const mw_json_obj *req, uint64_t id)
 {
-    const char *text = mw_json_str(req, "profiles");
+    const char *text = mw_json_str(req, MW_IPC_F_PROFILES);
     mw_profile_set set;
     size_t i;
     mw_err rc;
@@ -1922,7 +1969,7 @@ static void reply_rules(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
     }
     json_escape(escaped, sizeof escaped, text, used);
     n = snprintf(buf, sizeof buf,
-                 "{\"id\":%llu,\"ok\":1,\"count\":%zu,\"rules\":\"%s\"}",
+                 "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK "\":1,\"" MW_IPC_F_COUNT "\":%zu,\"" MW_IPC_F_RULES "\":\"%s\"}",
                  (unsigned long long)id, d->rules.count, escaped);
     if (n < 0 || (size_t)n >= sizeof buf) {
         reply_error(d, conn, id, "rules reply too large");
@@ -1936,7 +1983,7 @@ static void reply_rules(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
 static void handle_rules(struct daemon *d, mw_ipc_conn *conn,
                          const mw_json_obj *req, uint64_t id)
 {
-    const char *text = mw_json_str(req, "rules");
+    const char *text = mw_json_str(req, MW_IPC_F_RULES);
     mw_rule_set set;
     size_t i;
     mw_err rc;
@@ -1990,7 +2037,7 @@ static void reply_apps(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
     }
     json_escape(escaped, sizeof escaped, text, used);
     n = snprintf(buf, sizeof buf,
-                 "{\"id\":%llu,\"ok\":1,\"count\":%zu,\"apps\":\"%s\"}",
+                 "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK "\":1,\"" MW_IPC_F_COUNT "\":%zu,\"" MW_IPC_F_APPS "\":\"%s\"}",
                  (unsigned long long)id, d->apps.count, escaped);
     if (n < 0 || (size_t)n >= sizeof buf) {
         reply_error(d, conn, id, "apps reply too large");
@@ -2004,7 +2051,7 @@ static void reply_apps(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
 static void handle_apps(struct daemon *d, mw_ipc_conn *conn,
                         const mw_json_obj *req, uint64_t id)
 {
-    const char *text = mw_json_str(req, "apps");
+    const char *text = mw_json_str(req, MW_IPC_F_APPS);
     mw_app_set set;
     size_t i;
     mw_err rc;
@@ -2124,7 +2171,7 @@ static void geo_jitter(const char *seed, double *lat_off, double *lon_off)
 static void handle_browser_context(struct daemon *d, mw_ipc_conn *conn,
                                    const mw_json_obj *req, uint64_t id)
 {
-    const char *host_in = mw_json_str(req, "host");
+    const char *host_in = mw_json_str(req, MW_IPC_F_HOST);
     char host[254];
     char profile_name[MW_PROFILE_NAME_MAX];
     char tz[MW_TZ_ID_MAX];
@@ -2224,9 +2271,9 @@ static void handle_browser_context(struct daemon *d, mw_ipc_conn *conn,
     json_escape(e_locale, sizeof e_locale, locale, strlen(locale));
     json_escape(e_country, sizeof e_country, country, strlen(country));
     n = snprintf(buf, sizeof buf,
-                 "{\"id\":%llu,\"ok\":1,\"profile\":\"%s\",\"tz\":\"%s\","
-                 "\"locale\":\"%s\",\"lat\":\"%s\",\"lon\":\"%s\","
-                 "\"country\":\"%s\",\"seed\":%llu,\"mode\":%d}",
+                 "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK "\":1,\"" MW_IPC_F_PROFILE "\":\"%s\",\"" MW_IPC_F_TZ "\":\"%s\","
+                 "\"" MW_IPC_F_LOCALE "\":\"%s\",\"" MW_IPC_F_LAT "\":\"%s\",\"" MW_IPC_F_LON "\":\"%s\","
+                 "\"" MW_IPC_F_COUNTRY "\":\"%s\",\"" MW_IPC_F_SEED "\":%llu,\"" MW_IPC_F_MODE "\":%d}",
                  (unsigned long long)id, e_profile, e_tz, e_locale, lat, lon,
                  e_country, (unsigned long long)fp_seed, d->browser_mode);
     if (n < 0 || (size_t)n >= sizeof buf) {
@@ -2268,7 +2315,7 @@ static int site_visit_exempt(struct daemon *d, const char *host,
 static void handle_site_visit(struct daemon *d, mw_ipc_conn *conn,
                               const mw_json_obj *req, uint64_t id)
 {
-    const char *host_in = mw_json_str(req, "host");
+    const char *host_in = mw_json_str(req, MW_IPC_F_HOST);
     char host[254];
     char site[MW_HISTORY_HOST_MAX];
     const char *now_ip;
@@ -2324,9 +2371,9 @@ static void handle_site_visit(struct daemon *d, mw_ipc_conn *conn,
     /* The mismatch fields only describe this visit when it was blocked;
      * otherwise they may still hold an older, unrelated mismatch. */
     n = snprintf(buf, sizeof buf,
-                 "{\"id\":%llu,\"ok\":1,\"blocked\":%d,\"checked\":%d,"
-                 "\"site\":\"%s\",\"seen_ip\":\"%s\",\"now_ip\":\"%s\","
-                 "\"seen_where\":\"%s\",\"now_where\":\"%s\"}",
+                 "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK "\":1,\"" MW_IPC_F_BLOCKED "\":%d,\"" MW_IPC_F_CHECKED "\":%d,"
+                 "\"" MW_IPC_F_SITE "\":\"%s\",\"" MW_IPC_F_SEEN_IP "\":\"%s\",\"" MW_IPC_F_NOW_IP "\":\"%s\","
+                 "\"" MW_IPC_F_SEEN_WHERE "\":\"%s\",\"" MW_IPC_F_NOW_WHERE "\":\"%s\"}",
                  (unsigned long long)id, blocked, checked,
                  blocked ? e_site : "",
                  blocked ? e_seen_ip : "", blocked ? e_now_ip : "",
@@ -2346,8 +2393,8 @@ static void reply_browser_status(struct daemon *d, mw_ipc_conn *conn,
 {
     char buf[256];
     int n = snprintf(buf, sizeof buf,
-                     "{\"id\":%llu,\"ok\":1,\"mode\":%d,"
-                     "\"last_seen\":%llu,\"contexts\":%llu,\"visits\":%llu}",
+                     "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK "\":1,\"" MW_IPC_F_MODE "\":%d,"
+                     "\"" MW_IPC_F_LAST_SEEN "\":%llu,\"" MW_IPC_F_CONTEXTS "\":%llu,\"" MW_IPC_F_VISITS "\":%llu}",
                      (unsigned long long)id, d->browser_mode,
                      d->ext_last_seen, d->ext_contexts, d->ext_visits);
 
@@ -2363,7 +2410,7 @@ static void handle_set_browser_mode(struct daemon *d, mw_ipc_conn *conn,
 {
     uint64_t mode;
 
-    if (!mw_json_uint(req, "mode", &mode) || mode > 3) {
+    if (!mw_json_uint(req, MW_IPC_F_MODE, &mode) || mode > 3) {
         reply_error(d, conn, id, "invalid browser mode");
         return;
     }
@@ -2488,9 +2535,9 @@ static void reply_selftest(struct daemon *d, mw_ipc_conn *conn,
     in.now = wall_secs();
 
     mw_leakcheck_run(&in, checks, MW_LEAK_MAX, &base);
-    (void)mw_json_uint(req, "drill", &drill);
+    (void)mw_json_uint(req, MW_IPC_F_DRILL, &drill);
     total = base + (drill != 0 ? 1 : 0);
-    (void)mw_json_uint(req, "index", &index);
+    (void)mw_json_uint(req, MW_IPC_F_INDEX, &index);
     if (index >= total) {
         reply_error(d, conn, id, "no such check");
         return;
@@ -2530,8 +2577,8 @@ static void reply_selftest(struct daemon *d, mw_ipc_conn *conn,
 
     json_escape(esc, sizeof esc, one.name, strlen(one.name));
     n = snprintf(buf, sizeof buf,
-                 "{\"id\":%llu,\"ok\":1,\"count\":%llu,\"index\":%llu,"
-                 "\"name\":\"%s\"",
+                 "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK "\":1,\"" MW_IPC_F_COUNT "\":%llu,\"" MW_IPC_F_INDEX "\":%llu,"
+                 "\"" MW_IPC_F_NAME "\":\"%s\"",
                  (unsigned long long)id, (unsigned long long)total,
                  (unsigned long long)index, esc);
     if (n < 0 || (size_t)n >= sizeof buf)
@@ -2539,25 +2586,25 @@ static void reply_selftest(struct daemon *d, mw_ipc_conn *conn,
     {
         size_t used = (size_t)n;
 
-        n = snprintf(buf + used, sizeof buf - used, ",\"status\":\"%s\"",
+        n = snprintf(buf + used, sizeof buf - used, ",\"" MW_IPC_F_STATUS "\":\"%s\"",
                      mw_leak_status_name(one.status));
         if (n < 0 || (size_t)n >= sizeof buf - used)
             goto too_large;
         used += (size_t)n;
         json_escape(esc, sizeof esc, one.title, strlen(one.title));
-        n = snprintf(buf + used, sizeof buf - used, ",\"title\":\"%s\"",
+        n = snprintf(buf + used, sizeof buf - used, ",\"" MW_IPC_F_TITLE "\":\"%s\"",
                      esc);
         if (n < 0 || (size_t)n >= sizeof buf - used)
             goto too_large;
         used += (size_t)n;
         json_escape(esc, sizeof esc, one.detail, strlen(one.detail));
-        n = snprintf(buf + used, sizeof buf - used, ",\"detail\":\"%s\"",
+        n = snprintf(buf + used, sizeof buf - used, ",\"" MW_IPC_F_DETAIL "\":\"%s\"",
                      esc);
         if (n < 0 || (size_t)n >= sizeof buf - used)
             goto too_large;
         used += (size_t)n;
         json_escape(esc, sizeof esc, one.fix, strlen(one.fix));
-        n = snprintf(buf + used, sizeof buf - used, ",\"fix\":\"%s\"", esc);
+        n = snprintf(buf + used, sizeof buf - used, ",\"" MW_IPC_F_FIX "\":\"%s\"", esc);
         if (n < 0 || (size_t)n >= sizeof buf - used)
             goto too_large;
         used += (size_t)n;
@@ -2578,8 +2625,8 @@ static void reply_history(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
 {
     char buf[192];
     int n = snprintf(buf, sizeof buf,
-                     "{\"id\":%llu,\"ok\":1,\"locked\":%d,\"exists\":%d,"
-                     "\"count\":%zu}",
+                     "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK "\":1,\"" MW_IPC_F_LOCKED "\":%d,\"" MW_IPC_F_EXISTS "\":%d,"
+                     "\"" MW_IPC_F_COUNT "\":%zu}",
                      (unsigned long long)id, d->history.locked,
                      d->history.exists, mw_history_count(&d->history));
 
@@ -2611,9 +2658,9 @@ static void reply_tz_status(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
                 strlen(d->tz.applied));
     json_escape(cur_esc, sizeof cur_esc, current, strlen(current));
     n = snprintf(buf, sizeof buf,
-                 "{\"id\":%llu,\"ok\":1,\"readable\":%d,\"changed\":%d,"
-                 "\"revert_on_exit\":%d,\"follow_profile\":%d,"
-                 "\"original\":\"%s\",\"applied\":\"%s\",\"current\":\"%s\"}",
+                 "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK "\":1,\"" MW_IPC_F_READABLE "\":%d,\"" MW_IPC_F_CHANGED "\":%d,"
+                 "\"" MW_IPC_F_REVERT_ON_EXIT "\":%d,\"" MW_IPC_F_FOLLOW_PROFILE "\":%d,"
+                 "\"" MW_IPC_F_ORIGINAL "\":\"%s\",\"" MW_IPC_F_APPLIED "\":\"%s\",\"" MW_IPC_F_CURRENT "\":\"%s\"}",
                  (unsigned long long)id, d->tz.original[0] != '\0',
                  mw_tz_changed(&d->tz), d->tz_revert_on_exit,
                  d->tz_follow_profile, orig_esc, applied_esc, cur_esc);
@@ -2713,7 +2760,7 @@ static void tz_follow_profile(struct daemon *d, const char *why)
 static void handle_tz_set(struct daemon *d, mw_ipc_conn *conn,
                           const mw_json_obj *req, uint64_t id)
 {
-    const char *zone = mw_json_str(req, "zone");
+    const char *zone = mw_json_str(req, MW_IPC_F_ZONE);
     mw_err rc;
 
     if (!zone) {
@@ -2746,8 +2793,8 @@ static void handle_tz_settings(struct daemon *d, mw_ipc_conn *conn,
                                const mw_json_obj *req, uint64_t id)
 {
     uint64_t revert = 0, follow = 0;
-    int have_revert = mw_json_uint(req, "revert_on_exit", &revert);
-    int have_follow = mw_json_uint(req, "follow_profile", &follow);
+    int have_revert = mw_json_uint(req, MW_IPC_F_REVERT_ON_EXIT, &revert);
+    int have_follow = mw_json_uint(req, MW_IPC_F_FOLLOW_PROFILE, &follow);
 
     if ((have_revert && revert > 1) || (have_follow && follow > 1) ||
         (!have_revert && !have_follow)) {
@@ -2779,7 +2826,7 @@ static void handle_tz_settings(struct daemon *d, mw_ipc_conn *conn,
 static void handle_launch_prep(struct daemon *d, mw_ipc_conn *conn,
                                const mw_json_obj *req, uint64_t id)
 {
-    const char *name = mw_json_str(req, "profile");
+    const char *name = mw_json_str(req, MW_IPC_F_PROFILE);
     const mw_ipc_peer *peer = mw_ipc_conn_peer(conn);
     char rel[MW_PROFILE_NAME_MAX + 64];
     char parent_abs[PATH_MAX];
@@ -2823,7 +2870,7 @@ static void handle_launch_prep(struct daemon *d, mw_ipc_conn *conn,
     {
         char buf[384];
         int n = snprintf(buf, sizeof buf,
-                         "{\"id\":%llu,\"ok\":1,\"group\":\"%s\"}",
+                         "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK "\":1,\"" MW_IPC_F_GROUP "\":\"%s\"}",
                          (unsigned long long)id, rel);
 
         if (n < 0 || (size_t)n >= sizeof buf) {
@@ -2857,9 +2904,9 @@ static void reply_mismatch(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
     json_escape(now_where, sizeof now_where, d->mismatch_now_where,
                 strlen(d->mismatch_now_where));
     n = snprintf(buf, sizeof buf,
-                 "{\"id\":%llu,\"ok\":1,\"seq\":%llu,\"site\":\"%s\","
-                 "\"seen_ip\":\"%s\",\"seen_where\":\"%s\",\"now_ip\":\"%s\","
-                 "\"now_where\":\"%s\"}",
+                 "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK "\":1,\"" MW_IPC_F_SEQ "\":%llu,\"" MW_IPC_F_SITE "\":\"%s\","
+                 "\"" MW_IPC_F_SEEN_IP "\":\"%s\",\"" MW_IPC_F_SEEN_WHERE "\":\"%s\",\"" MW_IPC_F_NOW_IP "\":\"%s\","
+                 "\"" MW_IPC_F_NOW_WHERE "\":\"%s\"}",
                  (unsigned long long)id, d->mismatch_seq, site,
                  seen_ip, seen_where, now_ip, now_where);
     if (n < 0 || (size_t)n >= sizeof buf) {
@@ -2890,7 +2937,7 @@ static void reply_sites(struct daemon *d, mw_ipc_conn *conn,
         reply_error(d, conn, id, "history locked");
         return;
     }
-    (void)mw_json_uint(req, "offset", &offset);
+    (void)mw_json_uint(req, MW_IPC_F_OFFSET, &offset);
     if (offset > d->history.count)
         offset = d->history.count;
     for (i = (size_t)offset; i < d->history.count; i++) {
@@ -2907,8 +2954,8 @@ static void reply_sites(struct daemon *d, mw_ipc_conn *conn,
     chunk[used] = '\0';
     json_escape(esc, sizeof esc, chunk, used);
     n = snprintf(buf, sizeof buf,
-                 "{\"id\":%llu,\"ok\":1,\"total\":%zu,\"next\":%zu,"
-                 "\"chunk\":\"%s\"}",
+                 "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK "\":1,\"" MW_IPC_F_TOTAL "\":%zu,\"" MW_IPC_F_NEXT "\":%zu,"
+                 "\"" MW_IPC_F_CHUNK "\":\"%s\"}",
                  (unsigned long long)id, d->history.count, i, esc);
     if (n < 0 || (size_t)n >= sizeof buf) {
         reply_error(d, conn, id, "sites reply too large");
@@ -2973,7 +3020,7 @@ static void handle_history_pass(struct daemon *d, mw_ipc_conn *conn,
     char pass[MW_HISTORY_PASS_MAX + 1];
     mw_err rc;
 
-    if (!decode_passphrase(mw_json_str(req, "passphrase_hex"), pass,
+    if (!decode_passphrase(mw_json_str(req, MW_IPC_F_PASSPHRASE_HEX), pass,
                            sizeof pass)) {
         mw_memzero(pass, sizeof pass);
         reply_error(d, conn, id, "bad passphrase encoding");
@@ -3016,7 +3063,7 @@ static void handle_history_lock(struct daemon *d, mw_ipc_conn *conn,
 static void handle_forget(struct daemon *d, mw_ipc_conn *conn,
                           const mw_json_obj *req, uint64_t id)
 {
-    const char *host = mw_json_str(req, "host");
+    const char *host = mw_json_str(req, MW_IPC_F_HOST);
     mw_err rc;
 
     if (!host) {
@@ -3085,10 +3132,10 @@ static int mismatch_is_current(const struct daemon *d)
 static void handle_site_action(struct daemon *d, mw_ipc_conn *conn,
                                const mw_json_obj *req, uint64_t id)
 {
-    const char *site = mw_json_str(req, "site");
+    const char *site = mw_json_str(req, MW_IPC_F_SITE);
     uint64_t mode;
 
-    if (!mw_json_uint(req, "mode", &mode) || mode > 2 ||
+    if (!mw_json_uint(req, MW_IPC_F_MODE, &mode) || mode > 2 ||
         !site_key_valid(site)) {
         reply_error(d, conn, id, "invalid site action");
         return;
@@ -3461,197 +3508,203 @@ static int handle_conn(struct daemon *d, mw_ipc_conn *conn,
     rc = mw_json_parse(body, len, &req);
     if (rc != MW_OK) {
         log_line(d, MW_LOG_WARN, "ipc: malformed request from pid %ld", peer);
-        reply_error(d, conn, 0, "bad request");
+        reply_error_code(d, conn, 0, MW_IPC_CODE_BAD_REQUEST,
+                         MW_IPC_ERR_BAD_REQUEST);
         return 0;
     }
 
-    (void)mw_json_uint(&req, "id", &id);
-    cmd = mw_json_str(&req, "cmd");
+    (void)mw_json_uint(&req, MW_IPC_F_ID, &id);
+    cmd = mw_json_str(&req, MW_IPC_F_CMD);
     if (!cmd) {
-        reply_error(d, conn, id, "missing cmd");
+        reply_error_code(d, conn, id, MW_IPC_CODE_MISSING_CMD,
+                         MW_IPC_ERR_MISSING_CMD);
         return 0;
     }
-    if (strcmp(cmd, "status") == 0) {
+    if (strcmp(cmd, MW_IPC_CMD_HELLO) == 0) {
+        reply_hello(d, conn, &req, id);
+        return 0;
+    }
+    if (strcmp(cmd, MW_IPC_CMD_STATUS) == 0) {
         reply_status(d, conn, id);
         return 0;
     }
-    if (strcmp(cmd, "events") == 0) {
+    if (strcmp(cmd, MW_IPC_CMD_EVENTS) == 0) {
         reply_events(d, conn, id);
         return 0;
     }
-    if (strcmp(cmd, "events-export") == 0) {
+    if (strcmp(cmd, MW_IPC_CMD_EVENTS_EXPORT) == 0) {
         reply_events_export(d, conn, &req, id);
         return 0;
     }
-    if (strcmp(cmd, "unsafe-periods") == 0) {
+    if (strcmp(cmd, MW_IPC_CMD_UNSAFE_PERIODS) == 0) {
         reply_unsafe_periods(d, conn, id);
         return 0;
     }
-    if (strcmp(cmd, "selftest") == 0) {
+    if (strcmp(cmd, MW_IPC_CMD_SELFTEST) == 0) {
         reply_selftest(d, conn, &req, id);
         return 0;
     }
-    if (strcmp(cmd, "settings") == 0) {
+    if (strcmp(cmd, MW_IPC_CMD_SETTINGS) == 0) {
         reply_settings(d, conn, id);
         return 0;
     }
-    if (strcmp(cmd, "set-settings") == 0) {
+    if (strcmp(cmd, MW_IPC_CMD_SET_SETTINGS) == 0) {
         handle_settings(d, conn, &req, id);
         return 0;
     }
-    if (strcmp(cmd, "kill-switch-settings") == 0) {
+    if (strcmp(cmd, MW_IPC_CMD_KILL_SWITCH_SETTINGS) == 0) {
         reply_kill_switch_settings(d, conn, id);
         return 0;
     }
-    if (strcmp(cmd, "set-kill-switch") == 0) {
+    if (strcmp(cmd, MW_IPC_CMD_SET_KILL_SWITCH) == 0) {
         handle_kill_switch_settings(d, conn, &req, id);
         return 0;
     }
-    if (strcmp(cmd, "reconnect-settings") == 0) {
+    if (strcmp(cmd, MW_IPC_CMD_RECONNECT_SETTINGS) == 0) {
         reply_reconnect_settings(d, conn, id);
         return 0;
     }
-    if (strcmp(cmd, "set-reconnect") == 0) {
+    if (strcmp(cmd, MW_IPC_CMD_SET_RECONNECT) == 0) {
         handle_reconnect_settings(d, conn, &req, id);
         return 0;
     }
-    if (strcmp(cmd, "reconnect-run") == 0) {
+    if (strcmp(cmd, MW_IPC_CMD_RECONNECT_RUN) == 0) {
         handle_reconnect_run(d, conn, id);
         return 0;
     }
-    if (strcmp(cmd, "profiles") == 0) {
+    if (strcmp(cmd, MW_IPC_CMD_PROFILES) == 0) {
         reply_profiles(d, conn, id);
         return 0;
     }
-    if (strcmp(cmd, "set-profiles") == 0) {
+    if (strcmp(cmd, MW_IPC_CMD_SET_PROFILES) == 0) {
         handle_profiles(d, conn, &req, id);
         return 0;
     }
-    if (strcmp(cmd, "rules") == 0) {
+    if (strcmp(cmd, MW_IPC_CMD_RULES) == 0) {
         reply_rules(d, conn, id);
         return 0;
     }
-    if (strcmp(cmd, "set-rules") == 0) {
+    if (strcmp(cmd, MW_IPC_CMD_SET_RULES) == 0) {
         handle_rules(d, conn, &req, id);
         return 0;
     }
-    if (strcmp(cmd, "apps") == 0) {
+    if (strcmp(cmd, MW_IPC_CMD_APPS) == 0) {
         reply_apps(d, conn, id);
         return 0;
     }
-    if (strcmp(cmd, "set-apps") == 0) {
+    if (strcmp(cmd, MW_IPC_CMD_SET_APPS) == 0) {
         handle_apps(d, conn, &req, id);
         return 0;
     }
-    if (strcmp(cmd, "browser-context") == 0) {
+    if (strcmp(cmd, MW_IPC_CMD_BROWSER_CONTEXT) == 0) {
         handle_browser_context(d, conn, &req, id);
         return 0;
     }
-    if (strcmp(cmd, "site-visit") == 0) {
+    if (strcmp(cmd, MW_IPC_CMD_SITE_VISIT) == 0) {
         handle_site_visit(d, conn, &req, id);
         return 0;
     }
-    if (strcmp(cmd, "browser-status") == 0) {
+    if (strcmp(cmd, MW_IPC_CMD_BROWSER_STATUS) == 0) {
         reply_browser_status(d, conn, id);
         return 0;
     }
-    if (strcmp(cmd, "set-browser-mode") == 0) {
+    if (strcmp(cmd, MW_IPC_CMD_SET_BROWSER_MODE) == 0) {
         handle_set_browser_mode(d, conn, &req, id);
         return 0;
     }
-    if (strcmp(cmd, "history-status") == 0) {
+    if (strcmp(cmd, MW_IPC_CMD_HISTORY_STATUS) == 0) {
         reply_history(d, conn, id);
         return 0;
     }
-    if (strcmp(cmd, "tz-status") == 0) {
+    if (strcmp(cmd, MW_IPC_CMD_TZ_STATUS) == 0) {
         reply_tz_status(d, conn, id);
         return 0;
     }
-    if (strcmp(cmd, "tz-set") == 0) {
+    if (strcmp(cmd, MW_IPC_CMD_TZ_SET) == 0) {
         handle_tz_set(d, conn, &req, id);
         return 0;
     }
-    if (strcmp(cmd, "tz-restore") == 0) {
+    if (strcmp(cmd, MW_IPC_CMD_TZ_RESTORE) == 0) {
         handle_tz_restore(d, conn, id);
         return 0;
     }
-    if (strcmp(cmd, "tz-settings") == 0) {
+    if (strcmp(cmd, MW_IPC_CMD_TZ_SETTINGS) == 0) {
         handle_tz_settings(d, conn, &req, id);
         return 0;
     }
-    if (strcmp(cmd, "launch-prep") == 0) {
+    if (strcmp(cmd, MW_IPC_CMD_LAUNCH_PREP) == 0) {
         handle_launch_prep(d, conn, &req, id);
         return 0;
     }
-    if (strcmp(cmd, "site-mismatches") == 0) {
+    if (strcmp(cmd, MW_IPC_CMD_SITE_MISMATCHES) == 0) {
         reply_mismatch(d, conn, id);
         return 0;
     }
-    if (strcmp(cmd, "unlock-history") == 0) {
+    if (strcmp(cmd, MW_IPC_CMD_UNLOCK_HISTORY) == 0) {
         handle_history_pass(d, conn, &req, id, 0);
         return 0;
     }
-    if (strcmp(cmd, "create-history") == 0) {
+    if (strcmp(cmd, MW_IPC_CMD_CREATE_HISTORY) == 0) {
         handle_history_pass(d, conn, &req, id, 1);
         return 0;
     }
-    if (strcmp(cmd, "lock-history") == 0) {
+    if (strcmp(cmd, MW_IPC_CMD_LOCK_HISTORY) == 0) {
         handle_history_lock(d, conn, id);
         return 0;
     }
-    if (strcmp(cmd, "history-sites") == 0) {
+    if (strcmp(cmd, MW_IPC_CMD_HISTORY_SITES) == 0) {
         reply_sites(d, conn, &req, id);
         return 0;
     }
-    if (strcmp(cmd, "forget-site") == 0) {
+    if (strcmp(cmd, MW_IPC_CMD_FORGET_SITE) == 0) {
         handle_forget(d, conn, &req, id);
         return 0;
     }
-    if (strcmp(cmd, "wipe-history") == 0) {
+    if (strcmp(cmd, MW_IPC_CMD_WIPE_HISTORY) == 0) {
         handle_history_wipe(d, conn, id);
         return 0;
     }
-    if (strcmp(cmd, "site-action") == 0) {
+    if (strcmp(cmd, MW_IPC_CMD_SITE_ACTION) == 0) {
         handle_site_action(d, conn, &req, id);
         return 0;
     }
-    if (strcmp(cmd, "dns-settings") == 0) {
+    if (strcmp(cmd, MW_IPC_CMD_DNS_SETTINGS) == 0) {
         reply_dns_settings(d, conn, id);
         return 0;
     }
-    if (strcmp(cmd, "set-dns") == 0) {
+    if (strcmp(cmd, MW_IPC_CMD_SET_DNS) == 0) {
         handle_dns_settings(d, conn, &req, id);
         return 0;
     }
-    if (strcmp(cmd, "geo-settings") == 0) {
+    if (strcmp(cmd, MW_IPC_CMD_GEO_SETTINGS) == 0) {
         reply_geo_settings(d, conn, id);
         return 0;
     }
-    if (strcmp(cmd, "set-geo") == 0) {
+    if (strcmp(cmd, MW_IPC_CMD_SET_GEO) == 0) {
         handle_geo_settings(d, conn, &req, id);
         return 0;
     }
-    if (strcmp(cmd, "reputation-settings") == 0) {
+    if (strcmp(cmd, MW_IPC_CMD_REPUTATION_SETTINGS) == 0) {
         reply_reputation_settings(d, conn, id);
         return 0;
     }
-    if (strcmp(cmd, "set-reputation") == 0) {
+    if (strcmp(cmd, MW_IPC_CMD_SET_REPUTATION) == 0) {
         handle_reputation_settings(d, conn, &req, id);
         return 0;
     }
-    if (strcmp(cmd, "reputation-run") == 0) {
+    if (strcmp(cmd, MW_IPC_CMD_REPUTATION_RUN) == 0) {
         handle_reputation_run(d, conn, id);
         return 0;
     }
-    if (strcmp(cmd, "appearance-settings") == 0) {
+    if (strcmp(cmd, MW_IPC_CMD_APPEARANCE_SETTINGS) == 0) {
         reply_appearance_settings(d, conn, id);
         return 0;
     }
-    if (strcmp(cmd, "set-appearance") == 0) {
+    if (strcmp(cmd, MW_IPC_CMD_SET_APPEARANCE) == 0) {
         handle_appearance_settings(d, conn, &req, id);
         return 0;
     }
-    if (strcmp(cmd, "subscribe") == 0) {
+    if (strcmp(cmd, MW_IPC_CMD_SUBSCRIBE) == 0) {
         size_t i;
 
         for (i = 0; i < MW_IPC_PENDING; i++) {
@@ -3659,10 +3712,12 @@ static int handle_conn(struct daemon *d, mw_ipc_conn *conn,
                 break;
         }
         if (i == MW_IPC_PENDING) {
-            reply_error(d, conn, id, "too many subscribers");
+            reply_error_code(d, conn, id,
+                             MW_IPC_CODE_TOO_MANY_SUBSCRIBERS,
+                             MW_IPC_ERR_TOO_MANY_SUBSCRIBERS);
             return 0;
         }
-        n = snprintf(buf, sizeof buf, "{\"id\":%llu,\"ok\":1,\"subscribed\":1}",
+        n = snprintf(buf, sizeof buf, "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK "\":1,\"" MW_IPC_F_SUBSCRIBED "\":1}",
                      (unsigned long long)id);
         if (n <= 0 || (size_t)n >= sizeof buf) {
             reply_error(d, conn, id, "subscribe reply too large");
@@ -3698,14 +3753,15 @@ static int handle_conn(struct daemon *d, mw_ipc_conn *conn,
         log_line(d, MW_LOG_INFO, "ipc: subscriber pid %ld", peer);
         return 0;
     }
-    if (strcmp(cmd, "pause") == 0 || strcmp(cmd, "resume") == 0 ||
-        strcmp(cmd, "panic") == 0) {
+    if (strcmp(cmd, MW_IPC_CMD_PAUSE) == 0 || strcmp(cmd, MW_IPC_CMD_RESUME) == 0 ||
+        strcmp(cmd, MW_IPC_CMD_PANIC) == 0) {
         handle_ks_command(d, conn, &req, cmd, id);
         return 0;
     }
 
     log_line(d, MW_LOG_WARN, "ipc: unknown command from pid %ld", peer);
-    reply_error(d, conn, id, "unknown command");
+    reply_error_code(d, conn, id, MW_IPC_CODE_UNKNOWN_COMMAND,
+                     MW_IPC_ERR_UNKNOWN_COMMAND);
     return 0;
 }
 
@@ -5179,10 +5235,13 @@ static void reply_dns_error(struct daemon *d, mw_ipc_conn *conn, uint64_t id,
     json_escape(esc_last, sizeof esc_last, d->dns_last_error,
                 strlen(d->dns_last_error));
     n = snprintf(buf, sizeof buf,
-                 "{\"id\":%llu,\"ok\":0,\"error\":\"%s\","
-                 "\"rollback_failed\":%d,\"listener_active\":%d,"
-                 "\"takeover_active\":%d,\"requested_takeover\":%d,"
-                 "\"takeover_state\":\"%s\",\"last_error\":\"%s\"}",
+                 "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK "\":0,"
+                 "\"" MW_IPC_F_CODE "\":\"" MW_IPC_CODE_FAILED "\","
+                 "\"" MW_IPC_F_ERROR "\":\"%s\","
+                 "\"" MW_IPC_F_ROLLBACK_FAILED "\":%d,"
+                 "\"" MW_IPC_F_LISTENER_ACTIVE "\":%d,"
+                 "\"" MW_IPC_F_TAKEOVER_ACTIVE "\":%d,\"" MW_IPC_F_REQUESTED_TAKEOVER "\":%d,"
+                 "\"" MW_IPC_F_TAKEOVER_STATE "\":\"%s\",\"" MW_IPC_F_LAST_ERROR "\":\"%s\"}",
                  (unsigned long long)id, message, v.rollback_failed,
                  d->dns != NULL, v.any_active, d->dns_takeover,
                  dns_takeover_state_name(&v), esc_last);
@@ -5230,13 +5289,13 @@ static void reply_dns_settings(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
     }
     json_escape(e_active, sizeof e_active, active_raw, strlen(active_raw));
     n = snprintf(buf, sizeof buf,
-                 "{\"id\":%llu,\"ok\":1,\"enabled\":%d,\"mode\":%d,"
-                 "\"listening\":%d,\"takeover\":%d,\"listen\":\"%s\","
-                 "\"upstream\":\"%s\",\"doh\":\"%s\",\"dot\":\"%s\","
-                 "\"requested_takeover\":%d,\"resolvconf_state\":%d,"
-                 "\"nm_state\":%d,\"resolved_state\":%d,"
-                 "\"takeover_active\":%d,\"takeover_state\":\"%s\","
-                 "\"active_config\":\"%s\",\"last_error\":\"%s\"}",
+                 "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK "\":1,\"" MW_IPC_F_ENABLED "\":%d,\"" MW_IPC_F_MODE "\":%d,"
+                 "\"" MW_IPC_F_LISTENING "\":%d,\"" MW_IPC_F_TAKEOVER "\":%d,\"" MW_IPC_F_LISTEN "\":\"%s\","
+                 "\"" MW_IPC_F_UPSTREAM "\":\"%s\",\"" MW_IPC_F_DOH "\":\"%s\",\"" MW_IPC_F_DOT "\":\"%s\","
+                 "\"" MW_IPC_F_REQUESTED_TAKEOVER "\":%d,\"" MW_IPC_F_RESOLVCONF_STATE "\":%d,"
+                 "\"" MW_IPC_F_NM_STATE "\":%d,\"" MW_IPC_F_RESOLVED_STATE "\":%d,"
+                 "\"" MW_IPC_F_TAKEOVER_ACTIVE "\":%d,\"" MW_IPC_F_TAKEOVER_STATE "\":\"%s\","
+                 "\"" MW_IPC_F_ACTIVE_CONFIG "\":\"%s\",\"" MW_IPC_F_LAST_ERROR "\":\"%s\"}",
                  (unsigned long long)id, d->dns_listen_text[0] != '\0',
                  d->dns_mode, d->dns != NULL, v.legacy_takeover, e_listen,
                  e_up, e_doh, e_dot, d->dns_takeover, v.resolvconf_state,
@@ -5256,13 +5315,13 @@ static void handle_dns_settings(struct daemon *d, mw_ipc_conn *conn,
     const char *listen, *upstream, *doh, *dot;
     mw_err rc;
 
-    if (!mw_json_uint(req, "enabled", &enabled) || enabled > 1 ||
-        !mw_json_uint(req, "mode", &mode) || mode > 2 ||
-        !mw_json_uint(req, "takeover", &takeover) || takeover > 1 ||
-        (listen = mw_json_str(req, "listen")) == NULL ||
-        (upstream = mw_json_str(req, "upstream")) == NULL ||
-        (doh = mw_json_str(req, "doh")) == NULL ||
-        (dot = mw_json_str(req, "dot")) == NULL) {
+    if (!mw_json_uint(req, MW_IPC_F_ENABLED, &enabled) || enabled > 1 ||
+        !mw_json_uint(req, MW_IPC_F_MODE, &mode) || mode > 2 ||
+        !mw_json_uint(req, MW_IPC_F_TAKEOVER, &takeover) || takeover > 1 ||
+        (listen = mw_json_str(req, MW_IPC_F_LISTEN)) == NULL ||
+        (upstream = mw_json_str(req, MW_IPC_F_UPSTREAM)) == NULL ||
+        (doh = mw_json_str(req, MW_IPC_F_DOH)) == NULL ||
+        (dot = mw_json_str(req, MW_IPC_F_DOT)) == NULL) {
         reply_error(d, conn, id, "invalid dns settings");
         return;
     }
@@ -5341,7 +5400,7 @@ static void reply_geo_settings(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
 
     used = 0;
     n = snprintf(buf, sizeof buf,
-                 "{\"id\":%llu,\"ok\":1,\"mode\":%d,\"url\":\"",
+                 "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK "\":1,\"" MW_IPC_F_MODE "\":%d,\"" MW_IPC_F_URL "\":\"",
                  (unsigned long long)id, d->geo_mode);
     if (n <= 0 || (size_t)n >= sizeof buf) {
         reply_error(d, conn, id, "geo settings reply too large");
@@ -5356,7 +5415,7 @@ static void reply_geo_settings(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
 
         json_escape(url_esc, sizeof url_esc, d->geo_url_text,
                     strlen(d->geo_url_text));
-        n = snprintf(buf + used, sizeof buf - used, "%s\",\"path\":\"",
+        n = snprintf(buf + used, sizeof buf - used, "%s\",\"" MW_IPC_F_PATH "\":\"",
                      url_esc);
         if (n <= 0 || (size_t)n >= sizeof buf - used) {
             reply_error(d, conn, id, "geo settings reply too large");
@@ -5381,9 +5440,9 @@ static void handle_geo_settings(struct daemon *d, mw_ipc_conn *conn,
     const char *url, *path;
     mw_err rc;
 
-    if (!mw_json_uint(req, "mode", &mode) || mode > 2 ||
-        (url = mw_json_str(req, "url")) == NULL ||
-        (path = mw_json_str(req, "path")) == NULL) {
+    if (!mw_json_uint(req, MW_IPC_F_MODE, &mode) || mode > 2 ||
+        (url = mw_json_str(req, MW_IPC_F_URL)) == NULL ||
+        (path = mw_json_str(req, MW_IPC_F_PATH)) == NULL) {
         reply_error(d, conn, id, "invalid geo settings");
         return;
     }
@@ -5418,7 +5477,7 @@ static void reply_reputation_settings(struct daemon *d, mw_ipc_conn *conn,
     if (d->reputation.at != 0 && now > d->reputation.at)
         age = now - d->reputation.at;
     n = snprintf(buf, sizeof buf,
-                 "{\"id\":%llu,\"ok\":1,\"enabled\":%d,\"count\":%zu",
+                 "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK "\":1,\"" MW_IPC_F_ENABLED "\":%d,\"" MW_IPC_F_COUNT "\":%zu",
                  (unsigned long long)id, d->reputation_enabled,
                  d->reputation_count);
     if (n <= 0 || (size_t)n >= sizeof buf) {
@@ -5429,7 +5488,7 @@ static void reply_reputation_settings(struct daemon *d, mw_ipc_conn *conn,
     for (i = 0; i < d->reputation_count; i++) {
         json_escape(escaped, sizeof escaped, d->reputation_urls[i],
                     strlen(d->reputation_urls[i]));
-        n = snprintf(buf + used, sizeof buf - used, ",\"url%zu\":\"%s\"", i,
+        n = snprintf(buf + used, sizeof buf - used, ",\"" MW_IPC_F_URL_PREFIX "%zu\":\"%s\"", i,
                      escaped);
         if (n < 0 || (size_t)n >= sizeof buf - used) {
             reply_error(d, conn, id, "reputation settings reply too large");
@@ -5440,8 +5499,8 @@ static void reply_reputation_settings(struct daemon *d, mw_ipc_conn *conn,
     json_escape(detail, sizeof detail, d->reputation.detail,
                 strlen(d->reputation.detail));
     n = snprintf(buf + used, sizeof buf - used,
-                 ",\"result\":\"%s\",\"detail\":\"%s\",\"ip\":\"%s\","
-                 "\"checked\":%d,\"age\":%llu,\"at\":%llu}",
+                 ",\"" MW_IPC_F_RESULT "\":\"%s\",\"" MW_IPC_F_DETAIL "\":\"%s\",\"" MW_IPC_F_IP "\":\"%s\","
+                 "\"" MW_IPC_F_CHECKED "\":%d,\"" MW_IPC_F_AGE "\":%llu,\"" MW_IPC_F_AT "\":%llu}",
                  state, detail, d->reputation.ip,
                  d->reputation.at != 0, age, d->reputation.at);
     if (n <= 0 || (size_t)n >= sizeof buf - used) {
@@ -5457,8 +5516,8 @@ static void handle_reputation_settings(struct daemon *d, mw_ipc_conn *conn,
     char urls[MW_REPUTATION_SOURCES_MAX][MW_REPUTATION_URL_MAX];
     uint64_t enabled, count, i;
 
-    if (!mw_json_uint(req, "enabled", &enabled) || enabled > 1 ||
-        !mw_json_uint(req, "count", &count) ||
+    if (!mw_json_uint(req, MW_IPC_F_ENABLED, &enabled) || enabled > 1 ||
+        !mw_json_uint(req, MW_IPC_F_COUNT, &count) ||
         count > MW_REPUTATION_SOURCES_MAX ||
         (enabled && count == 0)) {
         reply_error(d, conn, id, "invalid reputation settings");
@@ -5468,7 +5527,7 @@ static void handle_reputation_settings(struct daemon *d, mw_ipc_conn *conn,
         char key[24];
         const char *url;
 
-        (void)snprintf(key, sizeof key, "url%llu", (unsigned long long)i);
+        (void)snprintf(key, sizeof key, MW_IPC_F_URL_PREFIX "%llu", (unsigned long long)i);
         url = mw_json_str(req, key);
         if (!url || !mw_reputation_url_valid(url)) {
             reply_error(d, conn, id, "invalid reputation source");
@@ -5514,7 +5573,7 @@ static void handle_reputation_run(struct daemon *d, mw_ipc_conn *conn,
         return;
     }
     n = snprintf(buf, sizeof buf,
-                 "{\"id\":%llu,\"ok\":1,\"result\":\"started\"}",
+                 "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK "\":1,\"" MW_IPC_F_RESULT "\":\"started\"}",
                  (unsigned long long)id);
     if (n > 0 && (size_t)n < sizeof buf)
         send_reply(d, conn, buf, (size_t)n);
@@ -5528,8 +5587,8 @@ static void reply_appearance_settings(struct daemon *d, mw_ipc_conn *conn,
 {
     char buf[160];
     int n = snprintf(buf, sizeof buf,
-                     "{\"id\":%llu,\"ok\":1,\"theme\":%d,\"accent\":%d,"
-                     "\"reduce_motion\":%d}",
+                     "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK "\":1,\"" MW_IPC_F_THEME "\":%d,\"" MW_IPC_F_ACCENT "\":%d,"
+                     "\"" MW_IPC_F_REDUCE_MOTION "\":%d}",
                      (unsigned long long)id, d->ui_theme, d->ui_accent,
                      d->ui_reduce_motion);
 
@@ -5545,11 +5604,11 @@ static void handle_appearance_settings(struct daemon *d, mw_ipc_conn *conn,
 {
     uint64_t theme, accent, reduce_motion;
 
-    if (!mw_json_uint(req, "theme", &theme) ||
+    if (!mw_json_uint(req, MW_IPC_F_THEME, &theme) ||
         theme > MW_APPEARANCE_THEME_MAX ||
-        !mw_json_uint(req, "accent", &accent) ||
+        !mw_json_uint(req, MW_IPC_F_ACCENT, &accent) ||
         accent > MW_APPEARANCE_ACCENT_MAX ||
-        !mw_json_uint(req, "reduce_motion", &reduce_motion) ||
+        !mw_json_uint(req, MW_IPC_F_REDUCE_MOTION, &reduce_motion) ||
         reduce_motion > 1) {
         reply_error(d, conn, id, "invalid appearance settings");
         return;

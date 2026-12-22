@@ -15,7 +15,7 @@
 #ifndef NDEBUG
 
 #define DEMO_HEAD \
-    "\"pid\":4242,\"ok\":1,\"status\":\"running\",\"version\":\"0.1.0\""
+    "\"" MW_IPC_F_PID "\":4242,\"" MW_IPC_F_OK "\":1,\"" MW_IPC_F_STATUS "\":\"running\",\"" MW_IPC_F_VERSION "\":\"0.1.0\""
 
 /* Documentation ranges only (RFC 5737 / RFC 3849): never a real address. */
 static char status_protected[384];
@@ -25,34 +25,34 @@ static void fill_status_protected(void)
     long long since = (long long)time(NULL) - 2 * 86400;
 
     (void)snprintf(status_protected, sizeof status_protected,
-                   "{" DEMO_HEAD ",\"ip\":\"203.0.113.42\","
-                   "\"country\":\"Netherlands\","
-                   "\"region\":\"North Holland\","
-                   "\"city\":\"Amsterdam\",\"tunnel\":1,"
-                   "\"timezone\":\"Europe/Amsterdam\","
-                   "\"since\":%lld,"
-                   "\"killswitch\":\"armed-ok\","
-                   "\"expected\":\"203.0.113.42\"}", since);
+                   "{" DEMO_HEAD ",\"" MW_IPC_F_IP "\":\"203.0.113.42\","
+                   "\"" MW_IPC_F_COUNTRY "\":\"Netherlands\","
+                   "\"" MW_IPC_F_REGION "\":\"North Holland\","
+                   "\"" MW_IPC_F_CITY "\":\"Amsterdam\",\"" MW_IPC_F_TUNNEL "\":1,"
+                   "\"" MW_IPC_F_TIMEZONE "\":\"Europe/Amsterdam\","
+                   "\"" MW_IPC_F_SINCE "\":%lld,"
+                   "\"" MW_IPC_F_KILLSWITCH "\":\"armed-ok\","
+                   "\"" MW_IPC_F_EXPECTED "\":\"203.0.113.42\"}", since);
 }
 static const char status_paused[] =
-    "{" DEMO_HEAD ",\"ip\":\"203.0.113.42\",\"country\":\"Netherlands\","
-    "\"region\":\"North Holland\",\"city\":\"Amsterdam\",\"tunnel\":1,"
-    "\"killswitch\":\"paused-by-user\",\"pause_seconds\":287}";
+    "{" DEMO_HEAD ",\"" MW_IPC_F_IP "\":\"203.0.113.42\",\"" MW_IPC_F_COUNTRY "\":\"Netherlands\","
+    "\"" MW_IPC_F_REGION "\":\"North Holland\",\"" MW_IPC_F_CITY "\":\"Amsterdam\",\"" MW_IPC_F_TUNNEL "\":1,"
+    "\"" MW_IPC_F_KILLSWITCH "\":\"paused-by-user\",\"" MW_IPC_F_PAUSE_SECONDS "\":287}";
 static const char status_blocked_ip[] =
-    "{" DEMO_HEAD ",\"ip\":\"198.51.100.7\",\"country\":\"Germany\","
-    "\"region\":\"Hesse\",\"city\":\"Frankfurt\",\"tunnel\":0,"
-    "\"killswitch\":\"blocked-ip-changed\"}";
+    "{" DEMO_HEAD ",\"" MW_IPC_F_IP "\":\"198.51.100.7\",\"" MW_IPC_F_COUNTRY "\":\"Germany\","
+    "\"" MW_IPC_F_REGION "\":\"Hesse\",\"" MW_IPC_F_CITY "\":\"Frankfurt\",\"" MW_IPC_F_TUNNEL "\":0,"
+    "\"" MW_IPC_F_KILLSWITCH "\":\"blocked-ip-changed\"}";
 static const char status_blocked_no_connection[] =
-    "{" DEMO_HEAD ",\"ip\":\"\",\"tunnel\":0,"
-    "\"killswitch\":\"blocked-no-connection\"}";
+    "{" DEMO_HEAD ",\"" MW_IPC_F_IP "\":\"\",\"" MW_IPC_F_TUNNEL "\":0,"
+    "\"" MW_IPC_F_KILLSWITCH "\":\"blocked-no-connection\"}";
 static const char status_inactive[] =
-    "{" DEMO_HEAD ",\"ip\":\"\",\"tunnel\":0,\"killswitch\":\"init\"}";
+    "{" DEMO_HEAD ",\"" MW_IPC_F_IP "\":\"\",\"" MW_IPC_F_TUNNEL "\":0,\"" MW_IPC_F_KILLSWITCH "\":\"init\"}";
 static const char status_reputation_flagged[] =
-    "{" DEMO_HEAD ",\"ip\":\"203.0.113.42\",\"country\":\"Netherlands\","
-    "\"region\":\"North Holland\",\"city\":\"Amsterdam\",\"tunnel\":1,"
-    "\"timezone\":\"Europe/Amsterdam\",\"killswitch\":\"armed-ok\","
-    "\"expected\":\"203.0.113.42\",\"reputation\":\"flagged\","
-    "\"reputation_detail\":\"IPFighter 35%; Scamalytics fraud 62 (High Risk)\"}";
+    "{" DEMO_HEAD ",\"" MW_IPC_F_IP "\":\"203.0.113.42\",\"" MW_IPC_F_COUNTRY "\":\"Netherlands\","
+    "\"" MW_IPC_F_REGION "\":\"North Holland\",\"" MW_IPC_F_CITY "\":\"Amsterdam\",\"" MW_IPC_F_TUNNEL "\":1,"
+    "\"" MW_IPC_F_TIMEZONE "\":\"Europe/Amsterdam\",\"" MW_IPC_F_KILLSWITCH "\":\"armed-ok\","
+    "\"" MW_IPC_F_EXPECTED "\":\"203.0.113.42\",\"" MW_IPC_F_REPUTATION "\":\"flagged\","
+    "\"" MW_IPC_F_REPUTATION_DETAIL "\":\"IPFighter 35%; Scamalytics fraud 62 (High Risk)\"}";
 
 static const char events_text[] =
     "2026-03-14T09:12:04Z INFO  daemon started, expected IP 203.0.113.42\n"

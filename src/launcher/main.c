@@ -53,8 +53,8 @@ static int call_daemon(const char *socket_path, const char *request,
     if (rc == MW_OK)
         rc = mw_json_parse(body, len, reply);
     mw_ipc_conn_close(conn);
-    if (rc != MW_OK || !mw_json_uint(reply, "id", &id) ||
-        id != expected_id || !mw_json_uint(reply, "ok", &ok))
+    if (rc != MW_OK || !mw_json_uint(reply, MW_IPC_F_ID, &id) ||
+        id != expected_id || !mw_json_uint(reply, MW_IPC_F_OK, &ok))
         return 0;
     return ok == 1 ? 1 : -1;
 }
@@ -510,7 +510,7 @@ int main(int argc, char **argv)
         return 2;
     }
 
-    if (call_daemon(socket_path, "{\"id\":27,\"cmd\":\"profiles\"}",
+    if (call_daemon(socket_path, "{\"" MW_IPC_F_ID "\":27,\"" MW_IPC_F_CMD "\":\"" MW_IPC_CMD_PROFILES "\"}",
                     27, &reply) != 1) {
         fprintf(stderr,
                 "%s-run: cannot read profiles from the daemon at %s "
@@ -518,7 +518,7 @@ int main(int argc, char **argv)
                 MW_PRODUCT_SLUG, socket_path);
         return 1;
     }
-    text = mw_json_str(&reply, "profiles");
+    text = mw_json_str(&reply, MW_IPC_F_PROFILES);
     if (!text ||
         mw_profiles_parse(&profiles, text, strlen(text)) != MW_OK) {
         fprintf(stderr, "%s-run: daemon sent an unusable profile list\n",
@@ -637,9 +637,9 @@ int main(int argc, char **argv)
     }
 
     /* Geo timezone for follow-ip profiles; absence just means unset. */
-    if (call_daemon(socket_path, "{\"id\":1,\"cmd\":\"status\"}",
+    if (call_daemon(socket_path, "{\"" MW_IPC_F_ID "\":1,\"" MW_IPC_F_CMD "\":\"" MW_IPC_CMD_STATUS "\"}",
                     1, &reply) == 1) {
-        text = mw_json_str(&reply, "timezone");
+        text = mw_json_str(&reply, MW_IPC_F_TIMEZONE);
         if (text)
             (void)snprintf(geo_tz, sizeof geo_tz, "%s", text);
     }
@@ -678,10 +678,10 @@ int main(int argc, char **argv)
         char prep[320];
 
         if (snprintf(prep, sizeof prep,
-                     "{\"id\":29,\"cmd\":\"launch-prep\",\"profile\":\"%s\"}",
+                     "{\"" MW_IPC_F_ID "\":29,\"" MW_IPC_F_CMD "\":\"" MW_IPC_CMD_LAUNCH_PREP "\",\"" MW_IPC_F_PROFILE "\":\"%s\"}",
                      profile_name) < (int)sizeof prep &&
             call_daemon(socket_path, prep, 29, &reply) == 1)
-            text = mw_json_str(&reply, "group");
+            text = mw_json_str(&reply, MW_IPC_F_GROUP);
         else
             text = NULL;
         if (text && text[0])

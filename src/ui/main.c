@@ -149,8 +149,15 @@ int main(int argc, char **argv)
             if (demo) {
                 (void)demo_apply(&dashboard, demo);
             } else {
-                dashboard.connected =
-                    read_status(socket_path, &dashboard.status);
+                {
+                    char daemon_version[MW_IPC_MAX_VERSION];
+                    int hello = read_hello(socket_path, daemon_version,
+                                           sizeof daemon_version);
+
+                    dashboard.version_mismatch = hello < 0;
+                    dashboard.connected = hello == 1 &&
+                        read_status(socket_path, &dashboard.status);
+                }
                 dashboard.status_checked = 1;
                 dashboard.events_ok =
                     read_events(socket_path, dashboard.events,

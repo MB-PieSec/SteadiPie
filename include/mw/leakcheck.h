@@ -1,6 +1,7 @@
 #ifndef MW_LEAKCHECK_H
 #define MW_LEAKCHECK_H
 
+#include <mw/ipc_proto.h>
 #include <mw/ipcheck.h>
 #include <mw/ksctl.h>
 #include <mw/netmon.h>
@@ -17,11 +18,11 @@
  * observed from the daemon and no browser-side probe exists yet; those checks
  * report SKIP instead of pretending. The screen shows the same result. */
 
-#define MW_LEAK_MAX        8
-#define MW_LEAK_NAME_MAX   24
-#define MW_LEAK_TITLE_MAX  48
-#define MW_LEAK_DETAIL_MAX 320
-#define MW_LEAK_FIX_MAX    320
+#define MW_LEAK_MAX MW_IPC_LEAK_MAX
+#define MW_LEAK_NAME_MAX MW_IPC_LEAK_NAME_MAX
+#define MW_LEAK_TITLE_MAX MW_IPC_LEAK_TITLE_MAX
+#define MW_LEAK_DETAIL_MAX MW_IPC_LEAK_DETAIL_MAX
+#define MW_LEAK_FIX_MAX MW_IPC_LEAK_FIX_MAX
 
 typedef enum mw_leak_status {
     MW_LEAK_PASS = 0,

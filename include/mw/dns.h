@@ -2,6 +2,7 @@
 #define MW_DNS_H
 
 #include <mw/err.h>
+#include <mw/ipc_proto.h>
 #include <mw/history.h>
 #include <mw/profile.h>
 #include <mw/rules.h>
@@ -14,10 +15,10 @@
  * Queries are forwarded byte for byte. Nothing is logged per query: browsing
  * hostnames never reach the log. */
 
-#define MW_DNS_MSG_MAX     4096 /* larger UDP replies are dropped, not truncated */
-#define MW_DNS_EXEMPT_MAX  8 /* hosts the site check must never block */
-#define MW_DNS_ALLOW_MAX   16 /* "allow once" hosts, cleared on identity change */
-#define MW_DNS_HOST_MAX    256
+#define MW_DNS_MSG_MAX MW_IPC_DNS_MSG_MAX
+#define MW_DNS_EXEMPT_MAX MW_IPC_DNS_EXEMPT_MAX
+#define MW_DNS_ALLOW_MAX MW_IPC_DNS_ALLOW_MAX
+#define MW_DNS_HOST_MAX MW_IPC_DNS_HOST_MAX
 
 typedef struct mw_dns mw_dns;
 

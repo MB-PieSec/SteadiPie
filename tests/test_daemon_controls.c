@@ -386,7 +386,7 @@ static size_t put_frame(unsigned char *out, size_t cap, const char *body)
     if (len > MW_IPC_MAX_BODY || cap < 6 + len)
         return 0;
     out[0] = 0;
-    out[1] = MW_IPC_VERSION;
+    out[1] = MW_IPC_FRAME_VERSION;
     out[2] = (unsigned char)(len >> 24);
     out[3] = (unsigned char)(len >> 16);
     out[4] = (unsigned char)(len >> 8);

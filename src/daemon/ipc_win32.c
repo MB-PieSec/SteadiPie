@@ -542,7 +542,7 @@ mw_err mw_ipc_conn_send(mw_ipc_conn *conn, const void *body, size_t len)
     if (len > 0 && !body)
         return MW_ERR_INVALID;
     deadline = GetTickCount64() + MW_IPC_TIMEOUT_MS;
-    put_u16(header, MW_IPC_VERSION);
+    put_u16(header, MW_IPC_FRAME_VERSION);
     put_u32(header + 2, (uint32_t)len);
     rc = io_write(conn->handle, conn->event, header, sizeof header, deadline);
     if (rc != MW_OK || len == 0)
@@ -566,7 +566,7 @@ mw_err mw_ipc_conn_recv(mw_ipc_conn *conn, const void **body, size_t *len)
     rc = io_read(conn->handle, conn->event, header, sizeof header, deadline);
     if (rc != MW_OK)
         return rc;
-    if (get_u16(header) != MW_IPC_VERSION)
+    if (get_u16(header) != MW_IPC_FRAME_VERSION)
         return MW_ERR_PARSE;
     size = get_u32(header + 2);
     if (size > MW_IPC_MAX_BODY)

@@ -2,6 +2,7 @@
 #define MW_PROFILE_H
 
 #include <mw/err.h>
+#include <mw/ipc_proto.h>
 #include <mw/ipcheck.h>
 #include <stddef.h>
 
@@ -24,13 +25,13 @@
  *   tz         IANA id, only with tz_mode custom, empty otherwise
  *   locale     empty, or a locale name such as de_DE.UTF-8
  */
-#define MW_PROFILE_MAX        16
-#define MW_PROFILE_NAME_MAX   32
-#define MW_PROFILE_TZ_MAX     64
-#define MW_PROFILE_LOCALE_MAX 16
+#define MW_PROFILE_MAX MW_IPC_PROFILE_MAX
+#define MW_PROFILE_NAME_MAX MW_IPC_PROFILE_NAME_MAX
+#define MW_PROFILE_TZ_MAX MW_IPC_PROFILE_TZ_MAX
+#define MW_PROFILE_LOCALE_MAX MW_IPC_PROFILE_LOCALE_MAX
 /* Bounds one formatted set (16 * 168 bytes plus comments); the IPC layer sizes
  * its reply buffers from it. */
-#define MW_PROFILE_TEXT_MAX   3072
+#define MW_PROFILE_TEXT_MAX MW_IPC_PROFILE_TEXT_MAX
 
 typedef enum mw_tz_mode {
     MW_TZ_FOLLOW_IP = 0,

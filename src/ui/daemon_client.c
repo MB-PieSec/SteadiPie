@@ -3,6 +3,7 @@
 #include <mw/ipc.h>
 #include <mw/killswitch.h>
 #include <mw/mem.h>
+#include <mw/version.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -33,8 +34,8 @@ static int call_daemon(const char *socket_path, const char *request,
     if (rc == MW_OK)
         rc = mw_json_parse(body, len, reply);
     mw_ipc_conn_close(conn);
-    if (rc != MW_OK || !mw_json_uint(reply, "id", &id) || id != expected_id ||
-        !mw_json_uint(reply, "ok", &ok))
+    if (rc != MW_OK || !mw_json_uint(reply, MW_IPC_F_ID, &id) || id != expected_id ||
+        !mw_json_uint(reply, MW_IPC_F_OK, &ok))
         return 0;
     return ok == 1 ? 1 : -1;
 }
@@ -50,18 +51,59 @@ static int copy_text(char *dst, size_t cap, const char *src)
     return n >= 0 && (size_t)n < cap;
 }
 
+/* Version handshake (D1): sends the client's protocol version and compares
+ * the daemon's protocol and product version with this build. Returns 1 when
+ * compatible, -1 when versions differ, and 0 when the daemon is unreachable
+ * or the reply is malformed. When non-NULL, daemon_version receives the
+ * reported version on a readable reply. */
+int read_hello(const char *socket_path, char *daemon_version, size_t cap)
+{
+    char request[128];
+    mw_json_obj reply;
+    uint64_t protocol = 0;
+    const char *version;
+    int rc;
+    int n;
+
+    n = snprintf(request, sizeof request,
+                 "{\"" MW_IPC_F_ID "\":51,\"" MW_IPC_F_CMD "\":\""
+                 MW_IPC_CMD_HELLO "\",\"" MW_IPC_F_PROTOCOL "\":%d}",
+                 (int)MW_IPC_PROTO_VERSION);
+    if (n < 0 || (size_t)n >= sizeof request)
+        return 0;
+    rc = call_daemon(socket_path, request, 51, &reply);
+    if (rc == 0)
+        return 0;
+    version = mw_json_str(&reply, MW_IPC_F_VERSION);
+    if (!version || !mw_json_uint(&reply, MW_IPC_F_PROTOCOL, &protocol)) {
+        const char *err = mw_json_str(&reply, MW_IPC_F_ERROR);
+
+        /* A daemon predating the handshake answers "unknown command"; that
+         * is a version mismatch, not an unreachable daemon. */
+        if (rc < 0 && err && strcmp(err, MW_IPC_ERR_UNKNOWN_COMMAND) == 0)
+            return -1;
+        return 0;
+    }
+    if (daemon_version && cap > 0)
+        (void)copy_text(daemon_version, cap, version);
+    if (protocol != (uint64_t)MW_IPC_PROTO_VERSION ||
+        strcmp(version, mw_version()) != 0)
+        return -1;
+    return rc == 1 ? 1 : 0;
+}
+
 int read_status(const char *socket_path, mw_json_obj *status)
 {
-    static const char request[] = "{\"id\":1,\"cmd\":\"status\"}";
+    static const char request[] = "{\"" MW_IPC_F_ID "\":1,\"" MW_IPC_F_CMD "\":\"" MW_IPC_CMD_STATUS "\"}";
     uint64_t pid;
     const char *state, *version;
 
     if (call_daemon(socket_path, request, 1, status) != 1 ||
-        !mw_json_uint(status, "pid", &pid) || pid == 0)
+        !mw_json_uint(status, MW_IPC_F_PID, &pid) || pid == 0)
         return 0;
 
-    state = mw_json_str(status, "status");
-    version = mw_json_str(status, "version");
+    state = mw_json_str(status, MW_IPC_F_STATUS);
+    version = mw_json_str(status, MW_IPC_F_VERSION);
     if (!state || strcmp(state, "running") != 0 || !version || !version[0])
         return 0;
     return 1;
@@ -69,7 +111,7 @@ int read_status(const char *socket_path, mw_json_obj *status)
 
 int read_events(const char *socket_path, char *events, size_t capacity)
 {
-    static const char request[] = "{\"id\":3,\"cmd\":\"events\"}";
+    static const char request[] = "{\"" MW_IPC_F_ID "\":3,\"" MW_IPC_F_CMD "\":\"" MW_IPC_CMD_EVENTS "\"}";
     mw_json_obj parsed;
     const char *value;
 
@@ -78,7 +120,7 @@ int read_events(const char *socket_path, char *events, size_t capacity)
     events[0] = '\0';
     if (call_daemon(socket_path, request, 3, &parsed) != 1)
         return 0;
-    value = mw_json_str(&parsed, "events");
+    value = mw_json_str(&parsed, MW_IPC_F_EVENTS);
     if (!value || strlen(value) >= capacity)
         return 0;
     memcpy(events, value, strlen(value) + 1);
@@ -91,7 +133,7 @@ int read_events(const char *socket_path, char *events, size_t capacity)
 int read_unsafe_periods(const char *socket_path, char *periods,
                         size_t capacity)
 {
-    static const char request[] = "{\"id\":11,\"cmd\":\"unsafe-periods\"}";
+    static const char request[] = "{\"" MW_IPC_F_ID "\":11,\"" MW_IPC_F_CMD "\":\"" MW_IPC_CMD_UNSAFE_PERIODS "\"}";
     mw_json_obj parsed;
     const char *value;
 
@@ -100,7 +142,7 @@ int read_unsafe_periods(const char *socket_path, char *periods,
     periods[0] = '\0';
     if (call_daemon(socket_path, request, 11, &parsed) != 1)
         return 0;
-    value = mw_json_str(&parsed, "periods");
+    value = mw_json_str(&parsed, MW_IPC_F_PERIODS);
     if (!value || strlen(value) >= capacity)
         return 0;
     memcpy(periods, value, strlen(value) + 1);
@@ -164,15 +206,15 @@ int export_events(const char *socket_path, const char *out_path)
         if (pages++ >= MW_EXPORT_MAX_PAGES)
             goto done;
         n = snprintf(request, sizeof request,
-                     "{\"id\":10,\"cmd\":\"events-export\","
-                     "\"offset\":%llu}",
+                     "{\"" MW_IPC_F_ID "\":10,\"" MW_IPC_F_CMD "\":\"" MW_IPC_CMD_EVENTS_EXPORT "\","
+                     "\"" MW_IPC_F_OFFSET "\":%llu}",
                      (unsigned long long)offset);
         if (n < 0 || (size_t)n >= sizeof request)
             goto done;
         if (call_daemon(socket_path, request, 10, &parsed) != 1)
             goto done;
-        chunk = mw_json_str(&parsed, "chunk");
-        if (!chunk || !mw_json_uint(&parsed, "next", &next) ||
+        chunk = mw_json_str(&parsed, MW_IPC_F_CHUNK);
+        if (!chunk || !mw_json_uint(&parsed, MW_IPC_F_NEXT, &next) ||
             next < offset || next > offset + MW_JSON_STR_MAX)
             goto done;
         clen = strlen(chunk);
@@ -271,7 +313,7 @@ int send_control(const char *socket_path, const char *request,
 int read_settings(const char *socket_path, settings_state *settings,
                   int load_form)
 {
-    static const char request[] = "{\"id\":4,\"cmd\":\"settings\"}";
+    static const char request[] = "{\"" MW_IPC_F_ID "\":4,\"" MW_IPC_F_CMD "\":\"" MW_IPC_CMD_SETTINGS "\"}";
     mw_json_obj parsed;
     settings_state tmp;
     uint64_t interval = 0, count = 0, i;
@@ -282,7 +324,7 @@ int read_settings(const char *socket_path, settings_state *settings,
     if (call_daemon(socket_path, request, 4, &parsed) != 1)
         return 0;
 
-    value = mw_json_str(&parsed, "interfaces");
+    value = mw_json_str(&parsed, MW_IPC_F_INTERFACES);
     if (!value)
         return 0;
     tmp = *settings;
@@ -292,9 +334,9 @@ int read_settings(const char *socket_path, settings_state *settings,
         *settings = tmp;
         return 1;
     }
-    if (!mw_json_uint(&parsed, "interval", &interval) ||
+    if (!mw_json_uint(&parsed, MW_IPC_F_INTERVAL, &interval) ||
         interval < MW_POLL_MIN_S || interval > MW_POLL_MAX_S ||
-        !mw_json_uint(&parsed, "endpoint_count", &count) ||
+        !mw_json_uint(&parsed, MW_IPC_F_ENDPOINT_COUNT, &count) ||
         count > MW_ENDPOINT_MAX)
         return 0;
     tmp.interval = (double)interval;
@@ -304,7 +346,7 @@ int read_settings(const char *socket_path, settings_state *settings,
         if (i < count) {
             char key[24];
 
-            (void)snprintf(key, sizeof key, "endpoint%u", (unsigned)i);
+            (void)snprintf(key, sizeof key, MW_IPC_F_ENDPOINT_PREFIX "%u", (unsigned)i);
             url = mw_json_str(&parsed, key);
             if (!url || strlen(url) >= MW_ENDPOINT_URL_MAX)
                 return 0;
@@ -343,15 +385,15 @@ int save_settings(const char *socket_path,
     }
 
     n = snprintf(request, sizeof request,
-                 "{\"id\":40,\"cmd\":\"set-settings\",\"interval\":%d,"
-                 "\"endpoint_count\":%zu",
+                 "{\"" MW_IPC_F_ID "\":40,\"" MW_IPC_F_CMD "\":\"" MW_IPC_CMD_SET_SETTINGS "\",\"" MW_IPC_F_INTERVAL "\":%d,"
+                 "\"" MW_IPC_F_ENDPOINT_COUNT "\":%zu",
                  (int)settings->interval, count);
     if (n < 0 || (size_t)n >= sizeof request)
         return 0;
     used = (size_t)n;
     for (i = 0; i < count; i++) {
         n = snprintf(request + used, sizeof request - used,
-                     ",\"endpoint%zu\":\"%s\"", i, urls[i]);
+                     ",\"" MW_IPC_F_ENDPOINT_PREFIX "%zu\":\"%s\"", i, urls[i]);
         if (n < 0 || (size_t)n >= sizeof request - used)
             return 0;
         used += (size_t)n;
@@ -403,7 +445,7 @@ int read_kill_switch_settings(const char *socket_path,
                               int load_form)
 {
     static const char request[] =
-        "{\"id\":6,\"cmd\":\"kill-switch-settings\"}";
+        "{\"" MW_IPC_F_ID "\":6,\"" MW_IPC_F_CMD "\":\"" MW_IPC_CMD_KILL_SWITCH_SETTINGS "\"}";
     mw_json_obj parsed;
     kill_switch_settings_state tmp;
     uint64_t enabled, allow_lan, allow_ipv6, count, auto_resume, i;
@@ -414,19 +456,19 @@ int read_kill_switch_settings(const char *socket_path,
         return 0;
     if (call_daemon(socket_path, request, 6, &parsed) != 1)
         return 0;
-    if (!mw_json_uint(&parsed, "enabled", &enabled) || enabled > 1 ||
-        !mw_json_uint(&parsed, "allow_lan", &allow_lan) || allow_lan > 1 ||
-        !mw_json_uint(&parsed, "allow_ipv6_tunnel", &allow_ipv6) ||
-        allow_ipv6 > 1 || !mw_json_uint(&parsed, "pin_count", &count) ||
+    if (!mw_json_uint(&parsed, MW_IPC_F_ENABLED, &enabled) || enabled > 1 ||
+        !mw_json_uint(&parsed, MW_IPC_F_ALLOW_LAN, &allow_lan) || allow_lan > 1 ||
+        !mw_json_uint(&parsed, MW_IPC_F_ALLOW_IPV6_TUNNEL, &allow_ipv6) ||
+        allow_ipv6 > 1 || !mw_json_uint(&parsed, MW_IPC_F_PIN_COUNT, &count) ||
         count > MW_NFT_MAX_PINS ||
-        !mw_json_uint(&parsed, "exempt_count", &exempt_count) ||
+        !mw_json_uint(&parsed, MW_IPC_F_EXEMPT_COUNT, &exempt_count) ||
         exempt_count > MW_NFT_MAX_EXEMPT ||
-        !mw_json_uint(&parsed, "auto_resume", &auto_resume) ||
+        !mw_json_uint(&parsed, MW_IPC_F_AUTO_RESUME, &auto_resume) ||
         auto_resume > MW_KS_AUTO_RESUME_MAX)
         return 0;
-    if (mw_json_str(&parsed, "block_on_stop") != NULL)
+    if (mw_json_str(&parsed, MW_IPC_F_BLOCK_ON_STOP) != NULL)
         return 0;
-    if (!mw_json_uint(&parsed, "block_on_stop", &block_on_stop))
+    if (!mw_json_uint(&parsed, MW_IPC_F_BLOCK_ON_STOP, &block_on_stop))
         block_on_stop = 0;
     if (block_on_stop > 1)
         return 0;
@@ -442,7 +484,7 @@ int read_kill_switch_settings(const char *socket_path,
     tmp.allow_ipv6_tunnel = (int)allow_ipv6;
     tmp.pin_count = (size_t)count;
     tmp.auto_resume = (double)auto_resume;
-    value = mw_json_str(&parsed, "expected");
+    value = mw_json_str(&parsed, MW_IPC_F_EXPECTED);
     if (!value || !copy_text(tmp.expected, sizeof tmp.expected, value))
         return 0;
     for (i = 0; i < MW_NFT_MAX_PINS; i++) {
@@ -450,7 +492,7 @@ int read_kill_switch_settings(const char *socket_path,
 
         tmp.pins[i][0] = '\0';
         if (i < count) {
-            (void)snprintf(key, sizeof key, "pin%llu", (unsigned long long)i);
+            (void)snprintf(key, sizeof key, MW_IPC_F_PIN_PREFIX "%llu", (unsigned long long)i);
             value = mw_json_str(&parsed, key);
             if (!value ||
                 !copy_text(tmp.pins[i], sizeof tmp.pins[i], value))
@@ -463,7 +505,7 @@ int read_kill_switch_settings(const char *socket_path,
 
         tmp.exempt[i][0] = '\0';
         if (i < exempt_count) {
-            (void)snprintf(key, sizeof key, "exempt%llu",
+            (void)snprintf(key, sizeof key, MW_IPC_F_EXEMPT_PREFIX "%llu",
                            (unsigned long long)i);
             value = mw_json_str(&parsed, key);
             if (!value || !mw_nft_ifname_valid(value) ||
@@ -499,11 +541,11 @@ int write_kill_switch_settings(const char *socket_path,
     }
 
     n = snprintf(request, sizeof request,
-                 "{\"id\":41,\"cmd\":\"set-kill-switch\","
-                 "\"enabled\":%d,\"expected\":\"%s\","
-                 "\"allow_lan\":%d,\"allow_ipv6_tunnel\":%d,"
-                 "\"block_on_stop\":%d,"
-                 "\"pin_count\":%zu,\"exempt_count\":%zu,\"auto_resume\":%d",
+                 "{\"" MW_IPC_F_ID "\":41,\"" MW_IPC_F_CMD "\":\"" MW_IPC_CMD_SET_KILL_SWITCH "\","
+                 "\"" MW_IPC_F_ENABLED "\":%d,\"" MW_IPC_F_EXPECTED "\":\"%s\","
+                 "\"" MW_IPC_F_ALLOW_LAN "\":%d,\"" MW_IPC_F_ALLOW_IPV6_TUNNEL "\":%d,"
+                 "\"" MW_IPC_F_BLOCK_ON_STOP "\":%d,"
+                 "\"" MW_IPC_F_PIN_COUNT "\":%zu,\"" MW_IPC_F_EXEMPT_COUNT "\":%zu,\"" MW_IPC_F_AUTO_RESUME "\":%d",
                  settings->enabled, settings->enabled ? settings->expected : "",
                  settings->allow_lan, settings->allow_ipv6_tunnel,
                  settings->block_on_stop ? 1 : 0,
@@ -514,14 +556,14 @@ int write_kill_switch_settings(const char *socket_path,
     used = (size_t)n;
     for (i = 0; i < settings->pin_count; i++) {
         n = snprintf(request + used, sizeof request - used,
-                     ",\"pin%zu\":\"%s\"", i, settings->pins[i]);
+                     ",\"" MW_IPC_F_PIN_PREFIX "%zu\":\"%s\"", i, settings->pins[i]);
         if (n < 0 || (size_t)n >= sizeof request - used)
             return 0;
         used += (size_t)n;
     }
     for (i = 0; i < settings->exempt_count; i++) {
         n = snprintf(request + used, sizeof request - used,
-                     ",\"exempt%zu\":\"%s\"", i, settings->exempt[i]);
+                     ",\"" MW_IPC_F_EXEMPT_PREFIX "%zu\":\"%s\"", i, settings->exempt[i]);
         if (n < 0 || (size_t)n >= sizeof request - used)
             return 0;
         used += (size_t)n;
@@ -574,7 +616,7 @@ static int split_args(char *text, char *args[], size_t max)
 int read_reconnect_settings(const char *socket_path,
                             reconnect_settings_state *s, int load_form)
 {
-    static const char request[] = "{\"id\":35,\"cmd\":\"reconnect-settings\"}";
+    static const char request[] = "{\"" MW_IPC_F_ID "\":35,\"" MW_IPC_F_CMD "\":\"" MW_IPC_CMD_RECONNECT_SETTINGS "\"}";
     mw_json_obj parsed;
     reconnect_settings_state tmp;
     uint64_t enabled, argc, attempts, last_ok, last_age, i;
@@ -584,12 +626,12 @@ int read_reconnect_settings(const char *socket_path,
         return 0;
     if (call_daemon(socket_path, request, 35, &parsed) != 1)
         return 0;
-    if (!mw_json_uint(&parsed, "enabled", &enabled) || enabled > 1 ||
-        !mw_json_uint(&parsed, "argc", &argc) ||
+    if (!mw_json_uint(&parsed, MW_IPC_F_ENABLED, &enabled) || enabled > 1 ||
+        !mw_json_uint(&parsed, MW_IPC_F_ARGC, &argc) ||
         argc > MW_RECONNECT_MAX_ARGS ||
-        !mw_json_uint(&parsed, "attempts", &attempts) ||
-        !mw_json_uint(&parsed, "last_ok", &last_ok) || last_ok > 1 ||
-        !mw_json_uint(&parsed, "last_age", &last_age))
+        !mw_json_uint(&parsed, MW_IPC_F_ATTEMPTS, &attempts) ||
+        !mw_json_uint(&parsed, MW_IPC_F_LAST_OK, &last_ok) || last_ok > 1 ||
+        !mw_json_uint(&parsed, MW_IPC_F_LAST_AGE, &last_age))
         return 0;
     if (!load_form) {
         s->ok = 1;
@@ -607,7 +649,7 @@ int read_reconnect_settings(const char *socket_path,
         size_t used = strlen(tmp.command);
         int n;
 
-        (void)snprintf(key, sizeof key, "arg%llu", (unsigned long long)i);
+        (void)snprintf(key, sizeof key, MW_IPC_F_ARG_PREFIX "%llu", (unsigned long long)i);
         value = mw_json_str(&parsed, key);
         if (!value)
             return 0;
@@ -637,15 +679,15 @@ int write_reconnect_settings(const char *socket_path,
     if (count < 0 || (s->enabled && count == 0))
         return -1;
     n = snprintf(request, sizeof request,
-                 "{\"id\":42,\"cmd\":\"set-reconnect\",\"enabled\":%d,"
-                 "\"argc\":%d",
+                 "{\"" MW_IPC_F_ID "\":42,\"" MW_IPC_F_CMD "\":\"" MW_IPC_CMD_SET_RECONNECT "\",\"" MW_IPC_F_ENABLED "\":%d,"
+                 "\"" MW_IPC_F_ARGC "\":%d",
                  s->enabled, count);
     if (n < 0 || (size_t)n >= sizeof request)
         return 0;
     used = (size_t)n;
     for (i = 0; i < (size_t)count; i++) {
         n = snprintf(request + used, sizeof request - used,
-                     ",\"arg%zu\":\"%s\"", i, args[i]);
+                     ",\"" MW_IPC_F_ARG_PREFIX "%zu\":\"%s\"", i, args[i]);
         if (n < 0 || (size_t)n >= sizeof request - used)
             return 0;
         used += (size_t)n;
@@ -659,12 +701,12 @@ int write_reconnect_settings(const char *socket_path,
 
 int run_reconnect(const char *socket_path)
 {
-    static const char request[] = "{\"id\":36,\"cmd\":\"reconnect-run\"}";
+    static const char request[] = "{\"" MW_IPC_F_ID "\":36,\"" MW_IPC_F_CMD "\":\"" MW_IPC_CMD_RECONNECT_RUN "\"}";
     mw_json_obj reply;
     uint64_t exit_ok;
 
     if (call_daemon(socket_path, request, 36, &reply) != 1 ||
-        !mw_json_uint(&reply, "exit_ok", &exit_ok) || exit_ok > 1)
+        !mw_json_uint(&reply, MW_IPC_F_EXIT_OK, &exit_ok) || exit_ok > 1)
         return -1;
     return exit_ok == 1 ? 1 : 0;
 }
@@ -672,7 +714,7 @@ int run_reconnect(const char *socket_path)
 int read_dns_settings(const char *socket_path, dns_settings_state *s,
                       int load_form)
 {
-    static const char request[] = "{\"id\":7,\"cmd\":\"dns-settings\"}";
+    static const char request[] = "{\"" MW_IPC_F_ID "\":7,\"" MW_IPC_F_CMD "\":\"" MW_IPC_CMD_DNS_SETTINGS "\"}";
     mw_json_obj parsed;
     dns_settings_state tmp;
     uint64_t enabled, mode, listening, takeover;
@@ -683,32 +725,32 @@ int read_dns_settings(const char *socket_path, dns_settings_state *s,
         return 0;
     if (call_daemon(socket_path, request, 7, &parsed) != 1)
         return 0;
-    if (!mw_json_uint(&parsed, "enabled", &enabled) || enabled > 1 ||
-        !mw_json_uint(&parsed, "mode", &mode) || mode > 2 ||
-        !mw_json_uint(&parsed, "listening", &listening) || listening > 1 ||
-        !mw_json_uint(&parsed, "takeover", &takeover) || takeover > 1)
+    if (!mw_json_uint(&parsed, MW_IPC_F_ENABLED, &enabled) || enabled > 1 ||
+        !mw_json_uint(&parsed, MW_IPC_F_MODE, &mode) || mode > 2 ||
+        !mw_json_uint(&parsed, MW_IPC_F_LISTENING, &listening) || listening > 1 ||
+        !mw_json_uint(&parsed, MW_IPC_F_TAKEOVER, &takeover) || takeover > 1)
         return 0;
     tmp = *s;
     tmp.ok = 1;
     tmp.listening = (int)listening;
-    if (mw_json_uint(&parsed, "resolvconf_state", &num) && num <= 2)
+    if (mw_json_uint(&parsed, MW_IPC_F_RESOLVCONF_STATE, &num) && num <= 2)
         tmp.resolvconf_state = (int)num;
-    if (mw_json_uint(&parsed, "nm_state", &num) && num <= 4)
+    if (mw_json_uint(&parsed, MW_IPC_F_NM_STATE, &num) && num <= 4)
         tmp.nm_state = (int)num;
-    if (mw_json_uint(&parsed, "resolved_state", &num) && num <= 4)
+    if (mw_json_uint(&parsed, MW_IPC_F_RESOLVED_STATE, &num) && num <= 4)
         tmp.resolved_state = (int)num;
-    if (mw_json_uint(&parsed, "takeover_active", &num) && num <= 1)
+    if (mw_json_uint(&parsed, MW_IPC_F_TAKEOVER_ACTIVE, &num) && num <= 1)
         tmp.takeover_active = (int)num;
-    value = mw_json_str(&parsed, "takeover_state");
+    value = mw_json_str(&parsed, MW_IPC_F_TAKEOVER_STATE);
     if (!value)
         value = "ok";
     if (!copy_text(tmp.takeover_state, sizeof tmp.takeover_state, value))
         return 0;
-    value = mw_json_str(&parsed, "active_config");
+    value = mw_json_str(&parsed, MW_IPC_F_ACTIVE_CONFIG);
     if (!copy_text(tmp.active_config, sizeof tmp.active_config,
                    value ? value : ""))
         return 0;
-    value = mw_json_str(&parsed, "last_error");
+    value = mw_json_str(&parsed, MW_IPC_F_LAST_ERROR);
     if (!copy_text(tmp.last_error, sizeof tmp.last_error, value ? value : ""))
         return 0;
     if (!load_form) {
@@ -718,20 +760,20 @@ int read_dns_settings(const char *socket_path, dns_settings_state *s,
     tmp.enabled = (int)enabled;
     tmp.mode = (int)mode;
     tmp.takeover = (int)takeover;
-    if (mw_json_uint(&parsed, "requested_takeover", &num) && num <= 1)
+    if (mw_json_uint(&parsed, MW_IPC_F_REQUESTED_TAKEOVER, &num) && num <= 1)
         tmp.requested_takeover = (int)num;
     else
         tmp.requested_takeover = (int)takeover;
-    value = mw_json_str(&parsed, "listen");
+    value = mw_json_str(&parsed, MW_IPC_F_LISTEN);
     if (!value || !copy_text(tmp.listen, sizeof tmp.listen, value))
         return 0;
-    value = mw_json_str(&parsed, "upstream");
+    value = mw_json_str(&parsed, MW_IPC_F_UPSTREAM);
     if (!value || !copy_text(tmp.upstream, sizeof tmp.upstream, value))
         return 0;
-    value = mw_json_str(&parsed, "doh");
+    value = mw_json_str(&parsed, MW_IPC_F_DOH);
     if (!value || !copy_text(tmp.doh, sizeof tmp.doh, value))
         return 0;
-    value = mw_json_str(&parsed, "dot");
+    value = mw_json_str(&parsed, MW_IPC_F_DOT);
     if (!value || !copy_text(tmp.dot, sizeof tmp.dot, value))
         return 0;
     *s = tmp;
@@ -763,9 +805,9 @@ int write_dns_settings(const char *socket_path,
         dns_field_unsafe(s->doh) || dns_field_unsafe(s->dot))
         return -1;
     n = snprintf(request, sizeof request,
-                 "{\"id\":43,\"cmd\":\"set-dns\",\"enabled\":%d,\"mode\":%d,"
-                 "\"takeover\":%d,\"listen\":\"%s\",\"upstream\":\"%s\","
-                 "\"doh\":\"%s\",\"dot\":\"%s\"}",
+                 "{\"" MW_IPC_F_ID "\":43,\"" MW_IPC_F_CMD "\":\"" MW_IPC_CMD_SET_DNS "\",\"" MW_IPC_F_ENABLED "\":%d,\"" MW_IPC_F_MODE "\":%d,"
+                 "\"" MW_IPC_F_TAKEOVER "\":%d,\"" MW_IPC_F_LISTEN "\":\"%s\",\"" MW_IPC_F_UPSTREAM "\":\"%s\","
+                 "\"" MW_IPC_F_DOH "\":\"%s\",\"" MW_IPC_F_DOT "\":\"%s\"}",
                  s->enabled, s->mode, s->requested_takeover, s->listen,
                  s->upstream, s->doh, s->dot);
     if (n < 0 || (size_t)n >= sizeof request)
@@ -776,7 +818,7 @@ int write_dns_settings(const char *socket_path,
 int read_geo_settings(const char *socket_path, geo_settings_state *s,
                       int load_form)
 {
-    static const char request[] = "{\"id\":8,\"cmd\":\"geo-settings\"}";
+    static const char request[] = "{\"" MW_IPC_F_ID "\":8,\"" MW_IPC_F_CMD "\":\"" MW_IPC_CMD_GEO_SETTINGS "\"}";
     mw_json_obj parsed;
     geo_settings_state tmp;
     uint64_t mode;
@@ -786,7 +828,7 @@ int read_geo_settings(const char *socket_path, geo_settings_state *s,
         return 0;
     if (call_daemon(socket_path, request, 8, &parsed) != 1)
         return 0;
-    if (!mw_json_uint(&parsed, "mode", &mode) || mode > 2)
+    if (!mw_json_uint(&parsed, MW_IPC_F_MODE, &mode) || mode > 2)
         return 0;
     if (!load_form) {
         s->ok = 1;
@@ -795,10 +837,10 @@ int read_geo_settings(const char *socket_path, geo_settings_state *s,
     tmp = *s;
     tmp.ok = 1;
     tmp.mode = (int)mode;
-    value = mw_json_str(&parsed, "url");
+    value = mw_json_str(&parsed, MW_IPC_F_URL);
     if (!value || !copy_text(tmp.url, sizeof tmp.url, value))
         return 0;
-    value = mw_json_str(&parsed, "path");
+    value = mw_json_str(&parsed, MW_IPC_F_PATH);
     if (!value || !copy_text(tmp.path, sizeof tmp.path, value))
         return 0;
     *s = tmp;
@@ -816,8 +858,8 @@ int write_geo_settings(const char *socket_path,
         strchr(s->url, '\\') || strchr(s->path, '\\'))
         return -1;
     n = snprintf(request, sizeof request,
-                 "{\"id\":44,\"cmd\":\"set-geo\",\"mode\":%d,"
-                 "\"url\":\"%s\",\"path\":\"%s\"}",
+                 "{\"" MW_IPC_F_ID "\":44,\"" MW_IPC_F_CMD "\":\"" MW_IPC_CMD_SET_GEO "\",\"" MW_IPC_F_MODE "\":%d,"
+                 "\"" MW_IPC_F_URL "\":\"%s\",\"" MW_IPC_F_PATH "\":\"%s\"}",
                  s->mode, s->url, s->path);
     if (n < 0 || (size_t)n >= sizeof request)
         return 0;
@@ -843,7 +885,7 @@ int read_reputation_settings(const char *socket_path,
                              reputation_settings_state *s, int load_form)
 {
     static const char request[] =
-        "{\"id\":37,\"cmd\":\"reputation-settings\"}";
+        "{\"" MW_IPC_F_ID "\":37,\"" MW_IPC_F_CMD "\":\"" MW_IPC_CMD_REPUTATION_SETTINGS "\"}";
     mw_json_obj parsed;
     reputation_settings_state tmp;
     uint64_t enabled, checked, age, at, count, i;
@@ -853,14 +895,14 @@ int read_reputation_settings(const char *socket_path,
     if (!s)
         return 0;
     if (call_daemon(socket_path, request, 37, &parsed) != 1 ||
-        !mw_json_uint(&parsed, "enabled", &enabled) || enabled > 1 ||
-        !mw_json_uint(&parsed, "count", &count) ||
+        !mw_json_uint(&parsed, MW_IPC_F_ENABLED, &enabled) || enabled > 1 ||
+        !mw_json_uint(&parsed, MW_IPC_F_COUNT, &count) ||
         count > MW_REPUTATION_SOURCES_MAX ||
-        !mw_json_uint(&parsed, "checked", &checked) || checked > 1 ||
-        !mw_json_uint(&parsed, "age", &age) ||
-        !mw_json_uint(&parsed, "at", &at) ||
+        !mw_json_uint(&parsed, MW_IPC_F_CHECKED, &checked) || checked > 1 ||
+        !mw_json_uint(&parsed, MW_IPC_F_AGE, &age) ||
+        !mw_json_uint(&parsed, MW_IPC_F_AT, &at) ||
         (result = reputation_state_from_name(
-                      mw_json_str(&parsed, "result"))) < 0)
+                      mw_json_str(&parsed, MW_IPC_F_RESULT))) < 0)
         return 0;
     if (!load_form) {
         s->ok = 1;
@@ -879,7 +921,7 @@ int read_reputation_settings(const char *socket_path,
         size_t used = strlen(tmp.sources);
         int n;
 
-        (void)snprintf(key, sizeof key, "url%llu", (unsigned long long)i);
+        (void)snprintf(key, sizeof key, MW_IPC_F_URL_PREFIX "%llu", (unsigned long long)i);
         value = mw_json_str(&parsed, key);
         if (!value)
             return 0;
@@ -888,10 +930,10 @@ int read_reputation_settings(const char *socket_path,
         if (n < 0 || (size_t)n >= sizeof tmp.sources - used)
             return 0;
     }
-    value = mw_json_str(&parsed, "detail");
+    value = mw_json_str(&parsed, MW_IPC_F_DETAIL);
     if (!value || !copy_text(tmp.detail, sizeof tmp.detail, value))
         return 0;
-    value = mw_json_str(&parsed, "ip");
+    value = mw_json_str(&parsed, MW_IPC_F_IP);
     if (!value || !copy_text(tmp.ip, sizeof tmp.ip, value))
         return 0;
     *s = tmp;
@@ -918,15 +960,15 @@ int write_reputation_settings(const char *socket_path,
             return -1;
     }
     n = snprintf(request, sizeof request,
-                 "{\"id\":45,\"cmd\":\"set-reputation\",\"enabled\":%d,"
-                 "\"count\":%d",
+                 "{\"" MW_IPC_F_ID "\":45,\"" MW_IPC_F_CMD "\":\"" MW_IPC_CMD_SET_REPUTATION "\",\"" MW_IPC_F_ENABLED "\":%d,"
+                 "\"" MW_IPC_F_COUNT "\":%d",
                  s->enabled, count);
     if (n < 0 || (size_t)n >= sizeof request)
         return 0;
     used = (size_t)n;
     for (i = 0; i < (size_t)count; i++) {
         n = snprintf(request + used, sizeof request - used,
-                     ",\"url%zu\":\"%s\"", i, args[i]);
+                     ",\"" MW_IPC_F_URL_PREFIX "%zu\":\"%s\"", i, args[i]);
         if (n < 0 || (size_t)n >= sizeof request - used)
             return 0;
         used += (size_t)n;
@@ -940,7 +982,7 @@ int write_reputation_settings(const char *socket_path,
 
 int run_reputation_check(const char *socket_path)
 {
-    static const char request[] = "{\"id\":46,\"cmd\":\"reputation-run\"}";
+    static const char request[] = "{\"" MW_IPC_F_ID "\":46,\"" MW_IPC_F_CMD "\":\"" MW_IPC_CMD_REPUTATION_RUN "\"}";
     mw_json_obj reply;
     const char *result;
 
@@ -949,7 +991,7 @@ int run_reputation_check(const char *socket_path)
      * never waits on the network. */
     if (call_daemon(socket_path, request, 46, &reply) != 1)
         return -1;
-    result = mw_json_str(&reply, "result");
+    result = mw_json_str(&reply, MW_IPC_F_RESULT);
     return result && strcmp(result, "started") == 0 ? 1 : -1;
 }
 
@@ -957,7 +999,7 @@ int read_appearance_settings(const char *socket_path,
                              appearance_settings_state *s, int load_form)
 {
     static const char request[] =
-        "{\"id\":9,\"cmd\":\"appearance-settings\"}";
+        "{\"" MW_IPC_F_ID "\":9,\"" MW_IPC_F_CMD "\":\"" MW_IPC_CMD_APPEARANCE_SETTINGS "\"}";
     mw_json_obj parsed;
     uint64_t theme, accent, motion;
 
@@ -965,9 +1007,11 @@ int read_appearance_settings(const char *socket_path,
         return 0;
     if (call_daemon(socket_path, request, 9, &parsed) != 1)
         return 0;
-    if (!mw_json_uint(&parsed, "theme", &theme) || theme > 2 ||
-        !mw_json_uint(&parsed, "accent", &accent) || accent > 7 ||
-        !mw_json_uint(&parsed, "reduce_motion", &motion) || motion > 1)
+    if (!mw_json_uint(&parsed, MW_IPC_F_THEME, &theme) ||
+        theme > MW_IPC_THEME_MAX ||
+        !mw_json_uint(&parsed, MW_IPC_F_ACCENT, &accent) ||
+        accent > MW_IPC_ACCENT_MAX ||
+        !mw_json_uint(&parsed, MW_IPC_F_REDUCE_MOTION, &motion) || motion > 1)
         return 0;
     s->ok = 1;
     if (!load_form)
@@ -985,8 +1029,8 @@ int write_appearance_settings(const char *socket_path,
     int n;
 
     n = snprintf(request, sizeof request,
-                 "{\"id\":47,\"cmd\":\"set-appearance\",\"theme\":%d,"
-                 "\"accent\":%d,\"reduce_motion\":%d}",
+                 "{\"" MW_IPC_F_ID "\":47,\"" MW_IPC_F_CMD "\":\"" MW_IPC_CMD_SET_APPEARANCE "\",\"" MW_IPC_F_THEME "\":%d,"
+                 "\"" MW_IPC_F_ACCENT "\":%d,\"" MW_IPC_F_REDUCE_MOTION "\":%d}",
                  s->theme, s->accent, s->reduce_motion);
     if (n < 0 || (size_t)n >= sizeof request)
         return 0;
@@ -995,7 +1039,7 @@ int write_appearance_settings(const char *socket_path,
 
 int read_profiles(const char *socket_path, profiles_state *profiles)
 {
-    static const char request[] = "{\"id\":27,\"cmd\":\"profiles\"}";
+    static const char request[] = "{\"" MW_IPC_F_ID "\":27,\"" MW_IPC_F_CMD "\":\"" MW_IPC_CMD_PROFILES "\"}";
     mw_json_obj parsed;
     const char *value;
 
@@ -1003,7 +1047,7 @@ int read_profiles(const char *socket_path, profiles_state *profiles)
         return 0;
     if (call_daemon(socket_path, request, 27, &parsed) != 1)
         return 0;
-    value = mw_json_str(&parsed, "profiles");
+    value = mw_json_str(&parsed, MW_IPC_F_PROFILES);
     if (!value)
         return 0;
     if (mw_profiles_parse(&profiles->set, value, strlen(value)) != MW_OK)
@@ -1045,7 +1089,7 @@ int write_profiles(const char *socket_path, const mw_profile_set *set)
     escaped[j] = '\0';
 
     n = snprintf(request, sizeof request,
-                 "{\"id\":28,\"cmd\":\"set-profiles\",\"profiles\":\"%s\"}",
+                 "{\"" MW_IPC_F_ID "\":28,\"" MW_IPC_F_CMD "\":\"" MW_IPC_CMD_SET_PROFILES "\",\"" MW_IPC_F_PROFILES "\":\"%s\"}",
                  escaped);
     if (n < 0 || (size_t)n >= sizeof request)
         return 0;
@@ -1054,7 +1098,7 @@ int write_profiles(const char *socket_path, const mw_profile_set *set)
 
 int read_browser_status(const char *socket_path, browser_state *browser)
 {
-    static const char request[] = "{\"id\":34,\"cmd\":\"browser-status\"}";
+    static const char request[] = "{\"" MW_IPC_F_ID "\":34,\"" MW_IPC_F_CMD "\":\"" MW_IPC_CMD_BROWSER_STATUS "\"}";
     mw_json_obj parsed;
     uint64_t mode, last_seen, contexts, visits;
 
@@ -1062,10 +1106,10 @@ int read_browser_status(const char *socket_path, browser_state *browser)
         return 0;
     if (call_daemon(socket_path, request, 34, &parsed) != 1)
         return 0;
-    if (!mw_json_uint(&parsed, "mode", &mode) || mode > 3 ||
-        !mw_json_uint(&parsed, "last_seen", &last_seen) ||
-        !mw_json_uint(&parsed, "contexts", &contexts) ||
-        !mw_json_uint(&parsed, "visits", &visits))
+    if (!mw_json_uint(&parsed, MW_IPC_F_MODE, &mode) || mode > 3 ||
+        !mw_json_uint(&parsed, MW_IPC_F_LAST_SEEN, &last_seen) ||
+        !mw_json_uint(&parsed, MW_IPC_F_CONTEXTS, &contexts) ||
+        !mw_json_uint(&parsed, MW_IPC_F_VISITS, &visits))
         return 0;
     browser->mode = (int)mode;
     browser->form_mode = (int)mode;
@@ -1084,7 +1128,7 @@ int write_browser_mode(const char *socket_path, int mode)
     if (mode < 0 || mode > 3)
         return -1;
     n = snprintf(request, sizeof request,
-                 "{\"id\":49,\"cmd\":\"set-browser-mode\",\"mode\":%d}", mode);
+                 "{\"" MW_IPC_F_ID "\":49,\"" MW_IPC_F_CMD "\":\"" MW_IPC_CMD_SET_BROWSER_MODE "\",\"" MW_IPC_F_MODE "\":%d}", mode);
     if (n < 0 || (size_t)n >= sizeof request)
         return 0;
     return send_control(socket_path, request, 49);
@@ -1104,21 +1148,21 @@ int read_selftest_check(const char *socket_path, uint64_t index, int drill,
     if (!check || !count || index > MW_LEAK_MAX)
         return 0;
     n = snprintf(request, sizeof request,
-                 "{\"id\":39,\"cmd\":\"selftest\",\"index\":%llu%s}",
+                 "{\"" MW_IPC_F_ID "\":39,\"" MW_IPC_F_CMD "\":\"" MW_IPC_CMD_SELFTEST "\",\"" MW_IPC_F_INDEX "\":%llu%s}",
                  (unsigned long long)index,
-                 drill ? ",\"drill\":1" : "");
+                 drill ? ",\"" MW_IPC_F_DRILL "\":1" : "");
     if (n < 0 || (size_t)n >= sizeof request)
         return 0;
     if (call_daemon(socket_path, request, 39, &parsed) != 1 ||
-        !mw_json_uint(&parsed, "index", &got_index) || got_index != index ||
-        !mw_json_uint(&parsed, "count", &total) || total == 0 ||
+        !mw_json_uint(&parsed, MW_IPC_F_INDEX, &got_index) || got_index != index ||
+        !mw_json_uint(&parsed, MW_IPC_F_COUNT, &total) || total == 0 ||
         total > MW_LEAK_MAX + 1)
         return 0;
-    name = mw_json_str(&parsed, "name");
-    status = mw_json_str(&parsed, "status");
-    title = mw_json_str(&parsed, "title");
-    detail = mw_json_str(&parsed, "detail");
-    fix = mw_json_str(&parsed, "fix");
+    name = mw_json_str(&parsed, MW_IPC_F_NAME);
+    status = mw_json_str(&parsed, MW_IPC_F_STATUS);
+    title = mw_json_str(&parsed, MW_IPC_F_TITLE);
+    detail = mw_json_str(&parsed, MW_IPC_F_DETAIL);
+    fix = mw_json_str(&parsed, MW_IPC_F_FIX);
     if (!name || !status || !title || !detail || !fix)
         return 0;
     if (strcmp(status, "pass") == 0)
@@ -1145,7 +1189,7 @@ int read_selftest_check(const char *socket_path, uint64_t index, int drill,
 
 int read_apps(const char *socket_path, apps_state *apps)
 {
-    static const char request[] = "{\"id\":26,\"cmd\":\"apps\"}";
+    static const char request[] = "{\"" MW_IPC_F_ID "\":26,\"" MW_IPC_F_CMD "\":\"" MW_IPC_CMD_APPS "\"}";
     mw_json_obj parsed;
     const char *value;
     size_t i;
@@ -1154,7 +1198,7 @@ int read_apps(const char *socket_path, apps_state *apps)
         return 0;
     if (call_daemon(socket_path, request, 26, &parsed) != 1)
         return 0;
-    value = mw_json_str(&parsed, "apps");
+    value = mw_json_str(&parsed, MW_IPC_F_APPS);
     if (!value)
         return 0;
     if (mw_apps_parse(&apps->set, value, strlen(value)) != MW_OK)
@@ -1194,7 +1238,7 @@ int write_apps(const char *socket_path, const mw_app_set *set)
     escaped[j] = '\0';
 
     n = snprintf(request, sizeof request,
-                 "{\"id\":30,\"cmd\":\"set-apps\",\"apps\":\"%s\"}",
+                 "{\"" MW_IPC_F_ID "\":30,\"" MW_IPC_F_CMD "\":\"" MW_IPC_CMD_SET_APPS "\",\"" MW_IPC_F_APPS "\":\"%s\"}",
                  escaped);
     if (n < 0 || (size_t)n >= sizeof request)
         return 0;
@@ -1203,7 +1247,7 @@ int write_apps(const char *socket_path, const mw_app_set *set)
 
 int read_rules(const char *socket_path, rules_state *rules)
 {
-    static const char request[] = "{\"id\":12,\"cmd\":\"rules\"}";
+    static const char request[] = "{\"" MW_IPC_F_ID "\":12,\"" MW_IPC_F_CMD "\":\"" MW_IPC_CMD_RULES "\"}";
     mw_json_obj parsed;
     const char *value;
     size_t i;
@@ -1212,7 +1256,7 @@ int read_rules(const char *socket_path, rules_state *rules)
         return 0;
     if (call_daemon(socket_path, request, 12, &parsed) != 1)
         return 0;
-    value = mw_json_str(&parsed, "rules");
+    value = mw_json_str(&parsed, MW_IPC_F_RULES);
     if (!value)
         return 0;
     if (mw_rules_parse(&rules->set, value, strlen(value)) != MW_OK)
@@ -1252,7 +1296,7 @@ int write_rules(const char *socket_path, const mw_rule_set *set)
     escaped[j] = '\0';
 
     n = snprintf(request, sizeof request,
-                 "{\"id\":48,\"cmd\":\"set-rules\",\"rules\":\"%s\"}",
+                 "{\"" MW_IPC_F_ID "\":48,\"" MW_IPC_F_CMD "\":\"" MW_IPC_CMD_SET_RULES "\",\"" MW_IPC_F_RULES "\":\"%s\"}",
                  escaped);
     if (n < 0 || (size_t)n >= sizeof request)
         return 0;
@@ -1261,14 +1305,14 @@ int write_rules(const char *socket_path, const mw_rule_set *set)
 
 int read_history(const char *socket_path, history_state *history)
 {
-    static const char request[] = "{\"id\":13,\"cmd\":\"history-status\"}";
+    static const char request[] = "{\"" MW_IPC_F_ID "\":13,\"" MW_IPC_F_CMD "\":\"" MW_IPC_CMD_HISTORY_STATUS "\"}";
     mw_json_obj reply;
     uint64_t locked, exists, count;
 
     if (call_daemon(socket_path, request, 13, &reply) != 1 ||
-        !mw_json_uint(&reply, "locked", &locked) ||
-        !mw_json_uint(&reply, "exists", &exists) ||
-        !mw_json_uint(&reply, "count", &count))
+        !mw_json_uint(&reply, MW_IPC_F_LOCKED, &locked) ||
+        !mw_json_uint(&reply, MW_IPC_F_EXISTS, &exists) ||
+        !mw_json_uint(&reply, MW_IPC_F_COUNT, &count))
         return 0;
     history->locked = locked != 0;
     history->exists = exists != 0;
@@ -1278,19 +1322,19 @@ int read_history(const char *socket_path, history_state *history)
 
 int read_mismatch(const char *socket_path, site_mismatch *mismatch)
 {
-    static const char request[] = "{\"id\":17,\"cmd\":\"site-mismatches\"}";
+    static const char request[] = "{\"" MW_IPC_F_ID "\":17,\"" MW_IPC_F_CMD "\":\"" MW_IPC_CMD_SITE_MISMATCHES "\"}";
     mw_json_obj reply;
     const char *site, *seen_ip, *seen_where, *now_ip, *now_where;
     uint64_t seq;
 
     if (call_daemon(socket_path, request, 17, &reply) != 1 ||
-        !mw_json_uint(&reply, "seq", &seq))
+        !mw_json_uint(&reply, MW_IPC_F_SEQ, &seq))
         return 0;
-    site = mw_json_str(&reply, "site");
-    seen_ip = mw_json_str(&reply, "seen_ip");
-    seen_where = mw_json_str(&reply, "seen_where");
-    now_ip = mw_json_str(&reply, "now_ip");
-    now_where = mw_json_str(&reply, "now_where");
+    site = mw_json_str(&reply, MW_IPC_F_SITE);
+    seen_ip = mw_json_str(&reply, MW_IPC_F_SEEN_IP);
+    seen_where = mw_json_str(&reply, MW_IPC_F_SEEN_WHERE);
+    now_ip = mw_json_str(&reply, MW_IPC_F_NOW_IP);
+    now_where = mw_json_str(&reply, MW_IPC_F_NOW_WHERE);
     {
         site_mismatch tmp = *mismatch;
 
@@ -1333,7 +1377,7 @@ static int history_call(const char *socket_path, const char *cmd,
     }
     hex[2 * len] = '\0';
     n = snprintf(request, sizeof request,
-                 "{\"id\":%llu,\"cmd\":\"%s\",\"passphrase_hex\":\"%s\"}",
+                 "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_CMD "\":\"%s\",\"" MW_IPC_F_PASSPHRASE_HEX "\":\"%s\"}",
                  (unsigned long long)id, cmd, hex);
     if (n < 0 || (size_t)n >= sizeof request)
         n = 0;
@@ -1349,17 +1393,19 @@ static int history_call(const char *socket_path, const char *cmd,
 
 int history_unlock(const char *socket_path, const char *passphrase)
 {
-    return history_call(socket_path, "unlock-history", passphrase, 14);
+    return history_call(socket_path, MW_IPC_CMD_UNLOCK_HISTORY, passphrase,
+                        14);
 }
 
 int history_create(const char *socket_path, const char *passphrase)
 {
-    return history_call(socket_path, "create-history", passphrase, 15);
+    return history_call(socket_path, MW_IPC_CMD_CREATE_HISTORY, passphrase,
+                        15);
 }
 
 int history_lock(const char *socket_path)
 {
-    static const char request[] = "{\"id\":16,\"cmd\":\"lock-history\"}";
+    static const char request[] = "{\"" MW_IPC_F_ID "\":16,\"" MW_IPC_F_CMD "\":\"" MW_IPC_CMD_LOCK_HISTORY "\"}";
 
     return send_control(socket_path, request, 16);
 }
@@ -1426,15 +1472,15 @@ int read_sites(const char *socket_path, history_state *history)
         int n;
 
         n = snprintf(request, sizeof request,
-                     "{\"id\":18,\"cmd\":\"history-sites\",\"offset\":%llu}",
+                     "{\"" MW_IPC_F_ID "\":18,\"" MW_IPC_F_CMD "\":\"" MW_IPC_CMD_HISTORY_SITES "\",\"" MW_IPC_F_OFFSET "\":%llu}",
                      (unsigned long long)offset);
         if (n < 0 || (size_t)n >= sizeof request)
             return 0;
         if (call_daemon(socket_path, request, 18, &reply) != 1)
             return 0;
-        chunk = mw_json_str(&reply, "chunk");
-        if (!chunk || !mw_json_uint(&reply, "total", &total) ||
-            !mw_json_uint(&reply, "next", &next) || total > MW_HISTORY_MAX ||
+        chunk = mw_json_str(&reply, MW_IPC_F_CHUNK);
+        if (!chunk || !mw_json_uint(&reply, MW_IPC_F_TOTAL, &total) ||
+            !mw_json_uint(&reply, MW_IPC_F_NEXT, &next) || total > MW_HISTORY_MAX ||
             next < offset || next > total)
             return 0;
         if (!add_sites_chunk(chunk, history))
@@ -1457,7 +1503,7 @@ int forget_site(const char *socket_path, const char *host)
     if (!name_ok(host))
         return 0;
     if (snprintf(request, sizeof request,
-                 "{\"id\":19,\"cmd\":\"forget-site\",\"host\":\"%s\"}",
+                 "{\"" MW_IPC_F_ID "\":19,\"" MW_IPC_F_CMD "\":\"" MW_IPC_CMD_FORGET_SITE "\",\"" MW_IPC_F_HOST "\":\"%s\"}",
                  host) >= (int)sizeof request)
         return 0;
     return send_control(socket_path, request, 19);
@@ -1465,7 +1511,7 @@ int forget_site(const char *socket_path, const char *host)
 
 int wipe_history(const char *socket_path)
 {
-    static const char request[] = "{\"id\":20,\"cmd\":\"wipe-history\"}";
+    static const char request[] = "{\"" MW_IPC_F_ID "\":20,\"" MW_IPC_F_CMD "\":\"" MW_IPC_CMD_WIPE_HISTORY "\"}";
 
     return send_control(socket_path, request, 20);
 }
@@ -1477,8 +1523,8 @@ int site_action(const char *socket_path, const char *site, int mode)
     if (mode < 0 || mode > 2 || !name_ok(site))
         return 0;
     if (snprintf(request, sizeof request,
-                 "{\"id\":21,\"cmd\":\"site-action\",\"site\":\"%s\","
-                 "\"mode\":%d}",
+                 "{\"" MW_IPC_F_ID "\":21,\"" MW_IPC_F_CMD "\":\"" MW_IPC_CMD_SITE_ACTION "\",\"" MW_IPC_F_SITE "\":\"%s\","
+                 "\"" MW_IPC_F_MODE "\":%d}",
                  site, mode) >= (int)sizeof request)
         return 0;
     return send_control(socket_path, request, 21);
@@ -1486,7 +1532,7 @@ int site_action(const char *socket_path, const char *site, int mode)
 
 int read_tz_status(const char *socket_path, tz_state *s, int load_form)
 {
-    static const char request[] = "{\"id\":22,\"cmd\":\"tz-status\"}";
+    static const char request[] = "{\"" MW_IPC_F_ID "\":22,\"" MW_IPC_F_CMD "\":\"" MW_IPC_CMD_TZ_STATUS "\"}";
     mw_json_obj parsed;
     tz_state tmp;
     uint64_t readable, changed, revert_on_exit, follow_profile;
@@ -1496,24 +1542,24 @@ int read_tz_status(const char *socket_path, tz_state *s, int load_form)
         return 0;
     if (call_daemon(socket_path, request, 22, &parsed) != 1)
         return 0;
-    if (!mw_json_uint(&parsed, "readable", &readable) || readable > 1 ||
-        !mw_json_uint(&parsed, "changed", &changed) || changed > 1 ||
-        !mw_json_uint(&parsed, "revert_on_exit", &revert_on_exit) ||
+    if (!mw_json_uint(&parsed, MW_IPC_F_READABLE, &readable) || readable > 1 ||
+        !mw_json_uint(&parsed, MW_IPC_F_CHANGED, &changed) || changed > 1 ||
+        !mw_json_uint(&parsed, MW_IPC_F_REVERT_ON_EXIT, &revert_on_exit) ||
         revert_on_exit > 1 ||
-        !mw_json_uint(&parsed, "follow_profile", &follow_profile) ||
+        !mw_json_uint(&parsed, MW_IPC_F_FOLLOW_PROFILE, &follow_profile) ||
         follow_profile > 1)
         return 0;
     tmp = *s;
     tmp.ok = 1;
     tmp.readable = (int)readable;
     tmp.changed = (int)changed;
-    value = mw_json_str(&parsed, "original");
+    value = mw_json_str(&parsed, MW_IPC_F_ORIGINAL);
     if (!value || !copy_text(tmp.original, sizeof tmp.original, value))
         return 0;
-    value = mw_json_str(&parsed, "applied");
+    value = mw_json_str(&parsed, MW_IPC_F_APPLIED);
     if (!value || !copy_text(tmp.applied, sizeof tmp.applied, value))
         return 0;
-    value = mw_json_str(&parsed, "current");
+    value = mw_json_str(&parsed, MW_IPC_F_CURRENT);
     if (!value || !copy_text(tmp.current, sizeof tmp.current, value))
         return 0;
     if (load_form) {
@@ -1531,7 +1577,7 @@ int tz_set_zone(const char *socket_path, const char *zone)
     if (!zone || mw_tz_validate(zone) != MW_OK)
         return -1; /* refused before it reaches the daemon */
     if (snprintf(request, sizeof request,
-                 "{\"id\":23,\"cmd\":\"tz-set\",\"zone\":\"%s\"}",
+                 "{\"" MW_IPC_F_ID "\":23,\"" MW_IPC_F_CMD "\":\"" MW_IPC_CMD_TZ_SET "\",\"" MW_IPC_F_ZONE "\":\"%s\"}",
                  zone) >= (int)sizeof request)
         return 0;
     return send_control(socket_path, request, 23);
@@ -1539,7 +1585,7 @@ int tz_set_zone(const char *socket_path, const char *zone)
 
 int tz_restore_zone(const char *socket_path)
 {
-    static const char request[] = "{\"id\":24,\"cmd\":\"tz-restore\"}";
+    static const char request[] = "{\"" MW_IPC_F_ID "\":24,\"" MW_IPC_F_CMD "\":\"" MW_IPC_CMD_TZ_RESTORE "\"}";
 
     return send_control(socket_path, request, 24);
 }
@@ -1550,8 +1596,8 @@ int tz_write_settings(const char *socket_path, int revert_on_exit,
     char request[160];
 
     if (snprintf(request, sizeof request,
-                 "{\"id\":25,\"cmd\":\"tz-settings\","
-                 "\"revert_on_exit\":%d,\"follow_profile\":%d}",
+                 "{\"" MW_IPC_F_ID "\":25,\"" MW_IPC_F_CMD "\":\"" MW_IPC_CMD_TZ_SETTINGS "\","
+                 "\"" MW_IPC_F_REVERT_ON_EXIT "\":%d,\"" MW_IPC_F_FOLLOW_PROFILE "\":%d}",
                  revert_on_exit ? 1 : 0, follow_profile ? 1 : 0) >=
         (int)sizeof request)
         return 0;

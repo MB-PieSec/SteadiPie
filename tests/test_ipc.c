@@ -195,7 +195,7 @@ int main(void)
     MW_CHECK(len == 5 && body != NULL && memcmp(body, "world", 5) == 0);
 
     {
-        /* version 2 instead of MW_IPC_VERSION: the server must reject it. */
+        /* version 2 instead of MW_IPC_FRAME_VERSION: the server must reject it. */
         uint8_t bad[6] = { 0x00, 0x02, 0x00, 0x00, 0x00, 0x00 };
 
         MW_CHECK(write(mw_ipc_conn_fd(conn), bad, sizeof bad) ==

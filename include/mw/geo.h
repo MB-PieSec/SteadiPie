@@ -2,17 +2,18 @@
 #define MW_GEO_H
 
 #include <mw/err.h>
+#include <mw/ipc_proto.h>
 #include <stddef.h>
 
 /* Approximate location derived from the public IP. The online source is
  * user-configured; nothing is contacted unless a template is set. */
-#define MW_GEO_COUNTRY_MAX 3
-#define MW_GEO_TEXT_MAX    64
-#define MW_GEO_LOC_MAX     32
+#define MW_GEO_COUNTRY_MAX MW_IPC_GEO_COUNTRY_MAX
+#define MW_GEO_TEXT_MAX MW_IPC_GEO_TEXT_MAX
+#define MW_GEO_LOC_MAX MW_IPC_GEO_LOC_MAX
 
 /* Settings limits shared by the daemon, its IPC geo command and the UI. */
-#define MW_GEO_URL_MAX  256 /* online template, https:// and containing {ip} */
-#define MW_GEO_PATH_MAX 256 /* offline database path */
+#define MW_GEO_URL_MAX MW_IPC_GEO_URL_MAX
+#define MW_GEO_PATH_MAX MW_IPC_GEO_PATH_MAX
 
 typedef struct mw_geo {
     char country[MW_GEO_COUNTRY_MAX]; /* ISO 3166-1 alpha-2 */

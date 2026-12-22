@@ -288,7 +288,7 @@ static void test_oversized_message(const char *socket_path, pid_t dpid,
     MW_CHECK(mw_ipc_client_connect(socket_path, &conn) == MW_OK);
     if (!conn)
         return;
-    make_header(header, MW_IPC_VERSION, (uint32_t)MW_IPC_MAX_BODY + 1u);
+    make_header(header, MW_IPC_FRAME_VERSION, (uint32_t)MW_IPC_MAX_BODY + 1u);
     MW_CHECK(write_all_fd(mw_ipc_conn_fd(conn), header, sizeof header) == 0);
     /* The daemon must reject the length before reading any body and close
      * the connection promptly rather than hang waiting for 64KiB+1. */
@@ -310,7 +310,7 @@ static void test_truncated_header(const char *socket_path, pid_t dpid,
     MW_CHECK(mw_ipc_client_connect(socket_path, &conn) == MW_OK);
     if (!conn)
         return;
-    make_header(header, MW_IPC_VERSION, 0);
+    make_header(header, MW_IPC_FRAME_VERSION, 0);
     /* Only 3 of 6 header bytes, then nothing more. */
     MW_CHECK(write_all_fd(mw_ipc_conn_fd(conn), header, 3) == 0);
     /* The reap-pending deadline (2s) must eventually drop this idle,
@@ -332,7 +332,7 @@ static void test_truncated_body(const char *socket_path, pid_t dpid,
     MW_CHECK(mw_ipc_client_connect(socket_path, &conn) == MW_OK);
     if (!conn)
         return;
-    make_header(header, MW_IPC_VERSION, 10);
+    make_header(header, MW_IPC_FRAME_VERSION, 10);
     MW_CHECK(write_all_fd(mw_ipc_conn_fd(conn), header, sizeof header) == 0);
     /* Declares a 10-byte body, sends none of it. */
     MW_CHECK(mw_ipc_conn_recv(conn, &body, &len) != MW_OK);
@@ -361,7 +361,7 @@ static void test_slow_client_no_starvation(const char *socket_path, pid_t dpid,
 
         if (mw_ipc_client_connect(socket_path, &conn) != MW_OK)
             _exit(0);
-        make_header(header, MW_IPC_VERSION, (uint32_t)total);
+        make_header(header, MW_IPC_FRAME_VERSION, (uint32_t)total);
         for (i = 0; i < 6; i++) {
             (void)write_all_fd(mw_ipc_conn_fd(conn), header + i, 1);
             wait_ms(60);
@@ -546,7 +546,7 @@ static void test_version_mismatch_live(const char *socket_path, pid_t dpid,
     MW_CHECK(mw_ipc_client_connect(socket_path, &conn) == MW_OK);
     if (!conn)
         return;
-    make_header(header, (uint16_t)(MW_IPC_VERSION + 1), 0);
+    make_header(header, (uint16_t)(MW_IPC_FRAME_VERSION + 1), 0);
     MW_CHECK(write_all_fd(mw_ipc_conn_fd(conn), header, sizeof header) == 0);
     MW_CHECK(mw_ipc_conn_recv(conn, &body, &len) != MW_OK);
     mw_ipc_conn_close(conn);

@@ -6,6 +6,7 @@
 #define MW_UI_FAKE_DAEMON_H
 
 #include <cui/cui.h>
+#include <mw/branding.h>
 #include <mw/ipc.h>
 #include <mw/json.h>
 #include <errno.h>
@@ -30,6 +31,7 @@ typedef struct ui_fake_daemon {
 } ui_fake_daemon;
 
 static const ui_fake_reply ui_fake_defaults[] = {
+    { "hello", "\"ok\":1,\"protocol\":1,\"version\":\"" MW_VERSION_STRING "\"" },
     { "status",
       "\"ok\":1,\"pid\":1234,\"version\":\"0.1.0\",\"status\":\"running\","
       "\"killswitch\":\"armed-ok\",\"ip\":\"203.0.113.7\",\"family\":4,"
@@ -211,7 +213,12 @@ static int ui_fake_load_all(dashboard_state *d, const char *path)
 {
     int ok = 1;
 
-    d->connected = read_status(path, &d->status);
+    {
+        int hello = read_hello(path, NULL, 0);
+
+        d->version_mismatch = hello < 0;
+        d->connected = hello == 1 && read_status(path, &d->status);
+    }
     d->status_checked = 1;
     d->events_ok = read_events(path, d->events, sizeof d->events);
     d->events_checked = 1;

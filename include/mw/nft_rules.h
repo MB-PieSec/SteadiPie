@@ -2,6 +2,7 @@
 #define MW_NFT_RULES_H
 
 #include <mw/err.h>
+#include <mw/ipc_proto.h>
 #include <mw/rules.h>
 #include <stddef.h>
 
@@ -9,10 +10,10 @@
  * transaction (M3.2b). This header only renders text; nothing here touches
  * the system. */
 
-#define MW_NFT_MAX_PINS 4
-#define MW_NFT_MAX_EXEMPT 16
-#define MW_NFT_IFNAME_MAX 16 /* IFNAMSIZ */
-#define MW_NFT_ADDR_MAX 46 /* longest IPv6 text plus NUL */
+#define MW_NFT_MAX_PINS MW_IPC_NFT_MAX_PINS
+#define MW_NFT_MAX_EXEMPT MW_IPC_NFT_MAX_EXEMPT
+#define MW_NFT_IFNAME_MAX MW_IPC_NFT_IFNAME_MAX
+#define MW_NFT_ADDR_MAX MW_IPC_NFT_ADDR_MAX
 
 /* Firewall mark on the daemon's own resolver/check sockets (SO_MARK). The
  * blocked and ARMED_OK baseline rulesets allow exactly this mark, so protected

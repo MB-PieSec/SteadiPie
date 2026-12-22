@@ -2,6 +2,7 @@
 #define MW_RULES_H
 
 #include <mw/err.h>
+#include <mw/ipc_proto.h>
 #include <mw/profile.h>
 #include <stddef.h>
 
@@ -36,12 +37,12 @@
  * below is honest about that and skips what it cannot express.
  */
 
-#define MW_RULE_MAX        64
-#define MW_RULE_PATTERN_MAX 128
-#define MW_RULE_TARGET_MAX 64
+#define MW_RULE_MAX MW_IPC_RULE_MAX
+#define MW_RULE_PATTERN_MAX MW_IPC_RULE_PATTERN_MAX
+#define MW_RULE_TARGET_MAX MW_IPC_RULE_TARGET_MAX
 /* Bounds one formatted set (64 lines of at most ~210 bytes); the IPC layer
  * sizes its buffers from it. */
-#define MW_RULE_TEXT_MAX   16384
+#define MW_RULE_TEXT_MAX MW_IPC_RULE_TEXT_MAX
 
 typedef enum mw_rule_match {
     MW_RULE_SITE = 0,

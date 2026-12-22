@@ -2,16 +2,17 @@
 #define MW_IPCHECK_H
 
 #include <mw/err.h>
+#include <mw/ipc_proto.h>
 #include <stddef.h>
 
-#define MW_IP_TEXT_MAX 46 /* INET6_ADDRSTRLEN */
+#define MW_IP_TEXT_MAX MW_IPC_IP_TEXT_MAX
 
-/* Settings limits shared by the daemon, its IPC settings command and the UI.
- * Endpoint URLs must be https:// and fit in MW_ENDPOINT_URL_MAX-1 bytes. */
-#define MW_ENDPOINT_MAX     4
-#define MW_ENDPOINT_URL_MAX 256
-#define MW_POLL_MIN_S       1
-#define MW_POLL_MAX_S       3600
+/* Settings limits shared by the daemon, its IPC settings command and the UI
+ * (defined once in mw/ipc_proto.h). */
+#define MW_ENDPOINT_MAX MW_IPC_ENDPOINT_MAX
+#define MW_ENDPOINT_URL_MAX MW_IPC_ENDPOINT_URL_MAX
+#define MW_POLL_MIN_S MW_IPC_POLL_MIN_S
+#define MW_POLL_MAX_S MW_IPC_POLL_MAX_S
 
 typedef enum mw_ip_family {
     MW_IP_V4 = 4,

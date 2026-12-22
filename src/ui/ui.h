@@ -12,6 +12,8 @@ typedef struct ui_strings {
     const char *dashboard;
     const char *daemon_unreachable;
     const char *daemon_unreachable_description;
+    const char *version_mismatch;
+    const char *version_mismatch_description;
     const char *current_ip;
     const char *ip_unknown;
     const char *location;
@@ -125,6 +127,7 @@ typedef struct ui_strings {
     const char *section_system;
     const char *status_connected;
     const char *status_unreachable;
+    const char *status_version_mismatch;
     const char *hero_protected;
     const char *hero_paused;
     const char *hero_blocked;

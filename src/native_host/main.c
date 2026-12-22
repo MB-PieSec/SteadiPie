@@ -87,13 +87,16 @@ static int reply_framed(const char *body, size_t len)
     return write_all(STDOUT_FILENO, (const unsigned char *)body, len);
 }
 
-/* A fixed-shape error reply; msg is always one of our own literals. */
-static int reply_error(uint64_t id, const char *msg)
+/* A fixed-shape error reply; code and msg are always one of our own
+ * contract literals from mw/ipc_proto.h. */
+static int reply_error(uint64_t id, const char *code, const char *msg)
 {
-    char body[128];
+    char body[MW_IPC_MAX_ERROR + MW_IPC_MAX_CODE + 96];
     int n = snprintf(body, sizeof body,
-                     "{\"id\":%llu,\"ok\":0,\"error\":\"%s\"}",
-                     (unsigned long long)id, msg);
+                     "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK "\":0,"
+                     "\"" MW_IPC_F_CODE "\":\"%s\",\"" MW_IPC_F_ERROR
+                     "\":\"%s\"}",
+                     (unsigned long long)id, code, msg);
 
     if (n < 0 || (size_t)n >= sizeof body)
         return -1;
@@ -117,7 +120,8 @@ static int handle_message(const char *socket_path, const char *body,
     if (rc != MW_OK) {
         fprintf(stderr, "%s-native-host: daemon unreachable\n",
                 MW_PRODUCT_SLUG);
-        return reply_error(id, "daemon unreachable") == 0 ? 0 : -1;
+        return reply_error(id, MW_IPC_CODE_DAEMON_UNREACHABLE,
+                           MW_IPC_ERR_DAEMON_UNREACHABLE) == 0 ? 0 : -1;
     }
     rc = mw_ipc_conn_send(conn, body, len);
     if (rc == MW_OK)
@@ -126,15 +130,17 @@ static int handle_message(const char *socket_path, const char *body,
         fprintf(stderr, "%s-native-host: daemon did not answer\n",
                 MW_PRODUCT_SLUG);
         mw_ipc_conn_close(conn);
-        return reply_error(id, "daemon did not answer") == 0 ? 0 : -1;
+        return reply_error(id, MW_IPC_CODE_DAEMON_NO_ANSWER,
+                           MW_IPC_ERR_DAEMON_NO_ANSWER) == 0 ? 0 : -1;
     }
     /* The reply must be a flat object carrying our id; anything else is a
      * daemon-side fault, reported in the same shape the extension expects. */
     if (mw_json_parse(reply_body, reply_len, &reply) != MW_OK ||
-        !mw_json_uint(&reply, "id", &reply_id) || reply_id != id) {
+        !mw_json_uint(&reply, MW_IPC_F_ID, &reply_id) || reply_id != id) {
         fprintf(stderr, "%s-native-host: bad daemon reply\n", MW_PRODUCT_SLUG);
         mw_ipc_conn_close(conn);
-        return reply_error(id, "bad daemon reply") == 0 ? 0 : -1;
+        return reply_error(id, MW_IPC_CODE_BAD_REPLY,
+                           MW_IPC_ERR_BAD_DAEMON_REPLY) == 0 ? 0 : -1;
     }
     out = reply_framed(reply_body, reply_len);
     mw_ipc_conn_close(conn);
@@ -208,9 +214,10 @@ int main(int argc, char **argv)
          * cmd. Shape errors are answered (id 0 when none is readable) and
          * the host keeps serving; framing errors above are fatal. */
         if (mw_json_parse(body, len, &req) != MW_OK ||
-            !mw_json_uint(&req, "id", &id) ||
-            !(cmd = mw_json_str(&req, "cmd")) || !cmd[0]) {
-            if (reply_error(id, "invalid message") != 0)
+            !mw_json_uint(&req, MW_IPC_F_ID, &id) ||
+            !(cmd = mw_json_str(&req, MW_IPC_F_CMD)) || !cmd[0]) {
+            if (reply_error(id, MW_IPC_CODE_INVALID_MESSAGE,
+                            MW_IPC_ERR_INVALID_MESSAGE) != 0)
                 return 1;
             continue;
         }
@@ -219,8 +226,8 @@ int main(int argc, char **argv)
          * connection is opened. */
         {
             static const char *const allowed[] = {
-                "browser-context", "site-visit", "site-action",
-                "browser-status",
+                MW_IPC_CMD_BROWSER_CONTEXT, MW_IPC_CMD_SITE_VISIT,
+                MW_IPC_CMD_SITE_ACTION, MW_IPC_CMD_BROWSER_STATUS,
             };
             size_t ai;
             int allowed_cmd = 0;
@@ -230,7 +237,8 @@ int main(int argc, char **argv)
                     allowed_cmd = 1;
             }
             if (!allowed_cmd) {
-                if (reply_error(id, "command not allowed") != 0)
+                if (reply_error(id, MW_IPC_CODE_COMMAND_NOT_ALLOWED,
+                                MW_IPC_ERR_COMMAND_NOT_ALLOWED) != 0)
                     return 1;
                 continue;
             }

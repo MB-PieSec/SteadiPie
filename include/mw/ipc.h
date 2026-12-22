@@ -2,14 +2,14 @@
 #define MW_IPC_H
 
 #include <mw/err.h>
+#include <mw/ipc_proto.h>
 #include <stddef.h>
 #include <sys/types.h>
 
 /* Wire format per frame: version (2 bytes, big-endian) +
  * body length (4 bytes, big-endian) + body bytes. The body is opaque at this
- * layer; JSON parsing and validation live above it. */
-#define MW_IPC_VERSION  1
-#define MW_IPC_MAX_BODY (64u * 1024u)
+ * layer; JSON parsing and validation live above it. The version, body limit,
+ * command/field names and error codes live in mw/ipc_proto.h. */
 
 typedef struct mw_ipc_server mw_ipc_server;
 typedef struct mw_ipc_conn mw_ipc_conn;

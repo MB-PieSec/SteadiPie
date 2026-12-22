@@ -63,6 +63,9 @@ static void draw_sidebar(cui_ctx *ui, const page *pages, int count,
         if (!d->status_checked)
             cui_badge(ui, text.status_checking, .dot = true,
                       .tone = CUI_TONE_NEUTRAL);
+        else if (d->version_mismatch)
+            cui_badge(ui, text.status_version_mismatch, .dot = true,
+                      .tone = CUI_TONE_DANGER);
         else
             cui_badge(ui, d->connected ? text.status_connected
                                        : text.status_unreachable,

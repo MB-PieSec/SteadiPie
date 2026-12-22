@@ -12,6 +12,7 @@
 /* The five states of DESIGN.md §5.1, taken only from the status reply. */
 enum hero_state {
     HERO_UNREACHABLE,
+    HERO_VERSION_MISMATCH,
     HERO_INACTIVE,
     HERO_PROTECTED,
     HERO_PAUSED,
@@ -33,8 +34,11 @@ typedef struct hero_look {
     int gradient;      /* 0 keeps the two still states flat and desaturated */
 } hero_look;
 
-static enum hero_state hero_state_of(int connected, const char *killswitch)
+static enum hero_state hero_state_of(int connected, int version_mismatch,
+                                     const char *killswitch)
 {
+    if (version_mismatch)
+        return HERO_VERSION_MISMATCH;
     if (!connected)
         return HERO_UNREACHABLE;
     if (!killswitch || !killswitch[0] || strcmp(killswitch, "init") == 0)
@@ -158,6 +162,9 @@ static void explain(char *out, size_t size, enum hero_state state,
         (void)snprintf(out, size, text.hero_start_format,
                        text.daemon_unreachable_description,
                        MW_PRODUCT_SLUG);
+        break;
+    case HERO_VERSION_MISMATCH:
+        (void)snprintf(out, size, "%s", text.version_mismatch_description);
         break;
     case HERO_INACTIVE:
         (void)snprintf(out, size, "%s", text.hero_inactive_description);
@@ -328,19 +335,23 @@ static void hero_look_of(enum hero_state state, hero_look *look)
                  state == HERO_PAUSED ? MW_UI_PAUSED :
                  state == HERO_BLOCKED_IP || state == HERO_BLOCKED_NET
                      ? MW_UI_BLOCKED : MW_UI_INACTIVE;
-    look->edge = state == HERO_UNREACHABLE ? MW_UI_BLOCKED : look->fill;
+    look->edge = state == HERO_UNREACHABLE ||
+                         state == HERO_VERSION_MISMATCH
+                             ? MW_UI_BLOCKED : look->fill;
     look->icon = state == HERO_PROTECTED ? CUI_ICON_SHIELD :
                  state == HERO_PAUSED ? CUI_ICON_PAUSE :
                  state == HERO_BLOCKED_IP || state == HERO_BLOCKED_NET
                      ? CUI_ICON_TRIANGLE_ALERT :
-                 state == HERO_UNREACHABLE ? CUI_ICON_CIRCLE_ALERT
-                                           : CUI_ICON_CIRCLE_DOT;
+                 state == HERO_UNREACHABLE ||
+                     state == HERO_VERSION_MISMATCH
+                         ? CUI_ICON_CIRCLE_ALERT : CUI_ICON_CIRCLE_DOT;
     look->word = state == HERO_PROTECTED ? text.hero_protected :
                  state == HERO_PAUSED ? text.hero_paused :
                  state == HERO_BLOCKED_IP || state == HERO_BLOCKED_NET
                      ? text.hero_blocked :
-                 state == HERO_UNREACHABLE ? text.daemon_unreachable
-                                           : text.kill_switch_not_armed;
+                 state == HERO_UNREACHABLE ? text.daemon_unreachable :
+                 state == HERO_VERSION_MISMATCH ? text.version_mismatch
+                                               : text.kill_switch_not_armed;
     look->gradient = state == HERO_PROTECTED || state == HERO_PAUSED ||
                      state == HERO_BLOCKED_IP || state == HERO_BLOCKED_NET;
     look->beam = state == HERO_PROTECTED;
@@ -370,9 +381,9 @@ void draw_dashboard(cui_ctx *ui, const char *socket_path,
                     dashboard_state *dashboard)
 {
     static const char pause_request[] =
-        "{\"id\":2,\"cmd\":\"pause\",\"seconds\":300}";
-    static const char resume_request[] = "{\"id\":31,\"cmd\":\"resume\"}";
-    static const char panic_request[] = "{\"id\":38,\"cmd\":\"panic\"}";
+        "{\"" MW_IPC_F_ID "\":2,\"" MW_IPC_F_CMD "\":\"" MW_IPC_CMD_PAUSE "\",\"" MW_IPC_F_SECONDS "\":300}";
+    static const char resume_request[] = "{\"" MW_IPC_F_ID "\":31,\"" MW_IPC_F_CMD "\":\"" MW_IPC_CMD_RESUME "\"}";
+    static const char panic_request[] = "{\"" MW_IPC_F_ID "\":38,\"" MW_IPC_F_CMD "\":\"" MW_IPC_CMD_PANIC "\"}";
     const mw_json_obj *status = &dashboard->status;
     const char *ip, *country, *region, *city, *timezone, *killswitch;
     const char *fw_truth;
@@ -402,32 +413,33 @@ void draw_dashboard(cui_ctx *ui, const char *socket_path,
         return;
     }
 
-    killswitch = mw_json_str(status, "killswitch");
+    killswitch = mw_json_str(status, MW_IPC_F_KILLSWITCH);
     /* BUG-148: the daemon's own firewall probe, independent of whether the
      * state machine believes it is armed (see test_daemon_controls.c D5).
      * "unknown" means the probe itself failed, not that rules are absent. */
-    fw_truth = mw_json_str(status, "fw_truth");
+    fw_truth = mw_json_str(status, MW_IPC_F_FW_TRUTH);
     /* D5b: present only when a DNS takeover was requested (main.c
      * reply_status); its value is the same ok/degraded/partial/
      * rollback_failed state dns-settings/dns-error already report. */
-    dns_truth = mw_json_str(status, "dns_truth");
+    dns_truth = mw_json_str(status, MW_IPC_F_DNS_TRUTH);
     /* D5c: present only when this daemon has applied a timezone change
      * (main.c reply_status); match/mismatch/unknown against an independent
      * live read of the timezone backend. */
-    tz_truth = mw_json_str(status, "tz_truth");
+    tz_truth = mw_json_str(status, MW_IPC_F_TZ_TRUTH);
     /* D5d-2: present only when a kill-switch ruleset (blocked or
      * armed-baseline) is currently supposed to be installed (main.c
      * reply_status, mw_ksctl_ruleset_truth); match/mismatch/unknown against
      * an independent live read of the installed nft table. */
-    ruleset_truth = mw_json_str(status, "ruleset_truth");
+    ruleset_truth = mw_json_str(status, MW_IPC_F_RULESET_TRUTH);
     /* D5e-2: per-app cgroup rules, cgroup directories, and resolver DNS
      * rules truth fields; absent when the corresponding plane is not in
      * use. */
-    app_rules_truth = mw_json_str(status, "app_rules_truth");
-    cgroup_dirs_truth = mw_json_str(status, "cgroup_dirs_truth");
-    dns_rules_truth = mw_json_str(status, "dns_rules_truth");
-    state = hero_state_of(dashboard->connected, killswitch);
-    have_pause = mw_json_uint(status, "pause_seconds", &pause_seconds) != 0;
+    app_rules_truth = mw_json_str(status, MW_IPC_F_APP_RULES_TRUTH);
+    cgroup_dirs_truth = mw_json_str(status, MW_IPC_F_CGROUP_DIRS_TRUTH);
+    dns_rules_truth = mw_json_str(status, MW_IPC_F_DNS_RULES_TRUTH);
+    state = hero_state_of(dashboard->connected, dashboard->version_mismatch,
+                          killswitch);
+    have_pause = mw_json_uint(status, MW_IPC_F_PAUSE_SECONDS, &pause_seconds) != 0;
     explain(why, sizeof why, state, pause_seconds, have_pause);
 
     hero_look_of(state, &look);
@@ -500,12 +512,12 @@ void draw_dashboard(cui_ctx *ui, const char *socket_path,
         /* F19: a flagged reputation is shown where the user already looks,
          * with the service's own words when it gave any. */
         {
-            const char *rep = mw_json_str(status, "reputation");
+            const char *rep = mw_json_str(status, MW_IPC_F_REPUTATION);
 
             if (dashboard->connected && rep &&
                 strcmp(rep, "flagged") == 0) {
                 const char *detail = mw_json_str(status,
-                                                 "reputation_detail");
+                                                 MW_IPC_F_REPUTATION_DETAIL);
 
                 cui_alert(ui, text.reputation_flagged,
                           .description = has(detail) ? detail
@@ -515,15 +527,15 @@ void draw_dashboard(cui_ctx *ui, const char *socket_path,
         }
 
         if (dashboard->connected) {
-            (void)mw_json_uint(status, "tunnel", &tunnel);
-            (void)mw_json_uint(status, "since", &since);
-            (void)mw_json_uint(status, "panic", &panic);
-            ip = mw_json_str(status, "ip");
-            country = mw_json_str(status, "country");
-            region = mw_json_str(status, "region");
-            city = mw_json_str(status, "city");
-            timezone = mw_json_str(status, "timezone");
-            expected = mw_json_str(status, "expected");
+            (void)mw_json_uint(status, MW_IPC_F_TUNNEL, &tunnel);
+            (void)mw_json_uint(status, MW_IPC_F_SINCE, &since);
+            (void)mw_json_uint(status, MW_IPC_F_PANIC, &panic);
+            ip = mw_json_str(status, MW_IPC_F_IP);
+            country = mw_json_str(status, MW_IPC_F_COUNTRY);
+            region = mw_json_str(status, MW_IPC_F_REGION);
+            city = mw_json_str(status, MW_IPC_F_CITY);
+            timezone = mw_json_str(status, MW_IPC_F_TIMEZONE);
+            expected = mw_json_str(status, MW_IPC_F_EXPECTED);
 
             loc_line[0] = '\0';
             if (has(city) && has(region))

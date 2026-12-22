@@ -42,18 +42,24 @@ static void check_gates(enum hero_state state, int beam, int drift, int pulse)
 int main(void)
 {
     /* No daemon connection: unreachable wins over every other field. */
-    CHECK(hero_state_of(0, "armed-ok") == HERO_UNREACHABLE);
-    CHECK(hero_state_of(0, NULL) == HERO_UNREACHABLE);
+    CHECK(hero_state_of(0, 0, "armed-ok") == HERO_UNREACHABLE);
+    CHECK(hero_state_of(0, 0, NULL) == HERO_UNREACHABLE);
 
-    CHECK(hero_state_of(1, NULL) == HERO_INACTIVE);
-    CHECK(hero_state_of(1, "") == HERO_INACTIVE);
-    CHECK(hero_state_of(1, "init") == HERO_INACTIVE);
-    CHECK(hero_state_of(1, "armed-ok") == HERO_PROTECTED);
-    CHECK(hero_state_of(1, "paused-by-user") == HERO_PAUSED);
-    CHECK(hero_state_of(1, "blocked-ip-changed") == HERO_BLOCKED_IP);
-    CHECK(hero_state_of(1, "blocked-no-connection") == HERO_BLOCKED_NET);
+    CHECK(hero_state_of(1, 0, NULL) == HERO_INACTIVE);
+    CHECK(hero_state_of(1, 0, "") == HERO_INACTIVE);
+    CHECK(hero_state_of(1, 0, "init") == HERO_INACTIVE);
+    CHECK(hero_state_of(1, 0, "armed-ok") == HERO_PROTECTED);
+    CHECK(hero_state_of(1, 0, "paused-by-user") == HERO_PAUSED);
+    CHECK(hero_state_of(1, 0, "blocked-ip-changed") == HERO_BLOCKED_IP);
+    CHECK(hero_state_of(1, 0, "blocked-no-connection") == HERO_BLOCKED_NET);
     /* An unknown state must never look protected. */
-    CHECK(hero_state_of(1, "armed-somehow") == HERO_INACTIVE);
+    CHECK(hero_state_of(1, 0, "armed-somehow") == HERO_INACTIVE);
+    /* D1: a version mismatch must win over a connected/killswitch reply. */
+    CHECK(hero_state_of(0, 1, "armed-ok") == HERO_VERSION_MISMATCH);
+    CHECK(hero_state_of(1, 1, "armed-ok") == HERO_VERSION_MISMATCH);
+    CHECK(text.version_mismatch_description != NULL &&
+          strstr(text.version_mismatch_description,
+                 "Restart the app or the service: versions differ") != NULL);
 
     /* BUG-148: the dashboard must not show a confident armed-ok when the
      * daemon's own firewall probe could not confirm it (fw_truth
@@ -163,6 +169,7 @@ int main(void)
     check_gates(HERO_BLOCKED_NET, 0, 0, 1);
     check_gates(HERO_INACTIVE, 0, 0, 0);
     check_gates(HERO_UNREACHABLE, 0, 0, 0);
+    check_gates(HERO_VERSION_MISMATCH, 0, 0, 0);
 
     /* Color roles: Protected is the only ACTIVE fill, the two still states
      * are INACTIVE, unreachable keeps an INACTIVE fill, BLOCKED edge. */
@@ -180,6 +187,9 @@ int main(void)
         CHECK(look.fill == MW_UI_INACTIVE && look.edge == MW_UI_INACTIVE);
         CHECK(look.gradient == 0);
         hero_look_of(HERO_UNREACHABLE, &look);
+        CHECK(look.fill == MW_UI_INACTIVE && look.edge == MW_UI_BLOCKED);
+        CHECK(look.gradient == 0);
+        hero_look_of(HERO_VERSION_MISMATCH, &look);
         CHECK(look.fill == MW_UI_INACTIVE && look.edge == MW_UI_BLOCKED);
         CHECK(look.gradient == 0);
     }
@@ -203,6 +213,7 @@ int main(void)
                 CHECK(ui_fake_load_all(&loaded, fd.path));
                 CHECK(loaded.connected && loaded.status_checked);
                 CHECK(hero_state_of(loaded.connected,
+                                     loaded.version_mismatch,
                                      mw_json_str(&loaded.status,
                                                  "killswitch")) ==
                       HERO_PROTECTED);

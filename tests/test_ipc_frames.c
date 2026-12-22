@@ -100,34 +100,34 @@ int main(void)
         return 1;
 
     /* Valid frame; body is preserved byte for byte, NULs included. */
-    make_header(f, MW_IPC_VERSION, 3);
+    make_header(f, MW_IPC_FRAME_VERSION, 3);
     memcpy(f + 6, "\0a\0", 3);
     expect_ok(server, f, 9, "\0a\0", 3);
 
     /* Zero-length body is valid. */
-    make_header(f, MW_IPC_VERSION, 0);
+    make_header(f, MW_IPC_FRAME_VERSION, 0);
     expect_ok(server, f, 6, NULL, 0);
 
     /* Any other version is rejected. */
-    make_header(f, MW_IPC_VERSION + 1, 0);
+    make_header(f, MW_IPC_FRAME_VERSION + 1, 0);
     expect_err(server, f, 6, MW_ERR_PARSE);
     make_header(f, 0, 0);
     expect_err(server, f, 6, MW_ERR_PARSE);
 
     /* Length over the cap (and 0xFFFFFFFF) is rejected before the body. */
-    make_header(f, MW_IPC_VERSION, (uint32_t)MW_IPC_MAX_BODY + 1u);
+    make_header(f, MW_IPC_FRAME_VERSION, (uint32_t)MW_IPC_MAX_BODY + 1u);
     expect_err(server, f, 6, MW_ERR_RANGE);
-    make_header(f, MW_IPC_VERSION, 0xFFFFFFFFu);
+    make_header(f, MW_IPC_FRAME_VERSION, 0xFFFFFFFFu);
     expect_err(server, f, 6, MW_ERR_RANGE);
 
     /* Truncated header, and a header claiming a body that never arrives. */
-    make_header(f, MW_IPC_VERSION, 0);
+    make_header(f, MW_IPC_FRAME_VERSION, 0);
     expect_err(server, f, 3, MW_ERR_IO);
-    make_header(f, MW_IPC_VERSION, 10);
+    make_header(f, MW_IPC_FRAME_VERSION, 10);
     expect_err(server, f, 9, MW_ERR_IO);
 
     /* Exactly at the cap: the buffer is allowed, EOF is still an error. */
-    make_header(f, MW_IPC_VERSION, MW_IPC_MAX_BODY);
+    make_header(f, MW_IPC_FRAME_VERSION, MW_IPC_MAX_BODY);
     expect_err(server, f, 6, MW_ERR_IO);
 
     /* Two frames in one write are split correctly, then EOF. */
@@ -136,9 +136,9 @@ int main(void)
         const void *body = NULL;
         size_t len = 0;
 
-        make_header(f, MW_IPC_VERSION, 3);
+        make_header(f, MW_IPC_FRAME_VERSION, 3);
         memcpy(f + 6, "one", 3);
-        make_header(f + 9, MW_IPC_VERSION, 3);
+        make_header(f + 9, MW_IPC_FRAME_VERSION, 3);
         memcpy(f + 15, "two", 3);
         conn = pump(server, f, 18);
         MW_CHECK(conn != NULL);

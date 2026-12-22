@@ -115,7 +115,7 @@ static int parse_combo(const char *combo, unsigned *modifiers,
 
 static int send_panic(const char *socket_path)
 {
-    static const char request[] = "{\"id\":38,\"cmd\":\"panic\"}";
+    static const char request[] = "{\"" MW_IPC_F_ID "\":38,\"" MW_IPC_F_CMD "\":\"" MW_IPC_CMD_PANIC "\"}";
     const void *body = NULL;
     size_t len = 0;
     mw_ipc_conn *conn = NULL;
@@ -135,8 +135,8 @@ static int send_panic(const char *socket_path)
     if (rc == MW_OK)
         rc = mw_json_parse(body, len, &reply);
     mw_ipc_conn_close(conn);
-    if (rc != MW_OK || !mw_json_uint(&reply, "id", &id) ||
-        id != MW_HOTKEY_PANIC_ID || !mw_json_uint(&reply, "ok", &ok)) {
+    if (rc != MW_OK || !mw_json_uint(&reply, MW_IPC_F_ID, &id) ||
+        id != MW_HOTKEY_PANIC_ID || !mw_json_uint(&reply, MW_IPC_F_OK, &ok)) {
         fprintf(stderr, "%s-hotkey: panic reply was not understood\n",
                 MW_PRODUCT_SLUG);
         return 0;

@@ -2,6 +2,7 @@
 #define MW_RECONNECT_H
 
 #include <mw/err.h>
+#include <mw/ipc_proto.h>
 #include <stddef.h>
 
 /* VPN reconnect command (AGENTS.md F18, M11.3). The app never runs the VPN
@@ -10,8 +11,8 @@
  * Endpoint pinning in the firewall (M3.4) is what lets the reconnect reach
  * only the pinned server while everything else is dropped. */
 
-#define MW_RECONNECT_MAX_ARGS   8
-#define MW_RECONNECT_ARG_MAX    128
+#define MW_RECONNECT_MAX_ARGS MW_IPC_RECONNECT_MAX_ARGS
+#define MW_RECONNECT_ARG_MAX MW_IPC_RECONNECT_ARG_MAX
 #define MW_RECONNECT_COOLDOWN_S 60u
 #define MW_RECONNECT_TIMEOUT_MS 15000u
 

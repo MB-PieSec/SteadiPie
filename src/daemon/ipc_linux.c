@@ -1039,7 +1039,7 @@ mw_err mw_ipc_conn_recv_nonblocking(mw_ipc_conn *conn, const void **body,
             continue;
         return errno == EAGAIN || errno == EWOULDBLOCK ? MW_ERR_TIMEOUT : MW_ERR_IO;
     }
-    if (get_u16(conn->header) != MW_IPC_VERSION)
+    if (get_u16(conn->header) != MW_IPC_FRAME_VERSION)
         return MW_ERR_PARSE;
     if (conn->body_len == 0)
         conn->body_len = get_u32(conn->header + 2);
@@ -1100,7 +1100,7 @@ mw_err mw_ipc_conn_send(mw_ipc_conn *conn, const void *body, size_t len)
     if (len > 0 && !body)
         return MW_ERR_INVALID;
 
-    put_u16(header, MW_IPC_VERSION);
+    put_u16(header, MW_IPC_FRAME_VERSION);
     put_u32(header + 2, (uint32_t)len);
     {
         int flags = fcntl(conn->fd, F_GETFL, 0);
@@ -1153,7 +1153,7 @@ mw_err mw_ipc_conn_recv(mw_ipc_conn *conn, const void **body, size_t *len)
         rc = recv_all(conn->fd, header, sizeof header, deadline);
         if (rc != MW_OK)
             return rc;
-        if (get_u16(header) != MW_IPC_VERSION)
+        if (get_u16(header) != MW_IPC_FRAME_VERSION)
             return MW_ERR_PARSE;
 
         size = get_u32(header + 2);

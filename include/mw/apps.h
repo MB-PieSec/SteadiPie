@@ -2,6 +2,7 @@
 #define MW_APPS_H
 
 #include <mw/err.h>
+#include <mw/ipc_proto.h>
 #include <stddef.h>
 
 /* Launchable apps (M9.4): the Apps screen stores a short list of commands,
@@ -25,16 +26,16 @@
  *   profile  required profile name (the daemon checks it exists)
  *   netns    0 | 1: run in the launcher's loopback-only network namespace
  */
-#define MW_APP_MAX         8
-#define MW_APP_NAME_MAX    32
-#define MW_APP_CMD_MAX     128
-#define MW_APP_ARGS_MAX    128
-#define MW_APP_PROFILE_MAX 32
+#define MW_APP_MAX MW_IPC_APP_MAX
+#define MW_APP_NAME_MAX MW_IPC_APP_NAME_MAX
+#define MW_APP_CMD_MAX MW_IPC_APP_CMD_MAX
+#define MW_APP_ARGS_MAX MW_IPC_APP_ARGS_MAX
+#define MW_APP_PROFILE_MAX MW_IPC_APP_PROFILE_MAX
 /* Bounds one formatted set (8 lines of at most ~322 bytes); the IPC layer
  * sizes its reply buffers from it. */
-#define MW_APP_TEXT_MAX    3072
+#define MW_APP_TEXT_MAX MW_IPC_APP_TEXT_MAX
 /* MAX args (127 bytes of single-char tokens) plus slack. */
-#define MW_APP_MAX_ARGS    64
+#define MW_APP_MAX_ARGS MW_IPC_APP_MAX_ARGS
 
 typedef struct mw_app {
     char name[MW_APP_NAME_MAX];

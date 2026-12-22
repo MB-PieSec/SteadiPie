@@ -32,8 +32,8 @@ mw_err mw_ip_event_json(const mw_ip_state *state, const mw_geo *geo,
         return MW_ERR_INVALID;
 
     n = snprintf(buf, cap,
-                 "{\"event\":\"ip-changed\",\"ip\":\"%s\",\"family\":%d,"
-                 "\"tunnel\":%d,\"since\":%llu",
+                 "{\"" MW_IPC_F_EVENT "\":\"ip-changed\",\"" MW_IPC_F_IP "\":\"%s\",\"" MW_IPC_F_FAMILY "\":%d,"
+                 "\"" MW_IPC_F_TUNNEL "\":%d,\"" MW_IPC_F_SINCE "\":%llu",
                  state->ip.address, (int)state->ip.family, state->tunnel,
                  (unsigned long long)state->changed_at);
     if (n < 0 || (size_t)n >= cap)
@@ -42,14 +42,14 @@ mw_err mw_ip_event_json(const mw_ip_state *state, const mw_geo *geo,
 
     if (geo && mw_geo_has_data(geo)) {
         n = snprintf(buf + used, cap - used,
-                     ",\"country\":\"%s\",\"city\":\"%s\",\"timezone\":\"%s\"",
+                     ",\"" MW_IPC_F_COUNTRY "\":\"%s\",\"" MW_IPC_F_CITY "\":\"%s\",\"" MW_IPC_F_TIMEZONE "\":\"%s\"",
                      geo->country, geo->city, geo->timezone);
         if (n < 0 || (size_t)n >= cap - used)
             return MW_ERR_RANGE;
         used += (size_t)n;
 
         if (geo->has_coords) {
-            n = snprintf(buf + used, cap - used, ",\"loc\":\"%.6f,%.6f\"",
+            n = snprintf(buf + used, cap - used, ",\"" MW_IPC_F_LOC "\":\"%.6f,%.6f\"",
                          geo->lat, geo->lon);
             if (n < 0 || (size_t)n >= cap - used)
                 return MW_ERR_RANGE;

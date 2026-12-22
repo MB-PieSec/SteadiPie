@@ -2,6 +2,7 @@
 #define MW_TZ_H
 
 #include <mw/err.h>
+#include <mw/ipc_proto.h>
 #include <stddef.h>
 
 /* Timezone management (F5, task M8.1). The OS has one clock, so this module
@@ -19,7 +20,7 @@
  * original is: a change that cannot be undone is not offered. The state is
  * memory only; M8.2 saves it with the settings and reverts on shutdown. */
 
-#define MW_TZ_ID_MAX 64
+#define MW_TZ_ID_MAX MW_IPC_TZ_ID_MAX
 
 typedef struct mw_tz_backend {
     const char *name;

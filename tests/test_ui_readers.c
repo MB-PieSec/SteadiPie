@@ -9,6 +9,7 @@
 
 #include <mw/ipc.h>
 #include <mw/json.h>
+#include <mw/version.h>
 #include <errno.h>
 #include <signal.h>
 #include <stdio.h>
@@ -261,6 +262,50 @@ int main(void)
         CHECK(m.seq == 1);
         CHECK(strcmp(m.site, "old.example") == 0);
         CHECK(m.seen_ip[0] == '\0');
+        stop_fake(child, path);
+    }
+
+    /* D1 hello handshake: matching protocol + version succeeds; either
+     * mismatch is -1 even on the daemon's error reply; malformed is 0. */
+    {
+        char dv[32] = "keep";
+
+        (void)snprintf(fields, sizeof fields,
+                       "\"ok\":1,\"protocol\":1,\"version\":\"%s\"",
+                       mw_version());
+        child = start_fake(path, "hello", fields);
+        CHECK(child > 0);
+        CHECK(read_hello(path, dv, sizeof dv) == 1);
+        CHECK(strcmp(dv, mw_version()) == 0);
+        stop_fake(child, path);
+
+        child = start_fake(path, "hello",
+                           "\"ok\":0,\"code\":\"version_mismatch\","
+                           "\"error\":\"version mismatch\","
+                           "\"protocol\":2,\"version\":\"0.1.0\"");
+        CHECK(child > 0);
+        CHECK(read_hello(path, dv, sizeof dv) == -1);
+        stop_fake(child, path);
+
+        (void)snprintf(fields, sizeof fields,
+                       "\"ok\":1,\"protocol\":1,\"version\":\"9.9.9\"");
+        child = start_fake(path, "hello", fields);
+        CHECK(child > 0);
+        CHECK(read_hello(path, dv, sizeof dv) == -1);
+        CHECK(strcmp(dv, "9.9.9") == 0);
+        stop_fake(child, path);
+
+        child = start_fake(path, "hello", "\"ok\":1");
+        CHECK(child > 0);
+        CHECK(read_hello(path, dv, sizeof dv) == 0);
+        stop_fake(child, path);
+        CHECK(read_hello(path, dv, sizeof dv) == 0);
+
+        /* A daemon predating hello answers unknown command: versions differ. */
+        child = start_fake(path, "hello",
+                           "\"ok\":0,\"error\":\"unknown command\"");
+        CHECK(child > 0);
+        CHECK(read_hello(path, dv, sizeof dv) == -1);
         stop_fake(child, path);
     }
 

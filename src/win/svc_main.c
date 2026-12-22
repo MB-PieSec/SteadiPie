@@ -52,12 +52,51 @@ static void WINAPI service_ctrl(DWORD control)
     }
 }
 
+static void reply_error_code(mw_ipc_conn *conn, uint64_t id,
+                             const char *code, const char *message)
+{
+    char buf[MW_IPC_MAX_ERROR + MW_IPC_MAX_CODE + 96];
+    int n = snprintf(buf, sizeof buf,
+                     "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK "\":0,"
+                     "\"" MW_IPC_F_CODE "\":\"%s\",\"" MW_IPC_F_ERROR
+                     "\":\"%s\"}",
+                     (unsigned long long)id, code, message);
+
+    if (n > 0 && (size_t)n < sizeof buf)
+        (void)mw_ipc_conn_send(conn, buf, (size_t)n);
+}
+
 static void reply_error(mw_ipc_conn *conn, uint64_t id, const char *message)
 {
-    char buf[160];
-    int n = snprintf(buf, sizeof buf, "{\"id\":%llu,\"ok\":0,\"error\":\"%s\"}",
-                     (unsigned long long)id, message);
+    reply_error_code(conn, id, MW_IPC_CODE_FAILED, message);
+}
 
+/* Version handshake (D1), same contract as the Linux daemon. */
+static void reply_hello(mw_ipc_conn *conn, const mw_json_obj *req, uint64_t id)
+{
+    uint64_t protocol = 0;
+    char buf[MW_IPC_MAX_VERSION + MW_IPC_MAX_ERROR + 128];
+    int n;
+
+    if (!mw_json_uint(req, MW_IPC_F_PROTOCOL, &protocol) ||
+        protocol != MW_IPC_PROTO_VERSION) {
+        n = snprintf(buf, sizeof buf,
+                     "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK "\":0,"
+                     "\"" MW_IPC_F_CODE "\":\"" MW_IPC_CODE_VERSION_MISMATCH
+                     "\",\"" MW_IPC_F_ERROR "\":\""
+                     MW_IPC_ERR_VERSION_MISMATCH "\",\""
+                     MW_IPC_F_PROTOCOL "\":%d,\"" MW_IPC_F_VERSION
+                     "\":\"%s\"}",
+                     (unsigned long long)id, (int)MW_IPC_PROTO_VERSION,
+                     mw_version());
+    } else {
+        n = snprintf(buf, sizeof buf,
+                     "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK "\":1,"
+                     "\"" MW_IPC_F_PROTOCOL "\":%d,\"" MW_IPC_F_VERSION
+                     "\":\"%s\"}",
+                     (unsigned long long)id, (int)MW_IPC_PROTO_VERSION,
+                     mw_version());
+    }
     if (n > 0 && (size_t)n < sizeof buf)
         (void)mw_ipc_conn_send(conn, buf, (size_t)n);
 }
@@ -65,7 +104,7 @@ static void reply_error(mw_ipc_conn *conn, uint64_t id, const char *message)
 static void reply_ok(mw_ipc_conn *conn, uint64_t id)
 {
     char buf[64];
-    int n = snprintf(buf, sizeof buf, "{\"id\":%llu,\"ok\":1}",
+    int n = snprintf(buf, sizeof buf, "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK "\":1}",
                      (unsigned long long)id);
 
     if (n > 0 && (size_t)n < sizeof buf)
@@ -76,9 +115,9 @@ static void reply_status(mw_ipc_conn *conn, uint64_t id)
 {
     char buf[256];
     int n = snprintf(buf, sizeof buf,
-                     "{\"id\":%llu,\"ok\":1,\"pid\":%lu,\"version\":\"%s\","
-                     "\"status\":\"running\",\"ip\":\"\",\"family\":0,"
-                     "\"tunnel\":0,\"since\":0}",
+                     "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK "\":1,\"" MW_IPC_F_PID "\":%lu,\"" MW_IPC_F_VERSION "\":\"%s\","
+                     "\"" MW_IPC_F_STATUS "\":\"running\",\"" MW_IPC_F_IP "\":\"\",\"" MW_IPC_F_FAMILY "\":0,"
+                     "\"" MW_IPC_F_TUNNEL "\":0,\"" MW_IPC_F_SINCE "\":0}",
                      (unsigned long long)id,
                      (unsigned long)GetCurrentProcessId(), mw_version());
 
@@ -96,9 +135,9 @@ static void reply_tz_status(mw_ipc_conn *conn, const mw_tz_state *tz,
     if (tz->backend && tz->backend->get)
         (void)tz->backend->get(current, sizeof current);
     n = snprintf(buf, sizeof buf,
-                 "{\"id\":%llu,\"ok\":1,\"readable\":%d,\"changed\":%d,"
-                 "\"revert_on_exit\":1,\"follow_profile\":0,"
-                 "\"original\":\"%s\",\"applied\":\"%s\",\"current\":\"%s\"}",
+                 "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK "\":1,\"" MW_IPC_F_READABLE "\":%d,\"" MW_IPC_F_CHANGED "\":%d,"
+                 "\"" MW_IPC_F_REVERT_ON_EXIT "\":1,\"" MW_IPC_F_FOLLOW_PROFILE "\":0,"
+                 "\"" MW_IPC_F_ORIGINAL "\":\"%s\",\"" MW_IPC_F_APPLIED "\":\"%s\",\"" MW_IPC_F_CURRENT "\":\"%s\"}",
                  (unsigned long long)id, tz->original[0] != '\0',
                  mw_tz_changed(tz), tz->original, tz->applied, current);
     if (n < 0 || (size_t)n >= sizeof buf) {
@@ -125,21 +164,25 @@ static void handle_conn(mw_tz_state *tz, mw_ipc_conn *conn)
     if (mw_ipc_conn_recv(conn, &body, &len) != MW_OK)
         return;
     if (mw_json_parse(body, len, &req) != MW_OK) {
-        reply_error(conn, 0, "bad request");
+        reply_error_code(conn, 0, MW_IPC_CODE_BAD_REQUEST,
+                         MW_IPC_ERR_BAD_REQUEST);
         return;
     }
-    (void)mw_json_uint(&req, "id", &id);
-    cmd = mw_json_str(&req, "cmd");
+    (void)mw_json_uint(&req, MW_IPC_F_ID, &id);
+    cmd = mw_json_str(&req, MW_IPC_F_CMD);
     if (!cmd) {
-        reply_error(conn, id, "missing cmd");
+        reply_error_code(conn, id, MW_IPC_CODE_MISSING_CMD,
+                             MW_IPC_ERR_MISSING_CMD);
         return;
     }
-    if (strcmp(cmd, "status") == 0) {
+    if (strcmp(cmd, MW_IPC_CMD_HELLO) == 0) {
+        reply_hello(conn, &req, id);
+    } else if (strcmp(cmd, MW_IPC_CMD_STATUS) == 0) {
         reply_status(conn, id);
-    } else if (strcmp(cmd, "tz-status") == 0) {
+    } else if (strcmp(cmd, MW_IPC_CMD_TZ_STATUS) == 0) {
         reply_tz_status(conn, tz, id);
-    } else if (strcmp(cmd, "tz-set") == 0) {
-        const char *zone = mw_json_str(&req, "zone");
+    } else if (strcmp(cmd, MW_IPC_CMD_TZ_SET) == 0) {
+        const char *zone = mw_json_str(&req, MW_IPC_F_ZONE);
 
         if (!zone) {
             reply_error(conn, id, "missing zone");
@@ -148,13 +191,14 @@ static void handle_conn(mw_tz_state *tz, mw_ipc_conn *conn)
         } else {
             reply_ok(conn, id);
         }
-    } else if (strcmp(cmd, "tz-restore") == 0) {
+    } else if (strcmp(cmd, MW_IPC_CMD_TZ_RESTORE) == 0) {
         if (mw_tz_restore(tz) != MW_OK)
             reply_error(conn, id, "cannot restore timezone");
         else
             reply_ok(conn, id);
     } else {
-        reply_error(conn, id, "unknown command");
+        reply_error_code(conn, id, MW_IPC_CODE_UNKNOWN_COMMAND,
+                             MW_IPC_ERR_UNKNOWN_COMMAND);
     }
 }
 

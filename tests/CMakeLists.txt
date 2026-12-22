@@ -205,6 +205,14 @@ target_compile_options(mw_test_fail_dir_fsync PRIVATE
 target_link_options(mw_test_fail_dir_fsync PRIVATE -Wl,-z,relro -Wl,-z,now)
 target_link_libraries(mw_test_fail_dir_fsync PRIVATE ${CMAKE_DL_LIBS})
 
+add_executable(test_ipc_contract test_ipc_contract.c)
+target_link_libraries(test_ipc_contract PRIVATE mw_common mw_hardening)
+target_compile_definitions(test_ipc_contract PRIVATE
+    MW_DAEMON_PATH="$<TARGET_FILE:${MW_PRODUCT_SLUG}-daemon>"
+    MW_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+add_dependencies(test_ipc_contract ${MW_PRODUCT_SLUG}-daemon)
+add_test(NAME ipc_contract COMMAND test_ipc_contract)
+
 add_executable(test_daemon_controls test_daemon_controls.c)
 target_link_libraries(test_daemon_controls PRIVATE mw_common mw_hardening)
 target_compile_definitions(test_daemon_controls PRIVATE

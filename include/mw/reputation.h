@@ -2,6 +2,7 @@
 #define MW_REPUTATION_H
 
 #include <mw/err.h>
+#include <mw/ipc_proto.h>
 #include <mw/ipcheck.h>
 #include <stddef.h>
 
@@ -17,9 +18,9 @@
  * plain-text reply whose first line starts with "clean" or "flagged" from
  * the owner's own endpoint. Anything else is unknown, never guessed. */
 
-#define MW_REPUTATION_SOURCES_MAX 4
-#define MW_REPUTATION_URL_MAX     256
-#define MW_REPUTATION_DETAIL_MAX  128
+#define MW_REPUTATION_SOURCES_MAX MW_IPC_REPUTATION_SOURCES_MAX
+#define MW_REPUTATION_URL_MAX MW_IPC_REPUTATION_URL_MAX
+#define MW_REPUTATION_DETAIL_MAX MW_IPC_REPUTATION_DETAIL_MAX
 
 typedef enum mw_reputation_state {
     MW_REPUTATION_OFF = 0, /* checks are disabled */

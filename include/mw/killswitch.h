@@ -2,6 +2,7 @@
 #define MW_KILLSWITCH_H
 
 #include <mw/err.h>
+#include <mw/ipc_proto.h>
 
 /* Kill switch state machine (AGENTS.md F8). Pure logic: it never touches the
  * firewall. The daemon feeds it events and applies rules when a transition
@@ -22,8 +23,8 @@
  * connection exists. The caller decides that by comparing the observed IP.
  */
 
-#define MW_KS_PAUSE_MAX 86400u /* one day, in seconds */
-#define MW_KS_AUTO_RESUME_MAX 86400u /* 0 disables auto-resume */
+#define MW_KS_PAUSE_MAX MW_IPC_KS_PAUSE_MAX
+#define MW_KS_AUTO_RESUME_MAX MW_IPC_KS_AUTO_RESUME_MAX
 
 typedef enum mw_ks_state {
     MW_KS_INIT = 0,
