@@ -31,7 +31,7 @@ const ui_strings text = {
     "Protection paused",
     "Traffic is not filtered during this user-requested pause.",
     "%llu seconds remain.",
-    "The daemon rejected that action. Check its current status.",
+    "The daemon did not answer or could not complete that action. Check the event log for the reason, fix any highlighted setting, then try again.",
     "Panic active — traffic is blocked.",
     "Panic is latched until you explicitly resume protection.",
     "Resume request accepted.",

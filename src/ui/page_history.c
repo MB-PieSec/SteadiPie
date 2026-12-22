@@ -40,7 +40,12 @@ static void history_result(cui_ctx *ui, dashboard_state *dashboard, int rc,
     history_state *history = &dashboard->history;
 
     (void)ui;
-    history->notice = rc == 1 ? ok : fail;
+    history->notice = rc == 1 ? ok
+                      : rc < 0
+                            ? daemon_client_error_into(
+                                  history->error_notice,
+                                  sizeof history->error_notice, fail)
+                            : fail;
     history->notice_tone = rc == 1 ? (cui_tone)ok_tone : CUI_TONE_DANGER;
     history->sites_loaded = 0;
     if (ui_action_async_enabled()) {
@@ -85,8 +90,10 @@ static void history_pass_done(cui_ctx *ui, dashboard_state *dashboard,
             history->sites_loaded = 0;
         }
     } else if (rc < 0) {
-        history->notice = create ? text.history_create_failed
-                                 : text.history_wrong_passphrase;
+        history->notice = daemon_client_error_into(
+            history->error_notice, sizeof history->error_notice,
+            create ? text.history_create_failed
+                   : text.history_wrong_passphrase);
         history->notice_tone = CUI_TONE_DANGER;
     } else {
         history->notice = text.history_unavailable;

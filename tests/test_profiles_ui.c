@@ -157,7 +157,10 @@ int main(void)
                     d.profiles.notice = NULL;
                     frames(ui, &d, 2);
                     click(ui, &d, text.profiles_save, 0);
-                    CHECK(d.profiles.notice == text.profiles_invalid);
+                    CHECK(d.profiles.notice != NULL &&
+                          strstr(d.profiles.notice,
+                                 "still used by a rule or an app") != NULL &&
+                          strstr(d.profiles.notice, "Fix:") != NULL);
                     CHECK(d.profiles.notice_tone == CUI_TONE_DANGER);
                     CHECK(d.profiles.dirty == 1);
                     g_socket = "/tmp/no-such-socket";

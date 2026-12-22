@@ -46,14 +46,16 @@ static int apply_row(cui_ctx *ui, const char *label, int dirty)
  * 1 saved, -1 rejected, 0 daemon unreachable. */
 static void save_done(cui_ctx *ui, int rc, const char *saved,
                       const char *invalid, const char *unavailable, int *dirty,
-                      const char **notice, cui_tone *tone)
+                      const char **notice, cui_tone *tone,
+                      char *errbuf, size_t errcap)
 {
     if (rc == 1) {
         cui_toast(ui, saved, .tone = CUI_TONE_SUCCESS);
         *dirty = 0;
         return;
     }
-    *notice = rc < 0 ? invalid : unavailable;
+    *notice = rc < 0 ? daemon_client_error_into(errbuf, errcap, invalid)
+                     : unavailable;
     *tone = CUI_TONE_DANGER;
 }
 
@@ -189,7 +191,8 @@ static void ks_save_done(cui_ctx *ui, dashboard_state *dashboard, int rc,
         return;
     }
     save_done(ui, rc, text.ks_saved, text.ks_invalid, text.ks_unavailable,
-              &ks->dirty, &ks->notice, &ks->notice_tone);
+              &ks->dirty, &ks->notice, &ks->notice_tone,
+              ks->error_notice, sizeof ks->error_notice);
     if (ks->dirty == 0) {
         if (ui_action_async_enabled()) {
             ks->loaded = 0;
@@ -217,7 +220,8 @@ static void reconnect_save_done(cui_ctx *ui, dashboard_state *dashboard,
         return;
     }
     save_done(ui, rc, text.rc_saved, text.rc_invalid, text.rc_unavailable,
-              &rc_state->dirty, &rc_state->notice, &rc_state->notice_tone);
+              &rc_state->dirty, &rc_state->notice, &rc_state->notice_tone,
+              rc_state->error_notice, sizeof rc_state->error_notice);
     if (rc_state->dirty == 0) {
         if (ui_action_async_enabled()) {
             rc_state->loaded = 0;
@@ -245,7 +249,9 @@ static void reconnect_run_done(cui_ctx *ui, dashboard_state *dashboard,
     else if (rc == 0)
         cui_toast(ui, text.rc_ran_fail, .tone = CUI_TONE_DANGER);
     else {
-        r->notice = text.rc_run_unavailable;
+        r->notice = daemon_client_error_into(
+            r->error_notice, sizeof r->error_notice,
+            text.rc_run_unavailable);
         r->notice_tone = CUI_TONE_DANGER;
     }
     if (rc >= 0 && !r->dirty) {
@@ -273,7 +279,8 @@ static void dns_save_done(cui_ctx *ui, dashboard_state *dashboard, int rc,
         return;
     }
     save_done(ui, rc, text.dns_saved, text.dns_invalid, text.dns_unavailable,
-              &dns->dirty, &dns->notice, &dns->notice_tone);
+              &dns->dirty, &dns->notice, &dns->notice_tone,
+              dns->error_notice, sizeof dns->error_notice);
     if (ui_action_async_enabled()) {
         if (dns->dirty == 0)
             dns->loaded = 0;
@@ -301,7 +308,8 @@ static void appearance_save_done(cui_ctx *ui, dashboard_state *dashboard,
     }
     save_done(ui, rc, text.appearance_saved, text.appearance_invalid,
               text.appearance_unavailable, &look->dirty, &look->notice,
-              &look->notice_tone);
+              &look->notice_tone, look->error_notice,
+              sizeof look->error_notice);
     if (look->dirty == 0) {
         if (ui_action_async_enabled()) {
             look->loaded = 0;
@@ -330,7 +338,9 @@ static void reputation_run_done(cui_ctx *ui, dashboard_state *dashboard,
         rep->checking = 1;
         rep->check_from_at = rep->at;
     } else {
-        rep->notice = text.reputation_run_unavailable;
+        rep->notice = daemon_client_error_into(
+            rep->error_notice, sizeof rep->error_notice,
+            text.reputation_run_unavailable);
         rep->notice_tone = CUI_TONE_DANGER;
     }
 }
@@ -345,25 +355,54 @@ typedef struct network_save_ctx {
     int settings_rc;
     int geo_rc;
     int reputation_rc;
+    char settings_code[MW_IPC_MAX_CODE];
+    char settings_message[MW_IPC_MAX_ERROR];
+    char geo_code[MW_IPC_MAX_CODE];
+    char geo_message[MW_IPC_MAX_ERROR];
+    char reputation_code[MW_IPC_MAX_CODE];
+    char reputation_message[MW_IPC_MAX_ERROR];
 } network_save_ctx;
+
+static void capture_reply(char *code, char *message)
+{
+    (void)snprintf(code, MW_IPC_MAX_CODE, "%s",
+                   daemon_client_last_reply_code());
+    (void)snprintf(message, MW_IPC_MAX_ERROR, "%s",
+                   daemon_client_last_reply_message());
+}
 
 static int network_save_worker(const char *socket_path, void *arg)
 {
     network_save_ctx *ctx = arg;
 
-    if (ctx->had_settings)
+    ctx->settings_code[0] = '\0';
+    ctx->settings_message[0] = '\0';
+    ctx->geo_code[0] = '\0';
+    ctx->geo_message[0] = '\0';
+    ctx->reputation_code[0] = '\0';
+    ctx->reputation_message[0] = '\0';
+    if (ctx->had_settings) {
+        daemon_client_clear_error_reply();
         ctx->settings_rc = save_settings(socket_path, &ctx->settings);
-    else
+        capture_reply(ctx->settings_code, ctx->settings_message);
+    } else {
         ctx->settings_rc = 1;
-    if (ctx->had_geo)
+    }
+    if (ctx->had_geo) {
+        daemon_client_clear_error_reply();
         ctx->geo_rc = write_geo_settings(socket_path, &ctx->geo);
-    else
+        capture_reply(ctx->geo_code, ctx->geo_message);
+    } else {
         ctx->geo_rc = 1;
-    if (ctx->had_reputation)
+    }
+    if (ctx->had_reputation) {
+        daemon_client_clear_error_reply();
         ctx->reputation_rc =
             write_reputation_settings(socket_path, &ctx->reputation);
-    else
+        capture_reply(ctx->reputation_code, ctx->reputation_message);
+    } else {
         ctx->reputation_rc = 1;
+    }
     return 1;
 }
 
@@ -371,13 +410,17 @@ static void save_group_result(cui_ctx *ui, dashboard_state *dashboard,
                               int had, int rc, int *dirty,
                               const char **notice, cui_tone *tone,
                               int *loaded, const char *invalid,
-                              const char *unavailable, int *ok)
+                              const char *unavailable, int *ok,
+                              const char *code, const char *message,
+                              char *errbuf, size_t errcap)
 {
     (void)ui;
     (void)dashboard;
     if (!had)
         return;
-    *notice = rc < 0 ? invalid : rc == 0 ? unavailable : NULL;
+    *notice = rc < 0
+        ? daemon_client_format_error(code, message, errbuf, errcap, invalid)
+        : rc == 0 ? unavailable : NULL;
     *tone = CUI_TONE_DANGER;
     if (rc == 1) {
         *dirty = 0;
@@ -408,7 +451,10 @@ static void network_save_done(cui_ctx *ui, dashboard_state *dashboard,
                           ctx->settings_rc, &settings->dirty,
                           &settings->notice, &settings->notice_tone,
                           &settings->loaded, text.settings_invalid,
-                          text.settings_unavailable, &ok);
+                          text.settings_unavailable, &ok,
+                          ctx->settings_code, ctx->settings_message,
+                          settings->error_notice,
+                          sizeof settings->error_notice);
     }
     if (ctx->had_geo && ctx->geo_rc == 1 &&
         !geo_same(geo, &ctx->geo)) {
@@ -418,7 +464,9 @@ static void network_save_done(cui_ctx *ui, dashboard_state *dashboard,
         save_group_result(ui, dashboard, ctx->had_geo, ctx->geo_rc,
                           &geo->dirty, &geo->notice, &geo->notice_tone,
                           &geo->loaded, text.geo_invalid,
-                          text.geo_unavailable, &ok);
+                          text.geo_unavailable, &ok, ctx->geo_code,
+                          ctx->geo_message, geo->error_notice,
+                          sizeof geo->error_notice);
     }
     if (ctx->had_reputation && ctx->reputation_rc == 1 &&
         !reputation_same(rep, &ctx->reputation)) {
@@ -428,8 +476,10 @@ static void network_save_done(cui_ctx *ui, dashboard_state *dashboard,
         save_group_result(ui, dashboard, ctx->had_reputation,
                           ctx->reputation_rc, &rep->dirty, &rep->notice,
                           &rep->notice_tone, &rep->loaded,
-                          text.reputation_invalid, text.reputation_unavailable,
-                          &ok);
+                          text.reputation_invalid,
+                          text.reputation_unavailable, &ok,
+                          ctx->reputation_code, ctx->reputation_message,
+                          rep->error_notice, sizeof rep->error_notice);
     }
     if (ok && !changed)
         cui_toast(ui, text.settings_saved, .tone = CUI_TONE_SUCCESS);
@@ -481,7 +531,11 @@ static void tz_action_done(cui_ctx *ui, dashboard_state *dashboard, int rc,
                                                    : text.tz_saved_toast;
         tz->notice_tone = CUI_TONE_SUCCESS;
     } else {
-        tz->notice = text.action_failed;
+        tz->notice = rc < 0
+            ? daemon_client_error_into(tz->error_notice,
+                                       sizeof tz->error_notice,
+                                       text.action_failed)
+            : text.action_failed;
         tz->notice_tone = CUI_TONE_DANGER;
     }
     if (ui_action_async_enabled()) {

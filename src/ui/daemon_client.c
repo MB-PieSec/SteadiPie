@@ -25,10 +25,311 @@ static int cycle_active;
 static int cycle_timeout_ms = MW_UI_ACTION_TIMEOUT_MS;
 static uint64_t cycle_deadline_ms;
 static mw_err last_error = MW_OK;
+static char last_daemon_code[MW_IPC_MAX_CODE];
+static char last_daemon_message[MW_IPC_MAX_ERROR];
+static char error_notice_buf[512];
+
+/* D6: one plain-language reason + fix for every daemon error code, plus
+ * contextual overrides for the handler detail messages. */
+typedef struct msg_fix {
+    const char *needle;
+    const char *reason;
+    const char *fix;
+} msg_fix;
+
+static const msg_fix message_fixes[] = {
+    { "profile is still used by a rule or app",
+      "That profile is still used by a rule or an app.",
+      "Change or delete that rule or app first, then remove or rename the profile." },
+    { "unknown profile",
+      "The request names a profile that does not exist.",
+      "Choose an existing profile in the rule or app." },
+    { "no such profile",
+      "That profile does not exist.",
+      "Refresh the list and choose an existing profile." },
+    { "missing profile",
+      "No profile was chosen.",
+      "Choose a profile before saving or launching." },
+    { "profile cannot have a cgroup",
+      "A profile cannot use a cgroup path.",
+      "Remove the cgroup path or use a cgroup rule/app instead." },
+    { "app match rules are not supported",
+      "App match rules are not supported.",
+      "Use a cgroup rule or the per-app launcher instead." },
+    { "history locked",
+      "The site history is locked.",
+      "Unlock the history with your passphrase first." },
+    { "wrong passphrase",
+      "The history passphrase is wrong.",
+      "Re-enter the passphrase and try again." },
+    { "bad passphrase encoding",
+      "The passphrase contains an unsupported character.",
+      "Use printable characters and try again." },
+    { "cannot create history",
+      "The history file could not be created.",
+      "Check the daemon's data directory permissions and the event log." },
+    { "cannot save",
+      "The daemon could not save the change.",
+      "Check disk space, file permissions and the event log, then retry." },
+    { "cannot format",
+      "The daemon could not format the stored list.",
+      "Check the saved file and the event log for corrupt data." },
+    { "cannot forget",
+      "The daemon could not remove that remembered site.",
+      "Unlock the history, check the event log, then retry." },
+    { "cannot wipe history",
+      "The daemon could not wipe the history file.",
+      "Check disk permissions and the event log, then retry." },
+    { "cannot remember",
+      "The daemon could not remember that site.",
+      "Unlock the history and check the event log before retrying." },
+    { "cannot prepare cgroup",
+      "The launcher could not prepare the cgroup.",
+      "Check cgroup v2 is mounted and the daemon can write the cgroup root." },
+    { "cannot arm kill switch",
+      "The kill switch could not be armed.",
+      "Check the event log and firewall permissions, then retry." },
+    { "cannot update kill switch",
+      "The kill switch firewall update failed.",
+      "Check the event log and firewall permissions, then retry." },
+    { "cannot disable kill switch",
+      "The kill switch could not be disabled safely.",
+      "Check the event log; disarm locally with `steadipiectl disarm` if needed." },
+    { "kill switch action failed",
+      "The kill switch action failed.",
+      "Check the event log and kill-switch state, then retry." },
+    { "kill switch is not enabled",
+      "The kill switch is not armed.",
+      "Arm the kill switch in Settings before using pause/resume." },
+    { "cannot set timezone",
+      "The timezone change failed.",
+      "Check that the timezone service is available and retry." },
+    { "cannot restore timezone",
+      "The original timezone could not be restored.",
+      "Check the timezone service and restore it manually if needed." },
+    { "invalid timezone setting",
+      "The timezone setting was rejected.",
+      "Check the timezone options and retry." },
+    { "cannot change geo source",
+      "The location source could not be changed.",
+      "Check the online URL or offline database path and retry." },
+    { "no public IP known yet",
+      "No public IP is known yet.",
+      "Configure an IP-check endpoint and wait for a successful check." },
+    { "reputation check is off",
+      "The reputation check is disabled.",
+      "Enable the reputation check and save its service list first." },
+    { "reconnect command is disabled",
+      "The reconnect command is disabled.",
+      "Enable it in Settings -> Reconnect and save a command first." },
+    { "no reconnect command is set",
+      "No reconnect command is configured.",
+      "Enter and save a reconnect command first." },
+    { "rule list is full",
+      "The rule list has reached its limit.",
+      "Remove an unused rule, then add the new one." },
+    { "too many allowed sites",
+      "The allow-once list is full.",
+      "Choose Remember or Block for this site, or restart the daemon." },
+    { "too large",
+      "The daemon reply was too large to send.",
+      "Update the app/daemon to matching versions and retry." },
+    { "cannot read event log",
+      "The daemon could not read its event log.",
+      "Check the log file permissions and path in the event log." },
+    { "missing export offset",
+      "The event-log export request had no position.",
+      "Retry the export; restart the app if it persists." },
+    { "no such check",
+      "The requested self-test check does not exist.",
+      "Run the self-test again from the Leak test screen." },
+    { "no such mismatch",
+      "The site mismatch is no longer pending.",
+      "Refresh the site list; the warning was already handled." },
+    { "missing zone",
+      "No timezone was entered.",
+      "Enter an IANA timezone such as Europe/Berlin." },
+    { "interval out of range",
+      "The check interval is outside the allowed range.",
+      "Enter a whole number of seconds between 1 and 3600." },
+    { "bad endpoint count",
+      "The number of IP endpoints is invalid.",
+      "Remove extra endpoint rows and use at most 4." },
+    { "endpoint must be an https:// URL",
+      "An IP endpoint is not an https:// URL.",
+      "Use an https:// URL without spaces or quotes." },
+    { "pause seconds must be 1..86400",
+      "The pause length is out of range.",
+      "Choose a pause from 1 second to 24 hours." },
+    { "cgroup path too long",
+      "The cgroup path is too long.",
+      "Use a shorter cgroup path relative to the cgroup root." },
+    { "missing apps",
+      "The app list is missing from the request.",
+      "Retry saving; restart the app if the error repeats." },
+    { "bad app list",
+      "The app list is malformed.",
+      "Check the app fields and save again." },
+    { "missing profiles",
+      "The profile list is missing from the request.",
+      "Retry saving; restart the app if the error repeats." },
+    { "bad profile list",
+      "The profile list is malformed.",
+      "Check the profile fields and save again." },
+    { "missing rules",
+      "The rule list is missing from the request.",
+      "Retry saving; restart the app if the error repeats." },
+    { "bad rule list",
+      "The rule list is malformed.",
+      "Check the rule fields and save again." },
+    { "missing reconnect argument",
+      "A reconnect argument is missing.",
+      "Save 1 to 8 command lines again." },
+    { "invalid reconnect command",
+      "The reconnect command is invalid.",
+      "Save 1 to 8 command lines, each under 128 characters." },
+    { "invalid reconnect settings",
+      "The reconnect settings are invalid.",
+      "Check the enable switch, command lines and save again." },
+    { "bad host",
+      "The site hostname is invalid.",
+      "Use a normal hostname without spaces or quotes." },
+    { "invalid site action",
+      "The site action is invalid.",
+      "Refresh the warning and choose Allow once, Remember or Block." },
+    { "bad pinned endpoint count",
+      "The pinned endpoint count is invalid.",
+      "Use at most 4 IP:port endpoints." },
+    { "invalid pinned endpoint",
+      "A pinned VPN endpoint is invalid.",
+      "Enter an IP address and port, for example 203.0.113.5:51820." },
+    { "bad exempt interface count",
+      "The interface exemption count is invalid.",
+      "Use at most 16 interface names." },
+    { "invalid exempt interface",
+      "An exempt interface name is invalid.",
+      "Use an interface name from the list on the Kill switch tab." },
+    { "invalid expected IP",
+      "The expected IP address is invalid.",
+      "Enter one IPv4 or IPv6 address, or leave it empty while disarmed." },
+    { "invalid LAN setting",
+      "The allow-LAN setting is invalid.",
+      "Toggle allow-LAN again and save." },
+    { "invalid IPv6 setting",
+      "The allow-IPv6 setting is invalid.",
+      "Toggle allow-IPv6 in tunnel again and save." },
+    { "invalid stop setting",
+      "The block-on-stop setting is invalid.",
+      "Toggle block-on-stop again and save." },
+    { "invalid kill switch settings",
+      "The kill-switch settings are invalid.",
+      "Recheck the expected IP, pins, limits and save again." },
+    { "invalid firewall pin",
+      "A firewall pinned endpoint is invalid.",
+      "Re-enter each pinned IP address and port." },
+    { "invalid dns settings",
+      "The DNS settings are invalid.",
+      "Check the listen address, mode, upstream/DoH/DoT fields and save again." },
+    { "invalid geo settings",
+      "The location source settings are invalid.",
+      "Check the https:// template (with {ip}) or database path." },
+    { "invalid reputation settings",
+      "The reputation settings are invalid.",
+      "Check the enable switch and service list, then save again." },
+    { "invalid reputation source",
+      "A reputation service address is invalid.",
+      "Use an https:// address containing {ip}, one per line." },
+    { "invalid appearance settings",
+      "The appearance settings are invalid.",
+      "Choose a valid theme, accent and motion option and save again." },
+    { "invalid browser mode",
+      "The browser protection mode is invalid.",
+      "Choose Off, Extension, Hardened or Both and save again." },
+    { "browser context too large",
+      "The browser-context reply was too large.",
+      "Update app and daemon to matching versions." },
+    { "browser status too large",
+      "The browser-status reply was too large.",
+      "Update app and daemon to matching versions." },
+    { "dns settings reply too large",
+      "The DNS settings reply was too large.",
+      "Update app and daemon to matching versions." },
+    { "geo settings reply too large",
+      "The location reply was too large.",
+      "Update app and daemon to matching versions." },
+    { "hello reply too large",
+      "The version handshake reply was too large.",
+      "Restart app and daemon; update them to matching versions." },
+    { "history reply too large",
+      "The history reply was too large.",
+      "Update app and daemon to matching versions." },
+    { "launch-prep reply too large",
+      "The launch preparation reply was too large.",
+      "Update app and daemon to matching versions." },
+    { "mismatch reply too large",
+      "The site-mismatch reply was too large.",
+      "Update app and daemon to matching versions." },
+    { "profiles reply too large",
+      "The profiles reply was too large.",
+      "Update app and daemon to matching versions." },
+    { "reconnect reply too large",
+      "The reconnect reply was too large.",
+      "Update app and daemon to matching versions." },
+    { "reconnect settings reply too large",
+      "The reconnect settings reply was too large.",
+      "Update app and daemon to matching versions." },
+    { "reputation reply too large",
+      "The reputation reply was too large.",
+      "Update app and daemon to matching versions." },
+    { "reputation settings reply too large",
+      "The reputation settings reply was too large.",
+      "Update app and daemon to matching versions." },
+    { "rules reply too large",
+      "The rules reply was too large.",
+      "Update app and daemon to matching versions." },
+    { "self-test reply too large",
+      "The self-test reply was too large.",
+      "Update app and daemon to matching versions." },
+    { "settings reply too large",
+      "The settings reply was too large.",
+      "Update app and daemon to matching versions." },
+    { "site visit reply too large",
+      "The site-visit reply was too large.",
+      "Update app and daemon to matching versions." },
+    { "sites reply too large",
+      "The history sites reply was too large.",
+      "Update app and daemon to matching versions." },
+    { "status reply too large",
+      "The status reply was too large.",
+      "Update app and daemon to matching versions." },
+    { "subscribe reply too large",
+      "The subscription reply was too large.",
+      "Update app and daemon to matching versions." },
+    { "timezone reply too large",
+      "The timezone reply was too large.",
+      "Update app and daemon to matching versions." },
+    { "unsafe periods reply too large",
+      "The unsafe-periods reply was too large.",
+      "Update app and daemon to matching versions." },
+    { "event log reply too large",
+      "The event log reply was too large.",
+      "Update app and daemon to matching versions." },
+    { "apps reply too large",
+      "The apps reply was too large.",
+      "Update app and daemon to matching versions." },
+    { "reply too large",
+      "The daemon reply was too large.",
+      "Update app and daemon to matching versions." },
+};
 
 #define UI_ACTION_PATH_MAX 512
 #define UI_ACTION_SLOTS 8
 #define UI_ACTION_MAGIC 0x55494143u /* result header valid marker */
+typedef struct action_result_hdr {
+    uint32_t magic;
+    char code[MW_IPC_MAX_CODE];
+    char message[MW_IPC_MAX_ERROR];
+} action_result_hdr;
 /* Pending UI actions (D2). Each child only runs one daemon client function and
  * reports its int result over a pipe; a shared mapping carries back any
  * worker-mutated arg (for paged loaders) and the child wipes its private arg
@@ -90,6 +391,8 @@ int ui_action_submit(cui_ctx *ui, dashboard_state *d,
     if (!socket_path || !worker || strlen(socket_path) >= UI_ACTION_PATH_MAX ||
         (arg_size > 0 && !arg))
         return 0;
+    last_daemon_code[0] = '\0';
+    last_daemon_message[0] = '\0';
     if (arg_size > 0) {
         copy = malloc(arg_size);
         if (!copy)
@@ -114,19 +417,15 @@ int ui_action_submit(cui_ctx *ui, dashboard_state *d,
         action_release(copy, arg_size);
         return 0;
     }
-    if (arg_size > 0) {
-        result = mmap(NULL, arg_size + sizeof(uint32_t),
-                      PROT_READ | PROT_WRITE,
-                      MAP_SHARED | MAP_ANONYMOUS, -1, 0);
-        if (result == MAP_FAILED) {
-            action_release(copy, arg_size);
-            return 0;
-        }
-        memset(result, 0, arg_size + sizeof(uint32_t));
+    result = mmap(NULL, sizeof(action_result_hdr) + arg_size,
+                  PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    if (result == MAP_FAILED) {
+        action_release(copy, arg_size);
+        return 0;
     }
+    memset(result, 0, sizeof(action_result_hdr) + arg_size);
     if (pipe(pair) != 0) {
-        if (result)
-            (void)munmap(result, arg_size + sizeof(uint32_t));
+        (void)munmap(result, sizeof(action_result_hdr) + arg_size);
         action_release(copy, arg_size);
         return 0;
     }
@@ -136,24 +435,26 @@ int ui_action_submit(cui_ctx *ui, dashboard_state *d,
     if (slot->pid < 0) {
         (void)close(pair[0]);
         (void)close(pair[1]);
-        if (result)
-            (void)munmap(result, arg_size + sizeof(uint32_t));
+        (void)munmap(result, sizeof(action_result_hdr) + arg_size);
         action_release(copy, arg_size);
         return 0;
     }
     if (slot->pid == 0) {
+        action_result_hdr *hdr = result;
         int rc;
         ssize_t off = 0;
 
         (void)close(pair[0]);
         rc = worker(socket_path, copy);
+        (void)snprintf(hdr->code, sizeof hdr->code, "%s", last_daemon_code);
+        (void)snprintf(hdr->message, sizeof hdr->message, "%s",
+                       last_daemon_message);
         if (arg_size > 0) {
-            uint32_t marker = UI_ACTION_MAGIC;
-
-            memcpy((char *)result + sizeof(uint32_t), copy, arg_size);
-            memcpy(result, &marker, sizeof marker);
+            memcpy((char *)result + sizeof(action_result_hdr), copy,
+                   arg_size);
             mw_memzero(copy, arg_size);
         }
+        hdr->magic = UI_ACTION_MAGIC;
         while (off < (ssize_t)sizeof rc) {
             ssize_t n = write(pair[1], ((char *)&rc) + off,
                               sizeof rc - (size_t)off);
@@ -197,26 +498,34 @@ void ui_action_poll(cui_ctx *ui, dashboard_state *d)
         r = waitpid(slot->pid, &status, WNOHANG);
         if (r == 0 || (r < 0 && errno == EINTR))
             continue;
+        last_daemon_code[0] = '\0';
+        last_daemon_message[0] = '\0';
         if (r == slot->pid) {
             int exited_ok = WIFEXITED(status) && WEXITSTATUS(status) == 0;
-            uint32_t marker = 0;
+            action_result_hdr *hdr = slot->result;
 
             got = read(slot->read_fd, &rc, sizeof rc);
             if (!exited_ok || got != (ssize_t)sizeof rc)
                 rc = 0;
-            if (slot->arg_size > 0 && slot->result && exited_ok) {
-                memcpy(&marker, slot->result, sizeof marker);
-                if (marker == UI_ACTION_MAGIC)
+            if (exited_ok && hdr && hdr->magic == UI_ACTION_MAGIC) {
+                (void)snprintf(last_daemon_code, sizeof last_daemon_code,
+                               "%s", hdr->code);
+                (void)snprintf(last_daemon_message,
+                               sizeof last_daemon_message, "%s",
+                               hdr->message);
+                if (slot->arg_size > 0)
                     memcpy(slot->arg,
-                           (char *)slot->result + sizeof(uint32_t),
+                           (char *)slot->result + sizeof(action_result_hdr),
                            slot->arg_size);
+            } else {
+                rc = 0;
             }
         } else {
             rc = 0;
         }
         (void)close(slot->read_fd);
         if (slot->result) {
-            size_t map_size = slot->arg_size + sizeof(uint32_t);
+            size_t map_size = sizeof(action_result_hdr) + slot->arg_size;
 
             mw_memzero(slot->result, map_size);
             (void)munmap(slot->result, map_size);
@@ -251,6 +560,140 @@ mw_err daemon_client_last_error(void)
 {
     return last_error;
 }
+
+static const char *error_reason;
+static const char *error_fix;
+
+static void pick_error_text(const char *code, const char *message)
+{
+    size_t i, best = 0;
+
+    error_reason = NULL;
+    error_fix = NULL;
+    if (!code || !code[0])
+        code = MW_IPC_CODE_FAILED;
+    if (strcmp(code, MW_IPC_CODE_FAILED) == 0) {
+        if (message)
+            for (i = 0; i < sizeof message_fixes / sizeof message_fixes[0];
+                 i++) {
+                size_t n = strlen(message_fixes[i].needle);
+
+                if (strstr(message, message_fixes[i].needle) != NULL &&
+                    n > best) {
+                    best = n;
+                    error_reason = message_fixes[i].reason;
+                    error_fix = message_fixes[i].fix;
+                }
+            }
+        if (!error_reason && message && message[0])
+            error_reason = message;
+        if (!error_reason)
+            error_reason = "The daemon rejected the request.";
+        if (!error_fix)
+            error_fix = "Correct the highlighted field or check the event log, then try again.";
+    } else if (strcmp(code, MW_IPC_CODE_BAD_REQUEST) == 0 ||
+               strcmp(code, MW_IPC_CODE_MISSING_CMD) == 0 ||
+               strcmp(code, MW_IPC_CODE_INVALID_MESSAGE) == 0) {
+        error_reason = "The daemon could not understand the app's request.";
+        error_fix = "Restart the app; update app and daemon to matching versions if it repeats.";
+    } else if (strcmp(code, MW_IPC_CODE_UNKNOWN_COMMAND) == 0 ||
+               strcmp(code, MW_IPC_CODE_VERSION_MISMATCH) == 0) {
+        error_reason = "The app and daemon versions do not match.";
+        error_fix = "Restart both, or update them to the same version.";
+    } else if (strcmp(code, MW_IPC_CODE_TOO_MANY_SUBSCRIBERS) == 0) {
+        error_reason = "The daemon has too many open clients.";
+        error_fix = "Close extra app windows or restart the daemon.";
+    } else if (strcmp(code, MW_IPC_CODE_DAEMON_UNREACHABLE) == 0) {
+        error_reason = "The daemon is not running or its socket is unreachable.";
+        error_fix = "Start the daemon service and check the socket permissions.";
+    } else if (strcmp(code, MW_IPC_CODE_DAEMON_NO_ANSWER) == 0) {
+        error_reason = "The daemon did not answer in time.";
+        error_fix = "Check the event log for a busy or hung daemon, then retry.";
+    } else if (strcmp(code, MW_IPC_CODE_BAD_REPLY) == 0) {
+        error_reason = "The daemon sent a reply the app could not read.";
+        error_fix = "Restart app and daemon; update them to matching versions.";
+    } else if (strcmp(code, MW_IPC_CODE_COMMAND_NOT_ALLOWED) == 0) {
+        error_reason = "The browser native host is not allowed to send that command.";
+        error_fix = "Use the desktop UI or CLI for that action.";
+    } else {
+        error_reason = "The daemon rejected the request.";
+        error_fix = "Check the event log, correct the input or service state, then try again.";
+    }
+}
+
+static int has_error_reply(const char *code, const char *message)
+{
+    if (!code || !code[0])
+        return 0;
+    if (strcmp(code, MW_IPC_CODE_FAILED) == 0 &&
+        (!message || !message[0]))
+        return 0;
+    return 1;
+}
+
+static void format_error_into(char *out, size_t cap, const char *code,
+                              const char *message)
+{
+    if (!out || cap == 0)
+        return;
+    pick_error_text(code, message);
+    (void)snprintf(out, cap, "%s Fix: %s", error_reason, error_fix);
+}
+
+const char *daemon_client_explain_error(const char *code, const char *message)
+{
+    if (!has_error_reply(code, message))
+        code = MW_IPC_CODE_FAILED;
+    format_error_into(error_notice_buf, sizeof error_notice_buf, code,
+                      message ? message : "unknown daemon error");
+    return error_notice_buf;
+}
+
+const char *daemon_client_error_into(char *buf, size_t cap,
+                                     const char *fallback)
+{
+    if (!has_error_reply(last_daemon_code, last_daemon_message))
+        return fallback;
+    format_error_into(buf, cap, last_daemon_code, last_daemon_message);
+    return buf && cap > 0 ? buf : fallback;
+}
+
+const char *daemon_client_format_error(const char *code, const char *message,
+                                       char *buf, size_t cap,
+                                       const char *fallback)
+{
+    if (!has_error_reply(code, message))
+        return fallback;
+    format_error_into(buf, cap, code, message);
+    return buf && cap > 0 ? buf : fallback;
+}
+
+const char *daemon_client_last_reply_code(void)
+{
+    return last_daemon_code;
+}
+
+const char *daemon_client_last_reply_message(void)
+{
+    return last_daemon_message;
+}
+
+void daemon_client_clear_error_reply(void)
+{
+    last_daemon_code[0] = '\0';
+    last_daemon_message[0] = '\0';
+}
+
+const char *daemon_client_error_notice(void)
+{
+    if (!last_daemon_code[0] && !last_daemon_message[0])
+        return NULL;
+    if (!last_daemon_message[0] &&
+        strcmp(last_daemon_code, MW_IPC_CODE_FAILED) == 0)
+        return NULL;
+    return daemon_client_explain_error(last_daemon_code, last_daemon_message);
+}
+
 
 /* Per-stage timeout for the next IPC operation, capped by the active cycle's
  * per-stage limit and remaining whole-cycle budget. Returns -1 once the
@@ -297,6 +740,8 @@ static int call_daemon_timeout(const char *socket_path, const char *request,
         last_error = MW_OK;
     else if (last_error != MW_OK)
         return 0;
+    last_daemon_code[0] = '\0';
+    last_daemon_message[0] = '\0';
     timeout = call_timeout(limit_ms);
     if (timeout < 0)
         return 0;
@@ -332,6 +777,15 @@ static int call_daemon_timeout(const char *socket_path, const char *request,
         !mw_json_uint(reply, MW_IPC_F_OK, &ok)) {
         last_error = MW_ERR_PARSE;
         return 0;
+    }
+    if (ok != 1) {
+        const char *code = mw_json_str(reply, MW_IPC_F_CODE);
+        const char *msg = mw_json_str(reply, MW_IPC_F_ERROR);
+
+        (void)snprintf(last_daemon_code, sizeof last_daemon_code, "%s",
+                       code && code[0] ? code : MW_IPC_CODE_FAILED);
+        (void)snprintf(last_daemon_message, sizeof last_daemon_message, "%s",
+                       msg ? msg : "");
     }
     return ok == 1 ? 1 : -1;
 }

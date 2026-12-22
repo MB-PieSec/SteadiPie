@@ -18,6 +18,8 @@
 #include <mw/rules.h>
 #include <mw/tz.h>
 
+#define MW_UI_NOTICE_MAX 384
+
 typedef struct settings_state {
     char endpoints[MW_ENDPOINT_MAX][MW_ENDPOINT_URL_MAX];
     double interval;
@@ -29,6 +31,7 @@ typedef struct settings_state {
     int dirty;  /* edited since the last load or successful save */
     cui_tone notice_tone;
     const char *notice;
+    char error_notice[MW_UI_NOTICE_MAX];
 } settings_state;
 
 typedef struct tz_state {
@@ -44,6 +47,7 @@ typedef struct tz_state {
     char zone[MW_TZ_ID_MAX]; /* manual set input */
     cui_tone notice_tone;
     const char *notice;
+    char error_notice[MW_UI_NOTICE_MAX];
 } tz_state;
 
 typedef struct kill_switch_settings_state {
@@ -62,6 +66,7 @@ typedef struct kill_switch_settings_state {
     int dirty; /* edited since the last load or successful save */
     cui_tone notice_tone;
     const char *notice;
+    char error_notice[MW_UI_NOTICE_MAX];
 } kill_switch_settings_state;
 
 typedef struct reconnect_settings_state {
@@ -78,6 +83,7 @@ typedef struct reconnect_settings_state {
     int dirty; /* edited since the last load or successful save */
     cui_tone notice_tone;
     const char *notice;
+    char error_notice[MW_UI_NOTICE_MAX];
 } reconnect_settings_state;
 
 typedef struct dns_settings_state {
@@ -102,6 +108,7 @@ typedef struct dns_settings_state {
     int dirty; /* edited since the last load or successful save */
     cui_tone notice_tone;
     const char *notice;
+    char error_notice[MW_UI_NOTICE_MAX];
 } dns_settings_state;
 
 typedef struct geo_settings_state {
@@ -113,6 +120,7 @@ typedef struct geo_settings_state {
     int dirty; /* edited since the last load or successful save */
     cui_tone notice_tone;
     const char *notice;
+    char error_notice[MW_UI_NOTICE_MAX];
 } geo_settings_state;
 
 typedef struct reputation_settings_state {
@@ -132,6 +140,7 @@ typedef struct reputation_settings_state {
     int dirty; /* edited since the last load or successful save */
     cui_tone notice_tone;
     const char *notice;
+    char error_notice[MW_UI_NOTICE_MAX];
 } reputation_settings_state;
 
 typedef struct appearance_settings_state {
@@ -143,6 +152,7 @@ typedef struct appearance_settings_state {
     int dirty; /* edited since the last load or successful save */
     cui_tone notice_tone;
     const char *notice;
+    char error_notice[MW_UI_NOTICE_MAX];
 } appearance_settings_state;
 
 typedef struct profiles_state {
@@ -157,6 +167,7 @@ typedef struct profiles_state {
     int dirty;   /* edited since the last load or successful save */
     cui_tone notice_tone;
     const char *notice;
+    char error_notice[MW_UI_NOTICE_MAX];
 } profiles_state;
 
 typedef struct rules_state {
@@ -175,6 +186,7 @@ typedef struct rules_state {
     int profiles_ok;
     cui_tone notice_tone;
     const char *notice;
+    char error_notice[MW_UI_NOTICE_MAX];
 } rules_state;
 
 typedef struct apps_state {
@@ -195,6 +207,7 @@ typedef struct apps_state {
     int dirty;   /* edited since the last load or successful save */
     cui_tone notice_tone;
     const char *notice;
+    char error_notice[MW_UI_NOTICE_MAX];
 } apps_state;
 
 typedef struct browser_state {
@@ -218,6 +231,7 @@ typedef struct browser_state {
     char running_label[96];
     cui_tone notice_tone;
     const char *notice;
+    char error_notice[MW_UI_NOTICE_MAX];
 } browser_state;
 
 typedef struct leak_state {
@@ -230,6 +244,7 @@ typedef struct leak_state {
     unsigned passed, failed, warned, skipped;
     cui_tone notice_tone;
     const char *notice;
+    char error_notice[MW_UI_NOTICE_MAX];
 } leak_state;
 
 typedef struct site_mismatch {
@@ -260,6 +275,7 @@ typedef struct history_state {
     bool mismatch_dialog;
     cui_tone notice_tone;
     const char *notice;
+    char error_notice[MW_UI_NOTICE_MAX];
 } history_state;
 
 /* D2: honest daemon link state shown in the sidebar/dashboard. Legacy tests
@@ -317,6 +333,7 @@ typedef struct dashboard_state {
     int refresh_now;
     cui_tone notice_tone;
     const char *notice;
+    char error_notice[MW_UI_NOTICE_MAX];
 } dashboard_state;
 
 #endif /* MW_UI_STATE_H */

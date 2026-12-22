@@ -295,15 +295,24 @@ static void dash_control_done(cui_ctx *ui, dashboard_state *dashboard,
     (void)ui;
     (void)socket_path;
     if (kind == DASH_PAUSE) {
-        dashboard->notice = rc > 0 ? NULL : text.action_failed;
+        dashboard->notice = rc > 0 ? NULL
+            : daemon_client_error_into(dashboard->error_notice,
+                                       sizeof dashboard->error_notice,
+                                       text.action_failed);
         dashboard->notice_tone = rc > 0 ? CUI_TONE_WARNING : CUI_TONE_DANGER;
         dashboard->pause_dialog = 0;
     } else if (kind == DASH_RESUME) {
-        dashboard->notice = rc > 0 ? text.resume_notice : text.action_failed;
+        dashboard->notice = rc > 0 ? text.resume_notice
+            : daemon_client_error_into(dashboard->error_notice,
+                                       sizeof dashboard->error_notice,
+                                       text.action_failed);
         dashboard->notice_tone = rc > 0 ? CUI_TONE_INFO : CUI_TONE_DANGER;
         dashboard->resume_dialog = 0;
     } else {
-        dashboard->notice = rc > 0 ? NULL : text.action_failed;
+        dashboard->notice = rc > 0 ? NULL
+            : daemon_client_error_into(dashboard->error_notice,
+                                       sizeof dashboard->error_notice,
+                                       text.action_failed);
         dashboard->notice_tone = CUI_TONE_DANGER;
     }
     dashboard->refresh_now = 1;

@@ -249,6 +249,7 @@ static int log_has(const char *path, const char *needle)
 
 static int test_action_rc;
 static int test_action_done_called;
+static char test_action_error[512];
 
 static int test_action_worker(const char *socket_path, void *arg)
 {
@@ -266,6 +267,12 @@ static void test_action_done(cui_ctx *ui, dashboard_state *d, int rc,
     (void)socket_path;
     test_action_rc = rc;
     test_action_done_called++;
+    {
+        const char *err = daemon_client_error_notice();
+
+        (void)snprintf(test_action_error, sizeof test_action_error, "%s",
+                       err ? err : "");
+    }
 }
 
 static int test_mutate_seen;
@@ -320,6 +327,46 @@ int main(void)
     fake_daemon fake;
     char missing[512];
     char log_path[512];
+
+    /* D6: every wire error code maps to plain-language text + a fix. */
+    {
+        static const char *const codes[] = {
+            MW_IPC_CODE_FAILED, MW_IPC_CODE_BAD_REQUEST,
+            MW_IPC_CODE_MISSING_CMD, MW_IPC_CODE_UNKNOWN_COMMAND,
+            MW_IPC_CODE_TOO_MANY_SUBSCRIBERS, MW_IPC_CODE_VERSION_MISMATCH,
+            MW_IPC_CODE_DAEMON_UNREACHABLE, MW_IPC_CODE_DAEMON_NO_ANSWER,
+            MW_IPC_CODE_BAD_REPLY, MW_IPC_CODE_INVALID_MESSAGE,
+            MW_IPC_CODE_COMMAND_NOT_ALLOWED
+        };
+        size_t ci;
+
+        for (ci = 0; ci < sizeof codes / sizeof codes[0]; ci++) {
+            const char *txt = daemon_client_explain_error(codes[ci], "detail");
+
+            CHECK(txt != NULL && strstr(txt, "Fix:") != NULL);
+            CHECK(strstr(txt, "operation failed") == NULL);
+        }
+        CHECK(strstr(daemon_client_explain_error(
+                         MW_IPC_CODE_FAILED,
+                         "profile is still used by a rule or app"),
+                     "Change or delete") != NULL);
+        {
+            char b1[384], b2[384];
+            const char *s1 = daemon_client_format_error(
+                MW_IPC_CODE_FAILED, "profile is still used by a rule or app",
+                b1, sizeof b1, "fallback1");
+            const char *s2 = daemon_client_format_error(
+                MW_IPC_CODE_FAILED, "missing profiles", b2, sizeof b2,
+                "fallback2");
+
+            CHECK(s1 == b1 && s2 == b2);
+            CHECK(strstr(b1, "still used by a rule") != NULL);
+            CHECK(strstr(b2, "profile list is missing") != NULL);
+            CHECK(strcmp(daemon_client_format_error(
+                             MW_IPC_CODE_FAILED, "", b1, sizeof b1,
+                             "fallback"), "fallback") == 0);
+        }
+    }
 
     (void)snprintf(missing, sizeof missing, "%s/ui-conn-missing-%ld.sock",
                    MW_TEST_TMP_DIR, (long)getpid());
@@ -713,6 +760,8 @@ int main(void)
         elapsed = mono_secs() - t0;
         CHECK(test_action_done_called == 2);
         CHECK(test_action_rc == -1);
+        CHECK(strstr(test_action_error, "unsupported") != NULL);
+        CHECK(strstr(test_action_error, "Fix:") != NULL);
         CHECK(elapsed >= 0.35 && elapsed < 2.5);
         CHECK(ui_action_busy() == 0);
         ui_action_set_async(0);

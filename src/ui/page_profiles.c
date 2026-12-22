@@ -109,8 +109,11 @@ static void profiles_save_done(cui_ctx *ui, dashboard_state *dashboard,
             (void)read_profiles(socket_path, profiles);
         }
     } else {
-        profiles->notice =
-            rc < 0 ? text.profiles_invalid : text.profiles_unavailable;
+        profiles->notice = rc < 0
+            ? daemon_client_error_into(profiles->error_notice,
+                                       sizeof profiles->error_notice,
+                                       text.profiles_invalid)
+            : text.profiles_unavailable;
         profiles->notice_tone = CUI_TONE_DANGER;
     }
 }

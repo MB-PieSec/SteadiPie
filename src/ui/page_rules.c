@@ -111,8 +111,11 @@ static void rules_save_done(cui_ctx *ui, dashboard_state *dashboard, int rc,
             (void)read_rules(socket_path, rules);
         }
     } else {
-        rules->notice =
-            rc < 0 ? text.rules_invalid : text.rules_unavailable;
+        rules->notice = rc < 0
+            ? daemon_client_error_into(rules->error_notice,
+                                       sizeof rules->error_notice,
+                                       text.rules_invalid)
+            : text.rules_unavailable;
         rules->notice_tone = CUI_TONE_DANGER;
     }
 }

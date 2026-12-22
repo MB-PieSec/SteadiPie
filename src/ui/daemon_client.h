@@ -40,6 +40,21 @@ int ui_action_submit(cui_ctx *ui, dashboard_state *d,
                      ui_action_done_fn done);
 void ui_action_poll(cui_ctx *ui, dashboard_state *d);
 
+/* D6: daemon error replies are preserved as code/detail and explained in
+ * plain language with a suggested fix for UI notices. */
+const char *daemon_client_explain_error(const char *code, const char *message);
+const char *daemon_client_error_notice(void);
+/* Formats into caller-owned storage so notices do not alias a shared
+ * buffer; returns fallback when there is no daemon error to explain. */
+const char *daemon_client_error_into(char *buf, size_t cap,
+                                     const char *fallback);
+const char *daemon_client_format_error(const char *code, const char *message,
+                                       char *buf, size_t cap,
+                                       const char *fallback);
+const char *daemon_client_last_reply_code(void);
+const char *daemon_client_last_reply_message(void);
+void daemon_client_clear_error_reply(void);
+
 int read_status(const char *socket_path, mw_json_obj *status);
 int read_hello(const char *socket_path, char *daemon_version, size_t cap);
 /* D4: 1 when status.flag_overrides names exactly this CLI flag. */

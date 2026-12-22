@@ -221,8 +221,11 @@ static void apps_save_done(cui_ctx *ui, dashboard_state *dashboard, int rc,
             (void)read_apps(socket_path, apps);
         }
     } else {
-        apps->notice =
-            rc < 0 ? text.apps_invalid : text.apps_unavailable;
+        apps->notice = rc < 0
+            ? daemon_client_error_into(apps->error_notice,
+                                       sizeof apps->error_notice,
+                                       text.apps_invalid)
+            : text.apps_unavailable;
         apps->notice_tone = CUI_TONE_DANGER;
     }
 }

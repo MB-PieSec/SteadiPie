@@ -153,7 +153,11 @@ static void browser_mode_done(cui_ctx *ui, dashboard_state *dashboard,
             (void)read_browser_status(socket_path, browser);
         }
     } else {
-        browser->notice = text.browser_unavailable;
+        browser->notice = rc < 0
+            ? daemon_client_error_into(browser->error_notice,
+                                       sizeof browser->error_notice,
+                                       text.browser_unavailable)
+            : text.browser_unavailable;
         browser->notice_tone = CUI_TONE_DANGER;
     }
 }
