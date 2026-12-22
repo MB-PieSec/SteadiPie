@@ -6856,7 +6856,10 @@ int main(int argc, char **argv)
         }
     }
 
-    if (d.ks_enabled) {
+    /* Always open the firewall backend so the UI can arm/disarm without a
+     * restart; a fresh service start still installs no rules while disarmed
+     * (TD4). */
+    {
         mw_err fw_rc = mw_fw_open(d.fw_backend, &d.fw);
 
         if (fw_rc != MW_OK) {
