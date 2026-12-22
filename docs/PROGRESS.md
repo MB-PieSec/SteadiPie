@@ -192,7 +192,7 @@ Defined by `TestPhase.md` (process authority for this phase). Reports go to `bug
 | D10  | Final acceptance run                                                    | pending     |
 | E1   | Dead-code removal                                                       | pending     |
 | E2   | Duplication and consistency cleanup                                     | confirmed   |
-| E3   | Stricter compile checks                                                 | pending     |
+| E3   | Stricter compile checks                                                 | confirmed   |
 | E4   | Privilege reduction                                                     | confirmed |
 | E5   | Release-build checks                                                    | confirmed   |
 | F1   | Documentation sync                                                      | pending     |

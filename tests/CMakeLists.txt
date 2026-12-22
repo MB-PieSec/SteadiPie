@@ -26,8 +26,9 @@ add_library(mw_test_durability_preload SHARED durability_preload.c)
 set_target_properties(mw_test_durability_preload PROPERTIES
     PREFIX "" OUTPUT_NAME "mw_test_durability_preload")
 target_compile_options(mw_test_durability_preload PRIVATE
-    -Wall -Wextra -Wpedantic -Werror -fPIC
-    -fstack-protector-strong -D_FORTIFY_SOURCE=2)
+    -Wall -Wextra -Wpedantic -Werror
+    -Wformat=2 -Wno-format-nonliteral -Wundef -Wstrict-prototypes
+    -fPIC -fstack-protector-strong -D_FORTIFY_SOURCE=2)
 target_link_options(mw_test_durability_preload PRIVATE -Wl,-z,relro -Wl,-z,now)
 target_link_libraries(mw_test_durability_preload PRIVATE ${CMAKE_DL_LIBS})
 
@@ -200,8 +201,9 @@ add_library(mw_test_fail_dir_fsync SHARED fail_dir_fsync_preload.c)
 set_target_properties(mw_test_fail_dir_fsync PROPERTIES
     PREFIX "" OUTPUT_NAME "mw_test_fail_dir_fsync")
 target_compile_options(mw_test_fail_dir_fsync PRIVATE
-    -Wall -Wextra -Wpedantic -Werror -fPIC
-    -fstack-protector-strong -D_FORTIFY_SOURCE=2)
+    -Wall -Wextra -Wpedantic -Werror
+    -Wformat=2 -Wno-format-nonliteral -Wundef -Wstrict-prototypes
+    -fPIC -fstack-protector-strong -D_FORTIFY_SOURCE=2)
 target_link_options(mw_test_fail_dir_fsync PRIVATE -Wl,-z,relro -Wl,-z,now)
 target_link_libraries(mw_test_fail_dir_fsync PRIVATE ${CMAKE_DL_LIBS})
 

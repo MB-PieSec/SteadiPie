@@ -58,9 +58,13 @@ set_property(CACHE MW_SANITIZER PROPERTY STRINGS address thread none)
 
 # AGENTS.md §8 hardening. An INTERFACE target keeps these on our code only:
 # third-party code (CUI) must not inherit -Werror or -Wpedantic.
+# E3 evaluated -Wshadow (87 hits, many pre-existing/UI) and -Wconversion
+# (widespread including sign-conversion) as not yet practical; the listed
+# extra warnings are clean across our targets and tests.
 add_library(mw_hardening INTERFACE)
 target_compile_options(mw_hardening INTERFACE
     -Wall -Wextra -Wpedantic -Werror
+    -Wformat=2 -Wno-format-nonliteral -Wundef -Wstrict-prototypes
     -fstack-protector-strong
     -D_FORTIFY_SOURCE=2
     -fPIE
