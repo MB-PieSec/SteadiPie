@@ -114,9 +114,12 @@ pass it.)
   is loopback accept; daemon mark accept; configured exempt interfaces accept;
   pinned endpoints accept (tcp and udp); DNS-takeover udp/tcp 53 and 853 drops
   when enabled; compiled user cgroup block/direct statements; IPv4
-  tunnel-interface accept over the recognized patterns (`tun*`, `wg*`, `ppp*`,
-  `tap*`, `ipsec*`, `vti*`, `gre*`, `sit*`, `nordlynx*`, `tailscale*`,
-  `utun*`, `zt*`); IPv6 tunnel-interface accept only when
+  tunnel-interface accept over kernel link kinds `tun`, `wireguard`, `vti`,
+  `gre`, `sit`, `ip6tnl`, `ipip` (covering custom-named TUN/WireGuard/tunnel
+  devices such as xray/sing-box `throne-tun`) and the recognized name patterns
+  (`tun*`, `wg*`, `ppp*`, `tap*`, `ipsec*`, `vti*`, `gre*`, `sit*`,
+  `nordlynx*`, `tailscale*`, `utun*`, `zt*`); IPv6 tunnel-interface accept
+  only when
   `--allow-ipv6-tunnel` is enabled; optional LAN ranges; and a final IPv6 drop.
 - DNS-takeover drops precede user cgroup rules, so a `direct` cgroup accept
   cannot bypass them.

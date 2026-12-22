@@ -6,6 +6,7 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <linux/if_addr.h>
+#include <linux/if_link.h>
 #include <linux/netlink.h>
 #include <linux/rtnetlink.h>
 #include <net/if.h>
@@ -13,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 #define MW_NETMON_BUF 8192
@@ -35,6 +37,113 @@ static int has_prefix(const char *name, const char *prefix)
     return strncmp(name, prefix, strlen(prefix)) == 0;
 }
 
+static int has_suffix(const char *name, const char *suffix)
+{
+    size_t n = strlen(name);
+    size_t s = strlen(suffix);
+
+    return n >= s && strcmp(name + n - s, suffix) == 0;
+}
+
+int mw_iface_link_kind_is_tunnel(const char *kind)
+{
+    static const char *const kinds[] = {
+        "tun", "wireguard", "vti", "gre", "sit", "ip6tnl", "ipip"
+    };
+    size_t i;
+
+    if (!kind)
+        return 0;
+    for (i = 0; i < sizeof kinds / sizeof kinds[0]; i++) {
+        if (strcmp(kind, kinds[i]) == 0)
+            return 1;
+    }
+    return 0;
+}
+
+/* Queries the kernel link kind so custom interface names (for example
+ * throne-tun from xray/sing-box or vpn0 for WireGuard) classify as tunnels
+ * without trusting a name prefix. Best effort: on any error fall back to the
+ * name patterns. */
+static int iface_link_kind_is_tunnel(const char *name)
+{
+    struct {
+        struct nlmsghdr nlh;
+        struct ifinfomsg ifm;
+    } req;
+    char buf[4096];
+    struct sockaddr_nl sa;
+    struct timeval tv = { 0, 200000 };
+    struct nlmsghdr *nh;
+    ssize_t n;
+    unsigned idx;
+    int fd;
+    int found = 0;
+
+    idx = if_nametoindex(name);
+    if (idx == 0)
+        return 0;
+    fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_ROUTE);
+    if (fd < 0)
+        return 0;
+    (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+    memset(&sa, 0, sizeof sa);
+    sa.nl_family = AF_NETLINK;
+    memset(&req, 0, sizeof req);
+    req.nlh.nlmsg_len = NLMSG_LENGTH(sizeof req.ifm);
+    req.nlh.nlmsg_type = RTM_GETLINK;
+    req.nlh.nlmsg_flags = NLM_F_REQUEST;
+    req.nlh.nlmsg_seq = 1;
+    req.ifm.ifi_family = AF_UNSPEC;
+    req.ifm.ifi_index = (int)idx;
+    if (sendto(fd, &req, req.nlh.nlmsg_len, 0,
+               (struct sockaddr *)&sa, sizeof sa) < 0) {
+        (void)close(fd);
+        return 0;
+    }
+    n = recv(fd, buf, sizeof buf, 0);
+    (void)close(fd);
+    if (n <= 0)
+        return 0;
+    for (nh = (struct nlmsghdr *)buf; NLMSG_OK(nh, (unsigned)n);
+         nh = NLMSG_NEXT(nh, n)) {
+        struct ifinfomsg *ifm;
+        struct rtattr *rta;
+        int alen;
+
+        if (nh->nlmsg_type != RTM_NEWLINK)
+            continue;
+        if (nh->nlmsg_len < NLMSG_LENGTH(sizeof *ifm))
+            break;
+        ifm = NLMSG_DATA(nh);
+        alen = (int)(nh->nlmsg_len - NLMSG_LENGTH(sizeof *ifm));
+        rta = (struct rtattr *)((char *)ifm + NLMSG_ALIGN(sizeof *ifm));
+        for (; RTA_OK(rta, alen); rta = RTA_NEXT(rta, alen)) {
+            struct rtattr *li;
+            int llen;
+
+            if (rta->rta_type != IFLA_LINKINFO)
+                continue;
+            llen = (int)RTA_PAYLOAD(rta);
+            for (li = RTA_DATA(rta); RTA_OK(li, llen);
+                 li = RTA_NEXT(li, llen)) {
+                if (li->rta_type == IFLA_INFO_KIND) {
+                    char kind[32];
+                    size_t klen = RTA_PAYLOAD(li);
+
+                    if (klen >= sizeof kind)
+                        klen = sizeof kind - 1;
+                    memcpy(kind, RTA_DATA(li), klen);
+                    kind[klen] = '\0';
+                    if (mw_iface_link_kind_is_tunnel(kind))
+                        found = 1;
+                }
+            }
+        }
+    }
+    return found;
+}
+
 mw_iface_kind mw_iface_classify(const char *name)
 {
     size_t i;
@@ -45,6 +154,9 @@ mw_iface_kind mw_iface_classify(const char *name)
         if (has_prefix(name, tunnel_prefixes[i]))
             return MW_IFACE_TUNNEL;
     }
+    if (has_suffix(name, "-tun") || has_suffix(name, "_tun") ||
+        iface_link_kind_is_tunnel(name))
+        return MW_IFACE_TUNNEL;
     for (i = 0; i < sizeof physical_prefixes / sizeof physical_prefixes[0];
          i++) {
         if (has_prefix(name, physical_prefixes[i]))

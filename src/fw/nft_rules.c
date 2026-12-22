@@ -166,6 +166,13 @@ static const char mw_nft_tunnel_oifnames[] =
     "\"tun*\", \"wg*\", \"ppp*\", \"tap*\", \"ipsec*\", \"vti*\", \"gre*\","
     " \"sit*\", \"nordlynx*\", \"tailscale*\", \"utun*\", \"zt*\"";
 
+/* Kernel link kinds for TUN/TAP and WireGuard devices. Unlike the name
+ * patterns this also admits custom-named interfaces created by xray/
+ * sing-box/Throne and similar tools. */
+static const char mw_nft_tunnel_oifkinds[] =
+    "\"tun\", \"wireguard\", \"vti\", \"gre\", \"sit\", \"ip6tnl\","
+    " \"ipip\"";
+
 mw_err mw_nft_ruleset(const mw_nft_config *cfg, char *out, size_t cap)
 {
     struct out o;
@@ -233,6 +240,9 @@ mw_err mw_nft_ruleset(const mw_nft_config *cfg, char *out, size_t cap)
     }
 
     if (cfg->ipv6_allow_tunnel) {
+        put(&o, "        meta nfproto ipv6 meta oifkind { ");
+        put(&o, mw_nft_tunnel_oifkinds);
+        put(&o, " } accept\n");
         put(&o, "        meta nfproto ipv6 oifname { ");
         put(&o, mw_nft_tunnel_oifnames);
         put(&o, " } accept\n");
@@ -695,10 +705,16 @@ mw_err mw_nft_ruleset_armed(const mw_nft_config *cfg, const char *lines,
     /* Unlike the blocked ruleset, ARMED_OK generally trusts the recognized
      * tunnel interface: this is what keeps ordinary use working while
      * armed. IPv6 over the tunnel stays gated by ipv6_allow_tunnel. */
+    put(&o, "        meta nfproto ipv4 meta oifkind { ");
+    put(&o, mw_nft_tunnel_oifkinds);
+    put(&o, " } accept\n");
     put(&o, "        meta nfproto ipv4 oifname { ");
     put(&o, mw_nft_tunnel_oifnames);
     put(&o, " } accept\n");
     if (cfg->ipv6_allow_tunnel) {
+        put(&o, "        meta nfproto ipv6 meta oifkind { ");
+        put(&o, mw_nft_tunnel_oifkinds);
+        put(&o, " } accept\n");
         put(&o, "        meta nfproto ipv6 oifname { ");
         put(&o, mw_nft_tunnel_oifnames);
         put(&o, " } accept\n");

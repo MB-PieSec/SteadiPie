@@ -241,9 +241,11 @@ steadipie-daemon --dns-listen 127.0.0.1:53 --dns-upstream 203.0.113.9:53 \
   `MW_ERR_IO` for a retry. `dns-restore --help|-h` prints usage and exits 0.
 - `--allow-ipv6-tunnel` is a kill-switch firewall option for IPv6-capable VPNs.
   By default the blocked ruleset drops every IPv6 packet. The opt-in adds
-  interface-name globs for `tun*`, `wg*`, `ppp*`, `tap*`, and the common Linux
-  tunnel prefixes, so IPv6 is accepted only on an output interface matching a
-  tunnel name. Unrecognized virtual interfaces are not allowed until a future
+  kernel link kinds `tun`, `wireguard`, `vti`, `gre`, `sit`, `ip6tnl`, `ipip`
+  and interface-name globs for `tun*`, `wg*`, `ppp*`, `tap*`, and the common
+  Linux tunnel prefixes, so IPv6 is accepted only on an output interface
+  matching a tunnel kind or name. Other
+  unrecognized virtual interfaces are not allowed until a future
   interface configuration task.
 - `--resolvconf PATH` points and restores another file instead. It exists for
   containers and the integration test; the default is the only one the system

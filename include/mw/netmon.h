@@ -18,9 +18,14 @@ typedef struct mw_iface {
     mw_iface_kind kind;
 } mw_iface;
 
-/* Name-based heuristic. Linux interface names are the only portable signal we
- * have here; flags and peer information need the kernel driver. */
+/* Classifies an interface by its kernel rtnetlink link kind (when
+ * available), then name prefixes/suffixes as fallback. Custom-named
+ * TUN/TAP/WireGuard/tunnel devices are tunnels. */
 mw_iface_kind mw_iface_classify(const char *name);
+
+/* True for kernel rtnetlink link kinds that are tunnels (tun/tap, wireguard,
+ * vti, gre, sit, ip6tnl, ipip). Exposed for unit tests. */
+int mw_iface_link_kind_is_tunnel(const char *kind);
 
 /* Snapshot of the current interfaces. Caller frees with mw_iface_list_free. */
 mw_err mw_iface_list(mw_iface **out, size_t *count);

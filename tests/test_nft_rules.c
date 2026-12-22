@@ -92,6 +92,7 @@ int main(void)
 
     cfg.ipv6_allow_tunnel = 1;
     MW_CHECK(mw_nft_ruleset(&cfg, out, sizeof out) == MW_OK);
+    expect(out, "meta nfproto ipv6 meta oifkind { \"tun\", \"wireguard\", \"vti\", \"gre\", \"sit\", \"ip6tnl\", \"ipip\" } accept");
     expect(out, "meta nfproto ipv6 oifname { \"tun*\", \"wg*\"");
     expect(out, "\"tailscale*\", \"utun*\", \"zt*\" } accept");
 
@@ -141,6 +142,7 @@ int main(void)
                  " policy drop;\n"
                  "        oifname \"lo\" accept\n"
                  "        meta mark 0x4d570001 accept\n"
+                 "        meta nfproto ipv4 meta oifkind { \"tun\", \"wireguard\", \"vti\", \"gre\", \"sit\", \"ip6tnl\", \"ipip\" } accept\n"
                  "        meta nfproto ipv4 oifname { \"tun*\", \"wg*\","
                  " \"ppp*\", \"tap*\", \"ipsec*\", \"vti*\","
                  " \"gre*\", \"sit*\", \"nordlynx*\","
@@ -150,6 +152,7 @@ int main(void)
                  "}\n");
     MW_CHECK(strstr(out, "policy accept") == NULL);
     MW_CHECK(strstr(out, "meta nfproto ipv6 oifname") == NULL);
+    MW_CHECK(strstr(out, "meta nfproto ipv6 meta oifkind") == NULL);
 
     /* Armed baseline combined golden: pins, DNS drops, user rules, tunnel
      * pass-through, LAN and final IPv6 drop in first-match order. */
@@ -190,10 +193,12 @@ int main(void)
                  "        udp dport 853 drop\n"
                  "        tcp dport 853 drop\n"
                  "        socket cgroupv2 level 2 \"a/b\" drop\n"
+                 "        meta nfproto ipv4 meta oifkind { \"tun\", \"wireguard\", \"vti\", \"gre\", \"sit\", \"ip6tnl\", \"ipip\" } accept\n"
                  "        meta nfproto ipv4 oifname { \"tun*\", \"wg*\","
                  " \"ppp*\", \"tap*\", \"ipsec*\", \"vti*\","
                  " \"gre*\", \"sit*\", \"nordlynx*\","
                  " \"tailscale*\", \"utun*\", \"zt*\" } accept\n"
+                 "        meta nfproto ipv6 meta oifkind { \"tun\", \"wireguard\", \"vti\", \"gre\", \"sit\", \"ip6tnl\", \"ipip\" } accept\n"
                  "        meta nfproto ipv6 oifname { \"tun*\", \"wg*\","
                  " \"ppp*\", \"tap*\", \"ipsec*\", \"vti*\","
                  " \"gre*\", \"sit*\", \"nordlynx*\","
@@ -219,8 +224,10 @@ int main(void)
                  "meta nfproto ipv4 socket cgroupv2 level 2 \"a/b\" accept");
     expect_order(out, "meta nfproto ipv4 socket cgroupv2 level 2 \"a/b\" accept",
                  "meta nfproto ipv4 oifname");
+    expect(out, "meta nfproto ipv4 meta oifkind");
     expect(out, "meta nfproto ipv4 oifname");
     MW_CHECK(strstr(out, "meta nfproto ipv6 oifname") == NULL);
+    MW_CHECK(strstr(out, "meta nfproto ipv6 meta oifkind") == NULL);
 
     /* User statements are passed through verbatim (caller compiles them);
      * bad arguments/names/ranges/caps fail like the blocked ruleset. */
@@ -265,6 +272,8 @@ int main(void)
     expect_order(out, "ip daddr 10.10.0.4 udp dport 853 accept",
                  "tcp dport 853 drop");
     expect_order(out, "ip6 daddr { fc00::/7, fe80::/10 } accept",
+                 "meta nfproto ipv6 drop");
+    expect_order(out, "meta nfproto ipv6 meta oifkind { \"tun\", \"wireguard\", \"vti\", \"gre\", \"sit\", \"ip6tnl\", \"ipip\" }",
                  "meta nfproto ipv6 drop");
     expect_order(out, "meta nfproto ipv6 oifname { \"tun*\"",
                  "meta nfproto ipv6 drop");
@@ -358,6 +367,7 @@ int main(void)
                  "        tcp dport 53 drop\n"
                  "        udp dport 853 drop\n"
                  "        tcp dport 853 drop\n"
+                 "        meta nfproto ipv6 meta oifkind { \"tun\", \"wireguard\", \"vti\", \"gre\", \"sit\", \"ip6tnl\", \"ipip\" } accept\n"
                  "        meta nfproto ipv6 oifname { \"tun*\", \"wg*\","
                  " \"ppp*\", \"tap*\", \"ipsec*\", \"vti*\","
                  " \"gre*\", \"sit*\", \"nordlynx*\","

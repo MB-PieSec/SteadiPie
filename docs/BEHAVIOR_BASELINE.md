@@ -336,8 +336,10 @@ recorded in older notes is intentionally superseded. Output policy is `drop`;
 first-match order is loopback accept, daemon mark accept, configured exempt
 interfaces, pinned endpoints (tcp+udp), DNS-takeover udp/tcp 53 and 853 drops
 when enabled, compiled user cgroup block/direct statements, IPv4
-tunnel-interface accept over the recognized patterns, IPv6 tunnel-interface
-accept only with `ipv6_allow_tunnel`, optional LAN, final IPv6 drop.
+tunnel-interface accept over kernel link kinds `tun`, `wireguard`, `vti`,
+`gre`, `sit`, `ip6tnl`, `ipip` and the recognized patterns, IPv6
+tunnel-interface accept only with
+`ipv6_allow_tunnel`, optional LAN, final IPv6 drop.
 DNS-takeover drops precede user cgroup rules so a `direct` cgroup accept
 cannot bypass them. `target_for_controller` returns the armed-baseline target
 for `ARMED_OK` even with empty user rules; `rules_applied` is 1 in `ARMED_OK`

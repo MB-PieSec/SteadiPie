@@ -105,9 +105,11 @@ public IP. It does not change the IP; it aligns everything around it.
   over generic netlink with a bounded 500 ms deadline; a missing family/error/
   timeout/non-WireGuard tunnel fails closed, and gateway-less peer matching is
   capped at four endpoints. What this does not cover: the baseline trusts
-  recognized tunnel interface name patterns, so an unintended local interface
-  with such a name can pass IPv4; pins gate VPN reconnection, not that tunnel
-  pass-through; and `steadipiectl disarm` remains a local root recovery action.
+  kernel TUN/TAP/WireGuard/tunnel link kinds (`meta oifkind`) and recognized
+  tunnel interface name patterns, so an unintended local tunnel device or
+  name-matching interface can pass IPv4; pins gate VPN reconnection, not that
+  tunnel pass-through; and `steadipiectl disarm` remains a local root recovery
+  action.
 - DNS answers for the daemon's endpoint hostnames are untrusted. They are used
   only to pick an address; TLS still verifies the peer and hostname, so a
   forged answer makes the check fail rather than trusting the wrong server.
