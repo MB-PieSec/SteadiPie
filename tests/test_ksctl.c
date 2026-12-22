@@ -625,6 +625,15 @@ int main(void)
             MW_CHECK(mw_ksctl_rules_applied(&ctl) == 1);
             MW_CHECK(ctl.resync_pending == 0);
         }
+        /* Successful DNS-takeover enable in healthy ARMED_OK keeps the
+         * persistent baseline and adds the 53/853 drops (BUG-143). */
+        rec.fail_applies = 0;
+        MW_CHECK(mw_ksctl_set_config(&ctl, &rc) == MW_OK);
+        MW_CHECK(strstr(rec.last, "armed-baseline") != NULL);
+        MW_CHECK(strstr(rec.last, "udp dport 53 drop") != NULL);
+        MW_CHECK(strstr(rec.last, "tcp dport 53 drop") != NULL);
+        MW_CHECK(strstr(rec.last, "udp dport 853 drop") != NULL);
+        MW_CHECK(strstr(rec.last, "tcp dport 853 drop") != NULL);
         rec.fail_applies = 2;
         MW_CHECK(mw_ksctl_set_config(&ctl, &rc) == MW_ERR_IO);
         MW_CHECK(ctl.resync_pending == 1);
@@ -1705,8 +1714,9 @@ int main(void)
     /* BUG-139 Fix-X: dedicated gateway-pin gating tests. config()'s one pin
      * is 203.0.113.9:51820 (see gw_match_pin() above); these cases exercise
      * the gating itself directly instead of relying on the
-     * regression-preservation helper. The fourth case (BUG-145, Fix-Y)
-     * covers a gateway-less tunnel route (empty gw.address). */
+     * regression-preservation helper. The BUG-145/147 cases cover a
+     * gateway-less tunnel route (empty gw.address) verified against the
+     * kernel WireGuard peer endpoint(s). */
     {
         mw_ksctl gctl = {0};
         mw_fw_backend *gfw = NULL;
@@ -1763,15 +1773,17 @@ int main(void)
         MW_CHECK(fw_armed(gfw) == 1);
         mw_fw_close(gfw);
 
-        /* BUG-145, Fix-Y: a known, gateway-less tunnel default route
-         * (empty gw.address, e.g. WireGuard's `dev wg0`) is treated as
-         * satisfied by the configured pin and arms -- unlike the real
-         * mismatch and unknown-gateway cases above, which both stay
-         * blocked. */
+        /* BUG-147: a known, gateway-less tunnel default route (empty
+         * gw.address, e.g. WireGuard's `dev wg0`) must verify every
+         * configured pin against the tunnel's actual peer endpoint(s) read
+         * from the kernel by gwmon. A matching endpoint arms. */
         MW_CHECK(mw_fw_open("mock", &gfw) == MW_OK);
         MW_CHECK(mw_ksctl_init(&gctl, gfw, &cfg, &expected, 0) == MW_OK);
         memset(&ggw, 0, sizeof ggw);
         ggw.known = 1; /* ggw.gw stays zeroed: gateway-less tunnel route */
+        ggw.peers.count = 1;
+        ggw.peers.peers[0].ip = ip_of("203.0.113.9");
+        ggw.peers.peers[0].port = 51820;
         mw_ksctl_set_gateway(&gctl, &ggw);
         MW_CHECK(mw_ksctl_observe(&gctl, &expected, 903, &gres) == MW_OK);
         MW_CHECK(mw_ksctl_state(&gctl) == MW_KS_ARMED_OK);
@@ -1780,6 +1792,122 @@ int main(void)
         MW_CHECK(mw_ksctl_pin_blocked(&gctl) == 0);
         MW_CHECK(fw_armed(gfw) == 1);
         mw_fw_close(gfw);
+
+        /* A different actual peer endpoint stays blocked (lab group 3). */
+        MW_CHECK(mw_fw_open("mock", &gfw) == MW_OK);
+        MW_CHECK(mw_ksctl_init(&gctl, gfw, &cfg, &expected, 0) == MW_OK);
+        memset(&ggw, 0, sizeof ggw);
+        ggw.known = 1;
+        ggw.peers.count = 1;
+        ggw.peers.peers[0].ip = ip_of("10.30.0.1");
+        ggw.peers.peers[0].port = 51820;
+        mw_ksctl_set_gateway(&gctl, &ggw);
+        MW_CHECK(mw_ksctl_observe(&gctl, &expected, 904, &gres) == MW_OK);
+        MW_CHECK(mw_ksctl_state(&gctl) == MW_KS_BLOCKED_IP_CHANGED);
+        MW_CHECK(mw_ksctl_applied(&gctl) == 1);
+        MW_CHECK(mw_ksctl_pin_blocked(&gctl) == 1);
+        MW_CHECK(fw_armed(gfw) == 1);
+        mw_fw_close(gfw);
+
+        /* No peer endpoint could be read (non-WireGuard tunnel or query
+         * failure): unverifiable gateway-less route fails closed. */
+        MW_CHECK(mw_fw_open("mock", &gfw) == MW_OK);
+        MW_CHECK(mw_ksctl_init(&gctl, gfw, &cfg, &expected, 0) == MW_OK);
+        memset(&ggw, 0, sizeof ggw);
+        ggw.known = 1;
+        mw_ksctl_set_gateway(&gctl, &ggw);
+        MW_CHECK(mw_ksctl_observe(&gctl, &expected, 905, &gres) == MW_OK);
+        MW_CHECK(mw_ksctl_state(&gctl) == MW_KS_BLOCKED_IP_CHANGED);
+        MW_CHECK(mw_ksctl_applied(&gctl) == 1);
+        MW_CHECK(mw_ksctl_pin_blocked(&gctl) == 1);
+        MW_CHECK(fw_armed(gfw) == 1);
+        mw_fw_close(gfw);
+
+        /* Same peer IP on a different port does not verify the pin. */
+        MW_CHECK(mw_fw_open("mock", &gfw) == MW_OK);
+        MW_CHECK(mw_ksctl_init(&gctl, gfw, &cfg, &expected, 0) == MW_OK);
+        memset(&ggw, 0, sizeof ggw);
+        ggw.known = 1;
+        ggw.peers.count = 1;
+        ggw.peers.peers[0].ip = ip_of("203.0.113.9");
+        ggw.peers.peers[0].port = 51821;
+        mw_ksctl_set_gateway(&gctl, &ggw);
+        MW_CHECK(mw_ksctl_observe(&gctl, &expected, 906, &gres) == MW_OK);
+        MW_CHECK(mw_ksctl_state(&gctl) == MW_KS_BLOCKED_IP_CHANGED);
+        MW_CHECK(mw_ksctl_pin_blocked(&gctl) == 1);
+        MW_CHECK(fw_armed(gfw) == 1);
+        mw_fw_close(gfw);
+
+        /* Every configured pin must be verified against a peer endpoint: an
+         * extra unreachable pin blocks arming even when another pin matches
+         * (lab group 3 starts with its base pin plus the mismatched pin). */
+        {
+            mw_nft_config multi;
+
+            memset(&multi, 0, sizeof multi);
+            MW_CHECK(mw_nft_pin_parse("203.0.113.9:51820",
+                                      &multi.pins[0]) == MW_OK);
+            MW_CHECK(mw_nft_pin_parse("203.0.113.10:51820",
+                                      &multi.pins[1]) == MW_OK);
+            multi.pin_count = 2;
+            memset(&ggw, 0, sizeof ggw);
+            ggw.known = 1;
+            ggw.peers.count = 2;
+            ggw.peers.peers[0].ip = ip_of("203.0.113.9");
+            ggw.peers.peers[0].port = 51820;
+            ggw.peers.peers[1].ip = ip_of("203.0.113.10");
+            ggw.peers.peers[1].port = 51820;
+
+            MW_CHECK(mw_fw_open("mock", &gfw) == MW_OK);
+            MW_CHECK(mw_ksctl_init(&gctl, gfw, &multi, &expected, 0) ==
+                     MW_OK);
+            mw_ksctl_set_gateway(&gctl, &ggw);
+            MW_CHECK(mw_ksctl_observe(&gctl, &expected, 907, &gres) ==
+                     MW_OK);
+            MW_CHECK(mw_ksctl_state(&gctl) == MW_KS_ARMED_OK);
+            MW_CHECK(mw_ksctl_pin_blocked(&gctl) == 0);
+            MW_CHECK(fw_armed(gfw) == 1);
+            mw_fw_close(gfw);
+
+            ggw.peers.count = 1; /* second pin unverified */
+            MW_CHECK(mw_fw_open("mock", &gfw) == MW_OK);
+            MW_CHECK(mw_ksctl_init(&gctl, gfw, &multi, &expected, 0) ==
+                     MW_OK);
+            mw_ksctl_set_gateway(&gctl, &ggw);
+            MW_CHECK(mw_ksctl_observe(&gctl, &expected, 908, &gres) ==
+                     MW_OK);
+            MW_CHECK(mw_ksctl_state(&gctl) == MW_KS_BLOCKED_IP_CHANGED);
+            MW_CHECK(mw_ksctl_pin_blocked(&gctl) == 1);
+            MW_CHECK(fw_armed(gfw) == 1);
+            mw_fw_close(gfw);
+        }
+
+        /* A valid noncanonical IPv6 pin (uppercase/zero-padded) matches the
+         * canonical endpoint text produced by inet_ntop. */
+        {
+            mw_nft_config v6cfg;
+
+            memset(&v6cfg, 0, sizeof v6cfg);
+            MW_CHECK(mw_nft_pin_parse(
+                         "[2001:0DB8:0000:0000:0000:0000:0000:0001]:51820",
+                         &v6cfg.pins[0]) == MW_OK);
+            v6cfg.pin_count = 1;
+            memset(&ggw, 0, sizeof ggw);
+            ggw.known = 1;
+            ggw.peers.count = 1;
+            ggw.peers.peers[0].ip = ip_of("2001:db8::1");
+            ggw.peers.peers[0].port = 51820;
+            MW_CHECK(mw_fw_open("mock", &gfw) == MW_OK);
+            MW_CHECK(mw_ksctl_init(&gctl, gfw, &v6cfg, &expected, 0) ==
+                     MW_OK);
+            mw_ksctl_set_gateway(&gctl, &ggw);
+            MW_CHECK(mw_ksctl_observe(&gctl, &expected, 909, &gres) ==
+                     MW_OK);
+            MW_CHECK(mw_ksctl_state(&gctl) == MW_KS_ARMED_OK);
+            MW_CHECK(mw_ksctl_pin_blocked(&gctl) == 0);
+            MW_CHECK(fw_armed(gfw) == 1);
+            mw_fw_close(gfw);
+        }
     }
 
     /* BUG-139 Fix-X revision: mw_ksctl_resume() and mw_ksctl_expire_pause()

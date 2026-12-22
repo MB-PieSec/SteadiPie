@@ -7,9 +7,12 @@
  * The daemon keeps a product-wide instance lock under /run/<slug>. Calling
  * mw_test_sandbox_enter(argc, argv) as the first statement of main() creates a
  * private user+mount+net namespace, mounts a fresh tmpfs on /run (preserving
- * host /run/dbus and /run/systemd), brings loopback up, marks the environment
- * and re-execs the same binary. On any setup failure the test exits 97 instead
- * of running unsandboxed.
+ * host /run/dbus and /run/systemd), brings loopback up, drops all capabilities
+ * except the two needed by spawned test children, marks the environment, and
+ * returns in place. It deliberately does not re-exec itself: exec drops
+ * Valgrind's instrumentation when --trace-children is off, leaving only the
+ * startup banner and no leak/error summary. On any setup failure the test exits
+ * 97 instead of running unsandboxed.
  */
 
 #ifndef _GNU_SOURCE
@@ -182,11 +185,13 @@ static inline void mw_test_sandbox_enter(int argc, char **argv)
     }
     (void)close(fd);
 
-    /* Preserve only CAP_NET_BIND_SERVICE (bind 127.0.0.1:53 for DNS takeover
+    /* Keep only CAP_NET_BIND_SERVICE (bind 127.0.0.1:53 for DNS takeover
      * checks) and CAP_NET_ADMIN (create a private dummy default-route link for
-     * resolved tests) across the re-exec; both are scoped to this private
-     * user/network namespace, and other filesystem capabilities stay dropped
-     * so DAC/permission tests still behave as an unprivileged user. */
+     * resolved tests), in effective/permitted/inheritable so the ambient raise
+     * lets spawned daemons keep them across exec; both are scoped to this
+     * private user/network namespace. All other filesystem capabilities are
+     * dropped now, matching the post-exec state so DAC/permission tests still
+     * behave as an unprivileged user. */
     {
         struct __user_cap_header_struct hdr;
         struct __user_cap_data_struct data[2];
@@ -199,9 +204,15 @@ static inline void mw_test_sandbox_enter(int argc, char **argv)
         hdr.pid = 0;
         if (syscall(SYS_capget, &hdr, data) != 0)
             mw_test_sandbox_fail("capget");
-        for (ki = 0; ki < sizeof keep / sizeof keep[0]; ki++)
-            data[keep[ki] / 32].inheritable |=
-                (uint32_t)1u << (keep[ki] % 32);
+        memset(data, 0, sizeof data);
+        for (ki = 0; ki < sizeof keep / sizeof keep[0]; ki++) {
+            uint32_t bit = (uint32_t)1u << (keep[ki] % 32);
+            int idx = keep[ki] / 32;
+
+            data[idx].effective |= bit;
+            data[idx].permitted |= bit;
+            data[idx].inheritable |= bit;
+        }
         if (syscall(SYS_capset, &hdr, data) != 0)
             mw_test_sandbox_fail("capset");
         for (ki = 0; ki < sizeof keep / sizeof keep[0]; ki++)
@@ -212,13 +223,6 @@ static inline void mw_test_sandbox_enter(int argc, char **argv)
 
     if (setenv("MW_TEST_SANDBOXED", "1", 1) != 0)
         mw_test_sandbox_fail("setenv");
-    /* Re-exec the path we were launched with; /proc/self/exe is the Valgrind
-     * core under Valgrind, which refuses direct execution. Fall back to
-     * /proc/self/exe for PATH-launched callers without a slash. */
-    execv(argv[0], argv);
-    if (strchr(argv[0], '/') == NULL)
-        execv("/proc/self/exe", argv);
-    mw_test_sandbox_fail("exec self");
 }
 
 #endif /* MW_TEST_SANDBOX_H */

@@ -84,6 +84,15 @@ static DWORD WINAPI server_thread(void *arg)
 int mw_ipc_win_token_trusted(HANDLE token);
 int mw_ipc_win_groups_trusted(const TOKEN_GROUPS *groups);
 
+/* Existing repo-wide strict-skip switch (integration/lab scripts). With it
+ * set, unavailable privileged paths fail instead of printing SKIP. */
+static int strict_mode(void)
+{
+    const char *v = getenv("MW_STRICT_SKIPS");
+
+    return v != NULL && strcmp(v, "1") == 0;
+}
+
 /* BUG-108 token-model checks: an interactive process token is admitted; a
  * restricted token that disables INTERACTIVE and Administrators is rejected
  * (the rejection path the service applies before reading a request). */
@@ -309,21 +318,69 @@ int main(void)
     MW_CHECK(mw_tz_validate("No Such Zone XYZ") == MW_ERR_NOTFOUND);
 
     /* The current zone reads back as a valid id, and applying it (a
-     * no-net-change set) then restoring leaves the system as found. A
-     * token without SeTimeZonePrivilege reports MW_ERR_IO instead. */
-    rc = mw_tz_backend_win32.get(current, sizeof current);
-    if (rc == MW_OK) {
-        MW_CHECK(mw_tz_validate(current) == MW_OK);
-        mw_tz_state_init(&tz, &mw_tz_backend_win32);
-        rc = mw_tz_apply(&tz, current);
-        MW_CHECK(rc == MW_OK || rc == MW_ERR_IO);
-        if (rc == MW_OK) {
-            MW_CHECK(mw_tz_changed(&tz));
-            MW_CHECK(mw_tz_restore(&tz) == MW_OK);
-            MW_CHECK(!mw_tz_changed(&tz));
+     * no-net-change set in lenient mode) then restoring leaves the system as
+     * found. A token without SeTimeZonePrivilege reports MW_ERR_IO instead.
+     * Lenient mode prints an explicit SKIP reason when a privileged path is
+     * unavailable; MW_STRICT_SKIPS=1 applies a different known zone and
+     * requires apply/restore MW_OK with readback changed then restored. */
+    {
+        int strict = strict_mode();
+        char readback[MW_TZ_ID_MAX];
+        const char *target = current;
+
+        rc = mw_tz_backend_win32.get(current, sizeof current);
+        if (rc != MW_OK) {
+            if (strict) {
+                fprintf(stderr,
+                        "win_svc: FAIL strict mode (MW_STRICT_SKIPS=1): "
+                        "timezone get returned %s\n", mw_strerror(rc));
+                MW_CHECK(rc == MW_OK);
+            } else {
+                MW_CHECK(rc == MW_ERR_NOTFOUND || rc == MW_ERR_IO);
+                printf("win_svc: SKIP timezone read/apply/restore (%s; "
+                       "needs the Windows Time Zones registry; set "
+                       "MW_STRICT_SKIPS=1 to require it)\n",
+                       mw_strerror(rc));
+            }
+        } else {
+            MW_CHECK(mw_tz_validate(current) == MW_OK);
+            if (strict) {
+                target = strcmp(current, "UTC") == 0
+                             ? "Central Standard Time"
+                             : "UTC";
+                MW_CHECK(mw_tz_validate(target) == MW_OK);
+            }
+            mw_tz_state_init(&tz, &mw_tz_backend_win32);
+            rc = mw_tz_apply(&tz, target);
+            if (rc != MW_OK) {
+                if (strict) {
+                    fprintf(stderr,
+                            "win_svc: FAIL strict mode (MW_STRICT_SKIPS=1): "
+                            "timezone apply returned %s\n",
+                            mw_strerror(rc));
+                    MW_CHECK(rc == MW_OK);
+                } else {
+                    MW_CHECK(rc == MW_ERR_IO);
+                    printf("win_svc: SKIP privileged timezone apply/restore "
+                           "(%s; needs SeTimeZonePrivilege; set "
+                           "MW_STRICT_SKIPS=1 to require it)\n",
+                           mw_strerror(rc));
+                }
+            } else {
+                MW_CHECK(mw_tz_changed(&tz));
+                rc = mw_tz_backend_win32.get(readback, sizeof readback);
+                MW_CHECK(rc == MW_OK);
+                if (rc == MW_OK)
+                    MW_CHECK_STR(readback, target);
+                MW_CHECK(mw_tz_restore(&tz) == MW_OK);
+                MW_CHECK(!mw_tz_changed(&tz));
+                memset(readback, 0, sizeof readback);
+                rc = mw_tz_backend_win32.get(readback, sizeof readback);
+                MW_CHECK(rc == MW_OK);
+                if (rc == MW_OK)
+                    MW_CHECK_STR(readback, current);
+            }
         }
-    } else {
-        MW_CHECK(rc == MW_ERR_NOTFOUND || rc == MW_ERR_IO);
     }
 
     return mw_test_failures ? 1 : 0;

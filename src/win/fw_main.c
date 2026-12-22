@@ -158,7 +158,7 @@ static int spawn_reverter(const char *self, long secs, PROCESS_INFORMATION *pi)
 static int apply_cmd(const char *self, int argc, char **argv)
 {
     mw_wfp_config cfg;
-    char rules[8192];
+    char rules[MW_WFP_RULESET_MAX];
     long timer = 0;
     mw_fw_backend *fw = NULL;
     mw_err rc;
@@ -248,7 +248,7 @@ static int apply_cmd(const char *self, int argc, char **argv)
 int main(int argc, char **argv)
 {
     mw_wfp_config cfg;
-    char rules[8192];
+    char rules[MW_WFP_RULESET_MAX];
     mw_fw_backend *fw = NULL;
     mw_err rc;
     int armed = 0;

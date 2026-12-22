@@ -29,6 +29,10 @@
 #define MW_WFP_ADDR_MAX 46
 #define MW_WFP_IFNAME_MAX 256
 #define MW_WFP_APP_MAX 260 /* MAX_PATH */
+/* Worst-case rendered/parsed ruleset: all 32 app rules at the longest valid
+ * path (block-app/allow-app prefix, newline) plus the NUL terminator. This
+ * also covers the kill-switch form's four pins and sixteen interface names. */
+#define MW_WFP_RULESET_MAX (MW_WFP_MAX_APPS * (MW_WFP_APP_MAX + 16))
 
 typedef struct mw_wfp_pin {
     char addr[MW_WFP_ADDR_MAX];

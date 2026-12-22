@@ -2076,9 +2076,12 @@ int main(int argc, char **argv)
         MW_CHECK(mw_json_uint(&reply, "theme", &value) && value == 1);
     }
 
-    MW_CHECK(send_json(socket_path,
-                       "{\"id\":2,\"cmd\":\"pause\",\"seconds\":1}",
-                       2, &reply) == -1);
+    /* BUG-146: the endpoint failure above already transitioned INIT ->
+     * blocked-no-connection (BUG-138), so there is no INIT pause rejection
+     * here. Panic latches the blocked state and resume returns to armed-ok;
+     * skipping a pre-pause keeps the unsafe-period check below single-period. */
+    MW_CHECK(status(socket_path, &reply) == 1);
+    MW_CHECK_STR(ks_state(&reply), "blocked-no-connection");
     MW_CHECK(send_json(socket_path, "{\"id\":38,\"cmd\":\"panic\"}", 38,
                        &reply) == 1);
     MW_CHECK(status(socket_path, &reply) == 1);

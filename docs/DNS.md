@@ -153,6 +153,10 @@ steadipie-daemon --dns-listen 127.0.0.1:53 \
 
 - `--dns-dot` is mutually exclusive with `--dns-upstream` and `--dns-doh`.
   There is no plaintext fallback: a failed TLS or DNS exchange returns no answer.
+  Startup also fails closed when the DoT upstream/hostname cannot be opened,
+  naming `DoT (TLS)`, the upstream and the error; it never starts with a
+  plaintext upstream. A successfully configured DoT forwarder logs
+  `dns forwarder on <listen> -> DoT (TLS)` at startup.
 - The endpoint is `HOST:PORT` (IPv6 literals use `[ADDR]:PORT`). A hostname is
   resolved once at daemon startup through the OS-configured DNS servers, before
   optional DNS takeover; this bootstrap lookup is not encrypted by DoT. Its
@@ -271,7 +275,8 @@ resolved itself at the forwarder, through the `resolvectl` CLI:
 - No new dependency and no D-Bus client of our own (D7): `execve` of
   `resolvectl`, exit status only, never parsing its text. A missing or failing
   `resolvectl` is one warning line, not a fatal error — the forwarder keeps
-  running and `resolv.conf` still points at it.
+  running, `resolv.conf` still points at it (takeover is not rolled back), and
+  status reports `resolved_state=2`/`partial` until a later apply succeeds.
 - **Recovery after a crash:** the setting lives in resolved's memory, so a
   crash leaves resolved pointed at a dead listener (fail closed). The next
   daemon start reapplies it, and stopping that one reverts it. With no daemon

@@ -39,7 +39,12 @@ fi
 
 daemon=$1
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT HUP INT TERM
+dpid=
+cleanup() {
+    [ -z "$dpid" ] || kill "$dpid" 2>/dev/null || true
+    rm -rf "$tmp"
+}
+trap cleanup EXIT HUP INT TERM
 
 if "$daemon" --socket "$tmp/socket" --log "$tmp/missing/events.log" \
     --dns-listen 127.0.0.1:0 \
@@ -55,5 +60,57 @@ grep -q 'cannot open log' "$tmp/output" || {
 }
 if grep -q 'LeakSanitizer: detected memory leaks' "$tmp/output"; then
     cat "$tmp/output" >&2
+    exit 1
+fi
+
+# BUG-144: a DoT startup failure must fail clearly, naming the TLS mode and
+# upstream rather than falling back to plaintext DNS.
+if "$daemon" --socket "$tmp/socket-dot-bad" --log "$tmp/events-dot-bad.log" \
+    --dns-listen 127.0.0.1:0 --dns-dot 127.0.0.1:0 \
+    >"$tmp/dot-bad.out" 2>&1; then
+    echo "daemon unexpectedly started with an invalid DoT upstream" >&2
+    exit 1
+fi
+grep -q 'cannot open DoT (TLS) upstream 127.0.0.1:0 on 127.0.0.1:0' \
+    "$tmp/dot-bad.out" || {
+    cat "$tmp/dot-bad.out" >&2
+    echo "DoT startup failure did not name TLS mode and upstream" >&2
+    exit 1
+}
+
+# A valid DoT configuration is visibly logged as TLS at startup.
+"$daemon" --socket "$tmp/socket-dot" --log "$tmp/events-dot.log" \
+    --dns-listen 127.0.0.1:0 --dns-dot 127.0.0.1:853 \
+    >"$tmp/dot.out" 2>&1 &
+dpid=$!
+dot_logged=0
+dot_alive=1
+for _ in $(seq 1 100); do
+    if ! kill -0 "$dpid" 2>/dev/null; then
+        dot_alive=0
+        break
+    fi
+    if grep -q 'dns forwarder on 127.0.0.1:0 -> DoT (TLS)' \
+        "$tmp/events-dot.log" 2>/dev/null; then
+        dot_logged=1
+        kill -0 "$dpid" 2>/dev/null || dot_alive=0
+        break
+    fi
+    sleep 0.1
+done
+if [ "$dot_logged" != 1 ] || [ "$dot_alive" != 1 ]; then
+    cat "$tmp/dot.out" >&2
+    [ ! -r "$tmp/events-dot.log" ] || cat "$tmp/events-dot.log" >&2
+    echo "DoT startup marker=$dot_logged alive=$dot_alive" >&2
+    exit 1
+fi
+kill -TERM "$dpid" 2>/dev/null || true
+dot_rc=0
+wait "$dpid" || dot_rc=$?
+dpid=
+if [ "$dot_rc" -ne 0 ]; then
+    cat "$tmp/dot.out" >&2
+    [ ! -r "$tmp/events-dot.log" ] || cat "$tmp/events-dot.log" >&2
+    echo "valid DoT daemon exited with status $dot_rc" >&2
     exit 1
 fi

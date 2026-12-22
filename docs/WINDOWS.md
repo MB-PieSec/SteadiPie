@@ -36,9 +36,13 @@ recovery from a persistent ruleset is `steadipie-win-fw.exe disarm` in an
 elevated prompt.
 
 The WFP calls were cross-compiled with MinGW-w64; the ruleset render/parse
-logic is unit-tested and also run under Wine. The WFP API itself was **not**
-executed on Windows or Wine in M12.2 — verify `dry-run` first, then `apply`
-with `--dev-revert-after`, on a real Windows machine.
+logic is unit-tested and also run under Wine. `steadipie-win-test-wfp-backend.exe`
+links and calls the backend (`mw_fw_open("wfp")`) and queries read-only state
+(`mw_fw_name`, `mw_fw_is_armed`) before closing; it never applies or clears
+rules. On a non-elevated or Wine host it asserts the documented `MW_ERR_IO`
+open failure and prints a SKIP reason; with `MW_STRICT_SKIPS=1` it requires
+open plus read-only status to succeed. A live kill-switch `apply` still needs
+a real elevated Windows machine with `--dev-revert-after`.
 
 ## Per-app rules (M12.4)
 
@@ -62,9 +66,9 @@ steadipie-win-fw.exe status   (kill-switch state only; app rules are not "armed"
 Note that an app-only `apply` replaces a previously applied kill-switch
 ruleset (and vice versa) — the backend owns one filter set. Re-apply the
 kill-switch ruleset (`apply --dev-revert-after=...`) afterwards if you need
-both behaviours over time; they never coexist in one ruleset. As in M12.2,
-the WFP calls were cross-compiled only — the render/parse logic is
-unit-tested and run under Wine, but a live apply needs a real Windows
+both behaviours over time; they never coexist in one ruleset. The 32-rule
+maximum at the longest valid path lengths is covered by the portable
+render/parse test. As in M12.2, a live apply still needs a real Windows
 machine with `--dev-revert-after`.
 
 ## Named-pipe IPC, timezone and service (M12.3)
@@ -117,10 +121,12 @@ zone with Set zone / Restore original / Refresh controls.
 
 Verified here: the pipe round-trip and timezone validation run under Wine
 (`steadipie-win-test-svc.exe`, exit 0), and the window's unreachable state
-renders under Wine. The SCM install/start/stop path and a real
-`SetDynamicTimeZoneInformation` were **not** executed on a Windows machine —
-verify them elevated on real Windows (see the owner steps in the M12.3
-report).
+renders under Wine. When the privileged timezone apply/restore is unavailable
+the test prints an explicit SKIP reason; setting `MW_STRICT_SKIPS=1` requires
+`MW_OK` and matching zone readback before and after restore. The SCM
+install/start/stop path and a real `SetDynamicTimeZoneInformation` were
+**not** executed on a Windows machine — verify them elevated on real Windows
+with `MW_STRICT_SKIPS=1` (see the owner steps in the M12.3 report).
 
 ## Cross-build from Linux (MinGW-w64)
 
@@ -140,9 +146,10 @@ cmake --build build-win
 This produces `build-win/steadipie-win.exe` (a GUI subsystem binary; no
 console window), `build-win/steadipie-win-fw.exe` (console firewall tool),
 `build-win/steadipie-win-svc.exe` (service host/manager),
-`build-win/steadipie-win-test-wfp.exe` and
-`build-win/steadipie-win-test-svc.exe` (portable tests, linkable and
-runnable under Wine). On Linux the same tree configures and builds exactly as
+`build-win/steadipie-win-test-wfp-rules.exe` (text-only render/parse),
+`build-win/steadipie-win-test-wfp-backend.exe` (WFP backend link/read-only smoke),
+and `build-win/steadipie-win-test-svc.exe` (portable Windows tests, linkable
+and runnable under Wine). On Linux the same tree configures and builds exactly as
 before — the Windows guards in `CMakeLists.txt` only skip the Linux-only
 targets (daemon, CLI, launcher, hotkey helper, tests) when the target
 system is Windows.

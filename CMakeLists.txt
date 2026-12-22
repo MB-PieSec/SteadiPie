@@ -227,12 +227,22 @@ if(WIN32)
         -Wall -Wextra -Wpedantic -Werror)
 
     if(BUILD_TESTING)
-        add_executable(${MW_PRODUCT_SLUG}-win-test-wfp tests/test_wfp_rules.c)
-        target_include_directories(${MW_PRODUCT_SLUG}-win-test-wfp PRIVATE
-            ${CMAKE_SOURCE_DIR}/tests)
-        target_link_libraries(${MW_PRODUCT_SLUG}-win-test-wfp PRIVATE
+        add_executable(${MW_PRODUCT_SLUG}-win-test-wfp-rules
+            tests/test_wfp_rules.c)
+        target_include_directories(${MW_PRODUCT_SLUG}-win-test-wfp-rules
+            PRIVATE ${CMAKE_SOURCE_DIR}/tests)
+        target_link_libraries(${MW_PRODUCT_SLUG}-win-test-wfp-rules PRIVATE
             mw_win_fw)
-        target_compile_options(${MW_PRODUCT_SLUG}-win-test-wfp PRIVATE
+        target_compile_options(${MW_PRODUCT_SLUG}-win-test-wfp-rules PRIVATE
+            -Wall -Wextra -Wpedantic -Werror)
+
+        add_executable(${MW_PRODUCT_SLUG}-win-test-wfp-backend
+            tests/test_win_wfp_backend.c)
+        target_include_directories(${MW_PRODUCT_SLUG}-win-test-wfp-backend
+            PRIVATE ${CMAKE_SOURCE_DIR}/tests)
+        target_link_libraries(${MW_PRODUCT_SLUG}-win-test-wfp-backend PRIVATE
+            mw_win_fw)
+        target_compile_options(${MW_PRODUCT_SLUG}-win-test-wfp-backend PRIVATE
             -Wall -Wextra -Wpedantic -Werror)
 
         add_executable(${MW_PRODUCT_SLUG}-win-test-svc tests/test_win_svc.c)

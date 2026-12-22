@@ -30,6 +30,7 @@
 #endif
 
 static void rm_tree(const char *path);
+static int run_ip(char *const argv[]);
 
 static void wait_ms(long ms)
 {
@@ -400,6 +401,73 @@ static void test_startup_nm_absent(void)
     MW_CHECK(!file_contains(p.logcli, "general reload"));
     MW_CHECK(stop_daemon(pid));
     MW_CHECK(file_contains(p.resolv, "192.0.2.53"));
+    rm_tree(p.root);
+}
+
+/* A refusing resolvectl is a warning, not a fatal takeover error: the
+ * resolv.conf takeover stays active (BUG-142), status reports resolved=2 and
+ * partial, and a clean stop still restores the original file. */
+static void test_startup_resolved_refused(void)
+{
+    struct paths p;
+    mw_json_obj reply;
+    pid_t pid;
+    char script[1024];
+    int n;
+    char *add_link[] = { (char *)"ip", (char *)"link", (char *)"add",
+                         (char *)"mwtest0", (char *)"type", (char *)"dummy",
+                         NULL };
+    char *set_up[] = { (char *)"ip", (char *)"link", (char *)"set",
+                       (char *)"mwtest0", (char *)"up", NULL };
+    char *add_route[] = { (char *)"ip", (char *)"route", (char *)"add",
+                          (char *)"default", (char *)"dev",
+                          (char *)"mwtest0", NULL };
+    char *del_route[] = { (char *)"ip", (char *)"route", (char *)"del",
+                          (char *)"default", (char *)"dev",
+                          (char *)"mwtest0", NULL };
+    char *del_link[] = { (char *)"ip", (char *)"link", (char *)"del",
+                         (char *)"mwtest0", NULL };
+
+    if (access("/usr/sbin/ip", X_OK) != 0 && access("/sbin/ip", X_OK) != 0)
+        return;
+    MW_CHECK(setup_paths(&p, "resrefuse"));
+    setup_env(p.bin);
+    MW_CHECK(write_fake_cli(p.nmcli, p.logcli, NULL, NULL, 0));
+    n = snprintf(script, sizeof script,
+                 "#!/bin/sh\nprintf '%%s\\n' \"$*\" >> '%s'\nexit 1\n",
+                 p.logcli);
+    MW_CHECK(n > 0 && (size_t)n < sizeof script);
+    MW_CHECK(write_text_file(p.resolvectl, script, 0755));
+    MW_CHECK(run_ip(add_link));
+    MW_CHECK(run_ip(set_up));
+    MW_CHECK(run_ip(add_route));
+    pid = start_dns_daemon(p.socket, p.log, p.profiles, p.rules, p.apps,
+                           p.history, p.config, p.resolv, p.nm);
+    MW_CHECK(pid > 0);
+    if (pid <= 0) {
+        (void)run_ip(del_route);
+        (void)run_ip(del_link);
+        return;
+    }
+    MW_CHECK(wait_listen(p.socket));
+    MW_CHECK(dns_settings(p.socket, &reply) == 1);
+    MW_CHECK(get_uint(&reply, "requested_takeover", 1));
+    MW_CHECK(get_uint(&reply, "listening", 1));
+    MW_CHECK(get_uint(&reply, "resolvconf_state", 1));
+    MW_CHECK(get_uint(&reply, "nm_state", 1));
+    MW_CHECK(get_uint(&reply, "resolved_state", 2));
+    MW_CHECK(get_uint(&reply, "takeover_active", 1));
+    MW_CHECK_STR(mw_json_str(&reply, "takeover_state"), "partial");
+    MW_CHECK(mw_json_str(&reply, "last_error") &&
+             strstr(mw_json_str(&reply, "last_error"), "resolved") != NULL);
+    MW_CHECK(file_contains(p.resolv, "nameserver 127.0.0.1"));
+    MW_CHECK(file_contains(p.log,
+                           "resolvectl could not make the forwarder its DNS"
+                           " server"));
+    MW_CHECK(stop_daemon(pid));
+    MW_CHECK(file_contains(p.resolv, "192.0.2.53"));
+    (void)run_ip(del_route);
+    (void)run_ip(del_link);
     rm_tree(p.root);
 }
 
@@ -1335,6 +1403,7 @@ int main(int argc, char **argv)
     mw_test_sandbox_enter(argc, argv);
     test_startup_clean_rollback();
     test_startup_nm_absent();
+    test_startup_resolved_refused();
     test_startup_rollback_failure();
     test_runtime_rollback_failure();
     test_startup_nm_refusal();

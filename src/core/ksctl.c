@@ -8,30 +8,64 @@ static int same_ip(const mw_public_ip *a, const mw_public_ip *b)
     return a->family == b->family && strcmp(a->address, b->address) == 0;
 }
 
+/* Pin text is validated on parse but kept as entered, so a valid
+ * noncanonical IPv6 literal (uppercase/zero-padded) must compare equal to
+ * the canonical text inet_ntop produces for a kernel peer endpoint. */
+static int same_pin_addr(const char *a, const char *b)
+{
+    unsigned char x[16];
+    unsigned char y[16];
+
+    if (inet_pton(AF_INET, a, x) == 1 && inet_pton(AF_INET, b, y) == 1)
+        return memcmp(x, y, 4) == 0;
+    if (inet_pton(AF_INET6, a, x) == 1 && inet_pton(AF_INET6, b, y) == 1)
+        return memcmp(x, y, 16) == 0;
+    return 0;
+}
+
 /* BUG-139 Fix-X: true when at least one configured pin's address matches
  * the resolved tunnel gateway. gw.known == 0 is never a match, fail-closed,
  * whether that means no default route, a lookup error, or an owning
  * interface that is not a recognized tunnel.
  *
- * BUG-145, Fix-Y: gw.known == 1 with an empty gw.gw.address means gwmon
+ * BUG-145/BUG-147: gw.known == 1 with an empty gw.gw.address means gwmon
  * resolved a tunnel-owned default route with no RTA_GATEWAY at all -- a
  * gateway-less, point-to-point tunnel (WireGuard's `dev wg0`, no `via`).
- * There is no real gateway IP there to compare a pin against, and the
- * kernel only ever reports one such tunnel-owned default route for a
- * point-to-point link, so any configured pin is treated as satisfied by
- * it: the thing Fix-X was guarding against (traffic routed via some
- * *other*, non-pinned gateway) is structurally not possible on this route.
- * This does not re-verify that the live peer endpoint is the pinned one --
- * gwmon has no WireGuard-specific peer query -- only that the route is
- * tunnel-owned and gateway-less; see BUG-145 for that scope note. */
+ * There is no gateway IP to compare against, so verify every configured
+ * pin's address (binary/canonical compare) and port against the interface's
+ * actual WireGuard peer endpoint(s) read from the kernel by gwmon. If the
+ * tunnel is not WireGuard
+ * or no peer endpoints could be read, gw.peers.count is 0 and this fails
+ * closed. Requiring all pins to be verified (rather than any one) also
+ * refuses arming when an unreachable extra pin is configured alongside a
+ * matching one, which is the lab group 3 pinned-to-a-different-server case. */
 static int pin_matches_gateway(const mw_ksctl *c)
 {
     size_t i;
+    size_t j;
 
     if (!c->gw.known)
         return 0;
-    if (c->gw.gw.address[0] == '\0')
+    if (c->gw.gw.address[0] == '\0') {
+        if (c->gw.peers.count == 0)
+            return 0;
+        for (i = 0; i < c->cfg.pin_count; i++) {
+            int verified = 0;
+
+            for (j = 0; j < c->gw.peers.count; j++) {
+                const mw_gw_endpoint *ep = &c->gw.peers.peers[j];
+
+                if (ep->port == c->cfg.pins[i].port &&
+                    same_pin_addr(c->cfg.pins[i].addr, ep->ip.address)) {
+                    verified = 1;
+                    break;
+                }
+            }
+            if (!verified)
+                return 0;
+        }
         return 1;
+    }
     for (i = 0; i < c->cfg.pin_count; i++) {
         if (strcmp(c->cfg.pins[i].addr, c->gw.gw.address) == 0)
             return 1;

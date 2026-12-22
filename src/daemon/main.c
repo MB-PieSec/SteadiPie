@@ -5068,7 +5068,11 @@ static mw_err start_takeover(struct daemon *d)
         dns_set_error(d, "resolved open failed: %s", mw_strerror(rc));
         return rc;
     }
-    return apply_resolved(d, "startup");
+    /* A missing/failing resolvectl is a warning, not a fatal takeover error:
+     * resolv.conf stays pointed at the forwarder and link/route events retry
+     * the resolved apply (BUG-142). */
+    (void)apply_resolved(d, "startup");
+    return MW_OK;
 }
 
 /* Gives the system DNS back, in the reverse order of start_takeover. Every
@@ -6836,9 +6840,17 @@ int main(int argc, char **argv)
         dns_rc = open_dns(&d);
 
         if (dns_rc != MW_OK) {
+            const char *mode_name =
+                d.dns_mode == 1 ? "DoH (HTTPS)" :
+                d.dns_mode == 2 ? "DoT (TLS)" : "plain DNS";
+            const char *upstream_name =
+                d.dns_mode == 1 ? d.dns_doh_text :
+                d.dns_mode == 2 ? d.dns_dot_text : d.dns_upstream_text;
+
             fprintf(stderr,
-                    "%s-daemon: cannot listen on %s or open the DNS"
-                    " upstream\n", MW_PRODUCT_SLUG, d.dns_listen);
+                    "%s-daemon: cannot open %s upstream %s on %s: %s\n",
+                    MW_PRODUCT_SLUG, mode_name, upstream_name,
+                    d.dns_listen_text, mw_strerror(dns_rc));
             startup_cleanup(&d, lock_fd, signal_fd, 0);
             return EXIT_FAILURE;
         }

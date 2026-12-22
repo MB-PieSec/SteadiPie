@@ -7,12 +7,24 @@
 
 /* Resolves the kernel's current default-route gateway (BUG-139, Fix-X
  * Option 1, AGENTS.md F18/F8 pin-matching gap). Pins are IP:PORT, but a
- * route table has no port concept, so a pin is matched against this
- * gateway on IP only; the pin's port stays a firewall-only concept used to
- * build the nft allow-exception, exactly as before this fix. Nothing in
- * mw_ip_state (ipmon.h) or mw_reconnect (reconnect.h) carries a remote or
- * gateway address, so this is a new, narrow, Linux-only lookup -- it never
- * touches the firewall itself. */
+ * route table has no port concept, so a gateway pin is matched on IP only;
+ * a gateway-less tunnel route has no gateway, so its WireGuard peer
+ * endpoint(s) are read from the kernel and matched on IP and port (BUG-147).
+ * Nothing in mw_ip_state (ipmon.h) or mw_reconnect (reconnect.h) carries a
+ * remote or gateway address, so this is a new, narrow, Linux-only lookup --
+ * it never touches the firewall itself. */
+
+#define MW_GW_MAX_PEERS 4
+
+typedef struct mw_gw_endpoint {
+    mw_public_ip ip;
+    unsigned port; /* 1..65535 as reported by the kernel */
+} mw_gw_endpoint;
+
+typedef struct mw_gw_peer_list {
+    size_t count;
+    mw_gw_endpoint peers[MW_GW_MAX_PEERS];
+} mw_gw_peer_list;
 
 typedef struct mw_gw_state {
     int known; /* 1 only when a tunnel-interface default-route gateway was
@@ -23,6 +35,13 @@ typedef struct mw_gw_state {
                 * gateway-less, point-to-point tunnel default route
                 * (BUG-145, Fix-Y) -- see mw_gwmon_lookup() below. */
     mw_public_ip gw;
+    /* BUG-147: for a gateway-less tunnel default route, the owning
+     * interface's WireGuard peer endpoint(s) queried directly from the
+     * kernel via generic netlink (WG_CMD_GET_DEVICE). count == 0 means the
+     * tunnel is not WireGuard or its peer endpoints could not be read; ksctl
+     * then fails closed rather than trusting any configured pin. Unused for
+     * gateway-based routes. */
+    mw_gw_peer_list peers;
 } mw_gw_state;
 
 /* One-shot query: opens a temporary netlink socket, asks the kernel for the
@@ -33,10 +52,13 @@ typedef struct mw_gw_state {
  * is not a tunnel; MW_OK is still returned in that case. When the matched
  * route has no RTA_GATEWAY (a gateway-less, point-to-point tunnel default
  * route, e.g. WireGuard -- BUG-145, Fix-Y), out->gw.address is set to an
- * empty string and known is still 1. Only a real I/O failure
- * (socket/bind/send/recv) returns an error, and out->known is left 0 then
- * too -- a failed lookup must never look like a stale match. Resets *out
- * fully on every call, including on error. Linux-only. */
+ * empty string and known is still 1; the lookup then reads that interface's
+ * WireGuard peer endpoints from the kernel into out->peers (BUG-147). If the
+ * interface is not WireGuard or the query fails, out->peers.count stays 0
+ * (ksctl fails closed). Only a real I/O failure (socket/bind/send/recv)
+ * returns an error, and out->known is left 0 then too -- a failed lookup must
+ * never look like a stale match. Resets *out fully on every call, including
+ * on error. Linux-only. */
 mw_err mw_gwmon_lookup(mw_ip_family family, mw_gw_state *out);
 
 /* Pure parser for one RTM_GETROUTE dump reply buffer (a sequence of
@@ -53,5 +75,25 @@ mw_err mw_gwmon_lookup(mw_ip_family family, mw_gw_state *out);
  * since it needs a live system. */
 int mw_gwmon_parse(const void *buf, size_t len, mw_ip_family family,
                    unsigned *ifindex_out, char *addr, size_t addr_cap);
+
+/* Pure parser for WireGuard generic-netlink WG_CMD_GET_DEVICE dump reply
+ * messages, for tests: no socket, no root, no real interface needed.
+ * Validates every nlmsghdr/nlattr length before reading and appends each
+ * valid WGPEER_A_ENDPOINT found (IPv4 or IPv6 sockaddr) to out, skipping
+ * duplicates and stopping at MW_GW_MAX_PEERS. Returns 1 when at least one
+ * endpoint was appended during this call, 0 otherwise (malformed/truncated
+ * input is ignored, never read past). out->count must be initialized by the
+ * caller and may span multiple calls (a dump can split peers across
+ * messages). */
+int mw_gwmon_parse_wg_peers(const void *buf, size_t len,
+                            mw_gw_peer_list *out);
+
+/* Pure parser for one generic-netlink CTRL_CMD_GETFAMILY reply buffer, for
+ * tests: no socket or root needed. Returns 1 and sets *family_id when the
+ * kernel's CTRL_ATTR_FAMILY_ID is found, -1 when the kernel reports a
+ * nonzero NLMSG_ERROR/NLMSG_DONE error (or a truncated error message), and 0
+ * when the buffer contains no usable reply. Never blocks. */
+int mw_gwmon_parse_genl_family(const void *buf, size_t len,
+                               unsigned *family_id);
 
 #endif /* MW_GWMON_H */

@@ -177,8 +177,16 @@ int main(void)
     MW_CHECK(mw_dns_open("127.0.0.1", "10.0.0.1:53", &dns) == MW_ERR_INVALID);
     MW_CHECK(mw_dns_open("127.0.0.1:0", "10.0.0.1:53", &dns) == MW_OK);
     if (dns) {
+        char ns[64];
+
         MW_CHECK(mw_dns_fd(dns) >= 0);
         MW_CHECK(mw_dns_port(dns) != 0);
+        /* resolv.conf has no port field: a non-53 listener has no usable
+         * nameserver line (BUG-142 / takeover contract). */
+        MW_CHECK(mw_dns_nameserver(NULL, ns, sizeof ns) == MW_ERR_INVALID);
+        MW_CHECK(mw_dns_nameserver(dns, NULL, sizeof ns) == MW_ERR_INVALID);
+        MW_CHECK(mw_dns_nameserver(dns, ns, 8) == MW_ERR_INVALID);
+        MW_CHECK(mw_dns_nameserver(dns, ns, sizeof ns) == MW_ERR_INVALID);
         mw_dns_close(dns);
         dns = NULL;
     }

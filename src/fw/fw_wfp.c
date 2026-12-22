@@ -27,7 +27,13 @@
 #define MW_WFP_E_FILTER_NOT_FOUND 0x80320003u
 #define MW_WFP_E_NOT_FOUND 0x80320008u
 #define MW_WFP_E_ALREADY_EXISTS 0x80320009u
-#define MW_WFP_MAX_FILTERS 128
+/* Four layer filters per app rule, plus filter key 0 kept as the kill-switch
+ * marker (and included in the deletion sweep). */
+#define MW_WFP_FILTERS_PER_APP 4
+#define MW_WFP_MAX_FILTERS (MW_WFP_MAX_APPS * MW_WFP_FILTERS_PER_APP + 1)
+/* filter_key() stores index + 1 in the last GUID byte. */
+typedef char mw_wfp_filter_key_space_check[
+    MW_WFP_MAX_FILTERS <= 255 ? 1 : -1];
 
 static const GUID mw_layer_connect_v4 = {
     0xc38d57d1, 0x05a7, 0x4c33,
@@ -306,7 +312,7 @@ static void add_app(struct build *b, const mw_wfp_rule *r, unsigned index)
     c.matchType = FWP_MATCH_EQUAL;
     c.conditionValue.type = FWP_BYTE_BLOB_TYPE;
     c.conditionValue.byteBlob = app_id;
-    for (l = 0; l < 4; l++)
+    for (l = 0; l < MW_WFP_FILTERS_PER_APP; l++)
         (void)add_filter(b, layer_pair[l / 2][l % 2], action, weight, &c, 1);
     FwpmFreeMemory0((void **)&app_id);
 }

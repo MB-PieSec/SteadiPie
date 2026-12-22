@@ -236,7 +236,9 @@ stop_daemon
 echo "=== Group 7: DNS takeover leak test, upstream dying, resolver crash+restore ==="
 cp "$W/rc.conf" "$W/rc.orig"
 labctl tunnel up 10.20.0.3
-start_daemon
+# resolv.conf has no port field: takeover is only valid on port 53 (docs/DNS.md;
+# integration killswitch.sh scenario G asserts an off-53 listener refuses).
+start_daemon --dns-listen 127.0.0.1:53
 chk "resolv.conf takeover points at the forwarder" g7 \
     "expect \"grep -q 'nameserver 127.0.0.1' '$W/rc.conf'\" 50"
 python3 - "$W" <<'PY'
@@ -271,7 +273,7 @@ echo "== Group 7: DoT/DoH upstream failure must not silently fall back to plain 
 rm -f "$sock"; : > "$log"
 "$D" --socket "$sock" --log "$log" --fw-backend nft --kill-switch \
     --expect-ip 10.20.0.3 --pin 10.30.0.1:51820 \
-    --dns-listen 127.0.0.1:15455 --dns-dot nonexistent.invalid:853 \
+    --dns-listen 127.0.0.1:15455 --dns-dot check.test:853 \
     >>"$W/ks-daemon.out" 2>&1 &
 DPID=$!
 chk "DoT startup is logged as TLS, not a silent plain fallback" g7 \

@@ -99,7 +99,12 @@ public IP. It does not change the IP; it aligns everything around it.
   `ks_block_on_stop` (D8) is enabled, while a crash (`kill -9`) or systemd
   `restart` leaves the installed baseline or blocked ruleset in place; under
   systemd an unclear job query leaves them fail-closed too.
-  What this does not cover: the baseline trusts
+  For a gateway-less tunnel default route (e.g.
+  WireGuard `dev wg0`), pin arming additionally requires every configured pin
+  address+port to match an endpoint read from the kernel's WireGuard peer list
+  over generic netlink with a bounded 500 ms deadline; a missing family/error/
+  timeout/non-WireGuard tunnel fails closed, and gateway-less peer matching is
+  capped at four endpoints. What this does not cover: the baseline trusts
   recognized tunnel interface name patterns, so an unintended local interface
   with such a name can pass IPv4; pins gate VPN reconnection, not that tunnel
   pass-through; and `steadipiectl disarm` remains a local root recovery action.

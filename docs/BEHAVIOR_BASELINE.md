@@ -349,6 +349,23 @@ or blocked rules; clean exit or crash leaves the installed ruleset in place.
 `docs/BEHAVIOR_BASELINE.md` historical entries above are left as written; §8
 reflects the current contract.
 
+Updated 2026-12-21 for Fix-W (BUG-084/092/137/142/143/144/146/147, awaiting confirmation):
+Windows WFP render buffer now uses `MW_WFP_RULESET_MAX` (32 max-length app rules)
+and the backend filter cap is 32*4+1=129 preserving filter key 0; Windows tests
+split text-only `-win-test-wfp-rules` from read-only backend open/status smoke
+`-win-test-wfp-backend`, and privileged timezone tests require explicit
+`MW_STRICT_SKIPS=1` strict readback rather than passing on either outcome. The
+test sandbox no longer self-reexecs after unshare (Valgrind default child tracing
+stops at exec), retaining needed namespace-scoped caps in-place. DNS takeover
+on port 53 keeps resolv.conf pointed at the forwarder when `resolvectl` refuses
+(nonfatal warning, `resolved_state=2`/partial), DoT startup failures name
+`DoT (TLS)`/upstream/listen/cause, and a successful DoT forwarder logs
+`DoT (TLS)`. Gateway-less tunnel pin matching queries the owning interface's
+WireGuard peer endpoints over generic netlink with a 500 ms bounded deadline
+and requires every configured pin address+port to match a canonically compared
+peer endpoint; missing/error/non-WireGuard peer lookup fails closed. The stale
+INIT pause expectation in `test_daemon_controls` is removed (endpoint failure
+already transitions to `blocked-no-connection` per BUG-138).
 
 Contents:
 

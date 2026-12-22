@@ -43,7 +43,9 @@ typedef struct mw_ksctl {
      * (BUG-139 Fix-X, F18 pin-matching gap): updated by the caller once per
      * poll via mw_ksctl_set_gateway(), consulted only when cfg.pin_count > 0
      * to gate the ARMED_OK transition. known == 0 (no such route, a lookup
-     * error, or a non-tunnel owner) is never treated as a match. */
+     * error, or a non-tunnel owner) is never treated as a match. For a
+     * gateway-less tunnel route, gw.peers must also verify every pin against
+     * the kernel-reported WireGuard peer endpoint(s) (BUG-147). */
     mw_gw_state gw;
     /* 1 when the most recent observe()/resume()/expire_pause() call withheld
      * or forced a block specifically because no configured pin matched gw;
