@@ -32,8 +32,9 @@ static void set_check(mw_diag_report *r, const char *name,
     c = &r->checks[r->count++];
     c->name = name;
     c->status = status;
-    (void)snprintf(c->detail, sizeof c->detail, "%s", detail ? detail : "");
-    (void)snprintf(c->fix, sizeof c->fix, "%s", fix ? fix : "");
+    (void)snprintf(c->detail, sizeof c->detail, "%.191s",
+                   detail ? detail : "");
+    (void)snprintf(c->fix, sizeof c->fix, "%.191s", fix ? fix : "");
     if (status == MW_DIAG_PASS)
         r->passed++;
     else if (status == MW_DIAG_WARN)

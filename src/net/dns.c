@@ -300,12 +300,14 @@ unsigned mw_dns_port(const mw_dns *dns)
 
 mw_err mw_dns_nameserver(const mw_dns *dns, char *out, size_t cap)
 {
-    const struct sockaddr_in *v4 = (const struct sockaddr_in *)&dns->bound;
-    const struct sockaddr_in6 *v6 = (const struct sockaddr_in6 *)&dns->bound;
+    const struct sockaddr_in *v4;
+    const struct sockaddr_in6 *v6;
     const void *addr;
 
     if (!dns || !out || cap < INET6_ADDRSTRLEN)
         return MW_ERR_INVALID;
+    v4 = (const struct sockaddr_in *)&dns->bound;
+    v6 = (const struct sockaddr_in6 *)&dns->bound;
     if (dns->port != 53)
         return MW_ERR_INVALID; /* resolv.conf has no port field */
     if (v4->sin_family == AF_INET) {

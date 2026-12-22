@@ -86,7 +86,18 @@ static void wait_ms(long ms)
 
 static void path_of(char *out, size_t cap, const char *name)
 {
-    (void)snprintf(out, cap, "%s/%s", dir, name);
+    size_t dlen = strlen(dir);
+    size_t nlen = strlen(name);
+
+    if (!out || cap == 0)
+        return;
+    if (dlen + 1 + nlen >= cap) {
+        fprintf(stderr, "test_http: path too long: %s/%s\n", dir, name);
+        exit(1);
+    }
+    memcpy(out, dir, dlen);
+    out[dlen] = '/';
+    memcpy(out + dlen + 1, name, nlen + 1);
 }
 
 static int run_cmd(char *const argv[])
