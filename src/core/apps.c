@@ -2,6 +2,7 @@
 
 #include <mw/apps.h>
 #include <mw/atomic_file.h>
+#include <mw/text.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -13,26 +14,11 @@
 #define MW_APP_FIELDS   5
 #define MW_APP_LINE_MAX 384
 
-/* Accepts printable ASCII minus the three characters that would need escaping
- * in the line format or in JSON. Empty fields are the caller's business. */
-static int text_ok(const char *s, size_t len)
-{
-    size_t i;
-
-    for (i = 0; i < len; i++) {
-        unsigned char ch = (unsigned char)s[i];
-
-        if (ch < 0x20 || ch >= 0x7f || ch == '|' || ch == '"' || ch == '\\')
-            return 0;
-    }
-    return 1;
-}
-
 static mw_err copy_field(char *dst, size_t cap, const char *src, size_t len)
 {
     if (len >= cap)
         return MW_ERR_RANGE;
-    if (!text_ok(src, len))
+    if (!mw_text_field_ok(src, len))
         return MW_ERR_INVALID;
     memcpy(dst, src, len);
     dst[len] = '\0';
@@ -41,13 +27,13 @@ static mw_err copy_field(char *dst, size_t cap, const char *src, size_t len)
 
 static mw_err app_check(const mw_app *a)
 {
-    if (!a->name[0] || !text_ok(a->name, strlen(a->name)))
+    if (!a->name[0] || !mw_text_field_ok(a->name, strlen(a->name)))
         return MW_ERR_INVALID;
-    if (!a->command[0] || !text_ok(a->command, strlen(a->command)))
+    if (!a->command[0] || !mw_text_field_ok(a->command, strlen(a->command)))
         return MW_ERR_INVALID;
-    if (!text_ok(a->args, strlen(a->args)))
+    if (!mw_text_field_ok(a->args, strlen(a->args)))
         return MW_ERR_INVALID;
-    if (!a->profile[0] || !text_ok(a->profile, strlen(a->profile)))
+    if (!a->profile[0] || !mw_text_field_ok(a->profile, strlen(a->profile)))
         return MW_ERR_INVALID;
     return a->netns == 0 || a->netns == 1 ? MW_OK : MW_ERR_INVALID;
 }

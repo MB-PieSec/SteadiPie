@@ -191,7 +191,7 @@ Defined by `TestPhase.md` (process authority for this phase). Reports go to `bug
 | D9   | Diagnostics (`doctor`, Health panel)                                    | confirmed   |
 | D10  | Final acceptance run                                                    | pending     |
 | E1   | Dead-code removal                                                       | pending     |
-| E2   | Duplication and consistency cleanup                                     | pending     |
+| E2   | Duplication and consistency cleanup                                     | confirmed   |
 | E3   | Stricter compile checks                                                 | pending     |
 | E4   | Privilege reduction                                                     | confirmed |
 | E5   | Release-build checks                                                    | confirmed   |

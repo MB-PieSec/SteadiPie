@@ -5,6 +5,7 @@
 
 #include <mw/dns.h>
 #include <mw/mem.h>
+#include <mw/mono.h>
 #include <mw/nft_rules.h>
 #include <mw/http.h>
 #include <mw/dnsquery.h>
@@ -340,40 +341,9 @@ static int is_query(const unsigned char *q, size_t len)
     return (q[4] << 8 | q[5]) >= 1;
 }
 
-static void mark_socket(int fd)
-{
-    int mark = (int)MW_FW_MARK;
-
-    (void)setsockopt(fd, SOL_SOCKET, SO_MARK, &mark, sizeof mark);
-}
-
-static uint64_t mono_ms(void)
-{
-    struct timespec ts;
-
-    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
-        return 0;
-    return (uint64_t)ts.tv_sec * 1000u +
-           (uint64_t)ts.tv_nsec / 1000000u;
-}
-
 static uint64_t deadline_after_ms(unsigned ms)
 {
-    return mono_ms() + ms;
-}
-
-static int remaining_ms(uint64_t deadline, int *out)
-{
-    uint64_t now = mono_ms();
-    uint64_t rem;
-
-    if (now >= deadline)
-        return 0;
-    rem = deadline - now;
-    if (rem > (uint64_t)INT_MAX)
-        rem = (uint64_t)INT_MAX;
-    *out = (int)rem;
-    return 1;
+    return mw_mono_ms() + ms;
 }
 
 static mw_err wait_socket(int fd, short events, uint64_t deadline)
@@ -384,7 +354,7 @@ static mw_err wait_socket(int fd, short events, uint64_t deadline)
     pfd.fd = fd;
     pfd.events = events;
     for (;;) {
-        if (!remaining_ms(deadline, &rem))
+        if (!mw_mono_remaining_ms(deadline, &rem))
             return MW_ERR_TIMEOUT;
         pfd.revents = 0;
         rc = poll(&pfd, 1, rem);
@@ -473,7 +443,7 @@ static mw_err dot_exchange(const mw_dns *dns, const char *address,
     fd = socket(remote.ss_family, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
     if (fd < 0)
         return MW_ERR_IO;
-    mark_socket(fd);
+    mw_nft_mark_socket(fd);
     rc = connect(fd, (struct sockaddr *)&remote, remote_len);
     if (rc != 0 && errno != EINPROGRESS) {
         result = MW_ERR_IO;
@@ -551,7 +521,7 @@ static mw_err ask_dot(const mw_dns *dns, const unsigned char *q, size_t qlen,
     mw_err rc = MW_ERR_NOTFOUND;
 
     for (i = 0; i < dns->dot_addr_count; i++) {
-        if (mono_ms() >= deadline)
+        if (mw_mono_ms() >= deadline)
             return MW_ERR_TIMEOUT;
         rc = dot_exchange(dns, dns->dot_addrs[i], q, qlen, reply, cap, rlen,
                           deadline);
@@ -607,7 +577,7 @@ static mw_err ask_upstream(const mw_dns *dns, const unsigned char *q,
     fd = socket(dns->upstream.ss_family, SOCK_DGRAM | SOCK_CLOEXEC, 0);
     if (fd < 0)
         return MW_ERR_IO;
-    mark_socket(fd);
+    mw_nft_mark_socket(fd);
     if (connect(fd, (const struct sockaddr *)&dns->upstream,
                 dns->upstream_len) != 0 ||
         send(fd, q, qlen, MSG_NOSIGNAL) != (ssize_t)qlen) {
@@ -618,7 +588,7 @@ static mw_err ask_upstream(const mw_dns *dns, const unsigned char *q,
     pfd.fd = fd;
     pfd.events = POLLIN;
     for (;;) {
-        if (!remaining_ms(deadline, &rem)) {
+        if (!mw_mono_remaining_ms(deadline, &rem)) {
             close(fd);
             return MW_ERR_TIMEOUT;
         }

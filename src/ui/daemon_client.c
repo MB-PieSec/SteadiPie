@@ -1,5 +1,6 @@
 /* Every IPC call the UI makes. The UI never holds a connection: each call
  * opens one, sends one request and closes. */
+#include <mw/branding.h>
 #include <mw/ipc.h>
 #include <mw/killswitch.h>
 #include <mw/mem.h>
@@ -94,7 +95,8 @@ static const msg_fix message_fixes[] = {
       "Check the event log and firewall permissions, then retry." },
     { "cannot disable kill switch",
       "The kill switch could not be disabled safely.",
-      "Check the event log; disarm locally with `steadipiectl disarm` if needed." },
+      "Check the event log; disarm locally with `" MW_PRODUCT_SLUG
+      "ctl disarm` if needed." },
     { "kill switch action failed",
       "The kill switch action failed.",
       "Check the event log and kill-switch state, then retry." },

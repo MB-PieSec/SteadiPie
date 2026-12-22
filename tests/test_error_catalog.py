@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """D6: every daemon error code and reply_error message appears in the catalog,
 and every catalog mapping has non-empty reason + fix text."""
+import ast
 import re
 import sys
 from pathlib import Path
@@ -10,6 +11,32 @@ doc = (root / "docs/ERROR_CATALOG.md").read_text()
 proto = (root / "include/mw/ipc_proto.h").read_text()
 main = (root / "src/daemon/main.c").read_text()
 client = (root / "src/ui/daemon_client.c").read_text()
+cmake = (root / "CMakeLists.txt").read_text()
+product_name = re.search(r'^set\(MW_PRODUCT_NAME "([^"]+)"\)',
+                         cmake, re.M).group(1)
+product_slug = re.search(r'^set\(MW_PRODUCT_SLUG "([^"]+)"\)',
+                         cmake, re.M).group(1)
+
+TOKEN_RE = re.compile(
+    r'"(?:[^"\\]|\\.)*"|MW_PRODUCT_NAME|MW_PRODUCT_SLUG')
+
+def c_string(expr):
+    out = ""
+    pos = 0
+    for match in TOKEN_RE.finditer(expr):
+        if expr[pos:match.start()].strip():
+            raise ValueError(f"unexpected token in {expr!r}")
+        tok = match.group(0)
+        if tok == "MW_PRODUCT_NAME":
+            out += product_name
+        elif tok == "MW_PRODUCT_SLUG":
+            out += product_slug
+        else:
+            out += ast.literal_eval(tok)
+        pos = match.end()
+    if expr[pos:].strip():
+        raise ValueError(f"unexpected token in {expr!r}")
+    return out
 
 errors = []
 for name, val in re.findall(r'#define\s+(MW_IPC_CODE_[A-Z0-9_]+)\s+"([^"]+)"', proto):
@@ -31,8 +58,20 @@ for msg in sorted(msgs):
 
 start = client.index("static const msg_fix message_fixes[] = {")
 end = client.index("};", start)
-pairs = re.findall(r'\{\s*"([^"]+)",\s*"([^"]+)",\s*"([^"]+)"\s*\}',
-                   client[start:end], re.S)
+atom = r'(?:"(?:[^"\\]|\\.)*"|MW_PRODUCT_NAME|MW_PRODUCT_SLUG)'
+field = rf'((?:{atom}\s*)+)'
+raw_pairs = re.findall(
+    r'\{\s*' + field + r',\s*' + field + r',\s*' + field + r'\s*\}',
+    client[start:end], re.S)
+if len(raw_pairs) != len(re.findall(r"^    \{", client[start:end],
+                                  re.M)):
+    errors.append("message_fixes entries failed to parse")
+try:
+    pairs = [(c_string(a), c_string(b), c_string(c))
+             for a, b, c in raw_pairs]
+except ValueError as exc:
+    pairs = []
+    errors.append(f"message_fixes parse error: {exc}")
 if len(pairs) < 50:
     errors.append("message_fixes table unexpectedly small")
 for needle, reason, fix in pairs:

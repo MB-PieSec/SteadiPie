@@ -11,6 +11,7 @@
 
 #include <mw/heartbeat.h>
 #include <mw/dnsquery.h>
+#include <mw/mono.h>
 #include <mw/nft_rules.h>
 #include <arpa/inet.h>
 #include <errno.h>
@@ -35,30 +36,6 @@
 #define MW_DNS_TYPE_A       1
 #define MW_DNS_TYPE_AAAA    28
 
-static uint64_t mono_ms(void)
-{
-    struct timespec ts;
-
-    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
-        return 0;
-    return (uint64_t)ts.tv_sec * 1000u +
-           (uint64_t)ts.tv_nsec / 1000000u;
-}
-
-static int remaining_ms(uint64_t deadline, int *out)
-{
-    uint64_t now = mono_ms();
-    uint64_t rem;
-
-    if (now >= deadline)
-        return 0;
-    rem = deadline - now;
-    if (rem > (uint64_t)INT_MAX)
-        rem = (uint64_t)INT_MAX;
-    *out = (int)rem;
-    return 1;
-}
-
 static mw_err wait_fd(int fd, short events, int timeout_ms, uint64_t deadline)
 {
     struct pollfd pfd;
@@ -67,7 +44,7 @@ static mw_err wait_fd(int fd, short events, int timeout_ms, uint64_t deadline)
     pfd.fd = fd;
     pfd.events = events;
     for (;;) {
-        if (!remaining_ms(deadline, &rem))
+        if (!mw_mono_remaining_ms(deadline, &rem))
             return MW_ERR_TIMEOUT;
         if (timeout_ms < rem)
             rem = timeout_ms;
@@ -134,15 +111,6 @@ static mw_err read_full(int fd, unsigned char *buf, size_t len, uint64_t deadlin
         return MW_ERR_IO; /* includes the peer closing early */
     }
     return MW_OK;
-}
-
-/* Same exemption the curl socket callback applies. Without CAP_NET_ADMIN the
- * mark is not set; that only matters while our ruleset is applied. */
-static void mark_socket(int fd)
-{
-    int mark = (int)MW_FW_MARK;
-
-    (void)setsockopt(fd, SOL_SOCKET, SO_MARK, &mark, sizeof mark);
 }
 
 static mw_err connect_marked(int fd, const struct sockaddr *sa, socklen_t len,
@@ -368,7 +336,7 @@ static mw_err query_one(const struct sockaddr *ns, socklen_t nslen,
     fd = socket(ns->sa_family, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (fd < 0)
         return MW_ERR_IO;
-    mark_socket(fd);
+    mw_nft_mark_socket(fd);
 
     rc = connect_marked(fd, ns, nslen, deadline);
     if (rc != MW_OK)
@@ -434,7 +402,7 @@ mw_err mw_dns_query(const char *host, char addrs[][MW_DNS_ADDR_MAX],
         return MW_ERR_IO;
     mw_hb_tick();
     id = random_id();
-    deadline = mono_ms() + MW_DNS_QUERY_BUDGET_MS;
+    deadline = mw_mono_ms() + MW_DNS_QUERY_BUDGET_MS;
 
     /* IPv4 first: it is what most endpoints use. AAAA is the fallback for a
      * v6-only name. */
@@ -446,7 +414,7 @@ mw_err mw_dns_query(const char *host, char addrs[][MW_DNS_ADDR_MAX],
         for (i = 0; i < nns && got == 0; i++) {
             size_t alen = 0;
 
-            if (mono_ms() >= deadline)
+            if (mw_mono_ms() >= deadline)
                 break;
             if (query_one((const struct sockaddr *)&ns[i], lens[i], q, qlen,
                           ans, sizeof ans, &alen, deadline) != MW_OK)

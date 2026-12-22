@@ -2,6 +2,7 @@
 
 #include <mw/ipcheck.h>
 #include <mw/atomic_file.h>
+#include <mw/text.h>
 #include <mw/rules.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -17,21 +18,6 @@
 static const char *const match_names[] = { "site", "domain", "cgroup" };
 static const char *const action_names[] = { "profile", "ip", "block",
                                            "direct" };
-
-/* Accepts printable ASCII minus the three characters that would need escaping
- * in the line format or in JSON. Empty fields are the caller's business. */
-static int field_ok(const char *s, size_t len)
-{
-    size_t i;
-
-    for (i = 0; i < len; i++) {
-        unsigned char ch = (unsigned char)s[i];
-
-        if (ch < 0x20 || ch >= 0x7f || ch == '|' || ch == '"' || ch == '\\')
-            return 0;
-    }
-    return 1;
-}
 
 /* Dot-separated labels of [a-z0-9-]: no empty label, none starting or ending
  * with '-'. allow_wild permits exactly one leading "*." (domain patterns). */
@@ -155,7 +141,7 @@ static mw_err set_pattern(mw_rule *r, const char *src, size_t len)
 {
     size_t i;
 
-    if (len == 0 || len >= sizeof r->pattern || !field_ok(src, len))
+    if (len == 0 || len >= sizeof r->pattern || !mw_text_field_ok(src, len))
         return MW_ERR_INVALID;
     memcpy(r->pattern, src, len);
     r->pattern[len] = '\0';
@@ -180,7 +166,7 @@ static mw_err set_target(mw_rule *r, const char *src, size_t len)
 {
     mw_public_ip ip;
 
-    if (len >= sizeof r->target || !field_ok(src, len))
+    if (len >= sizeof r->target || !mw_text_field_ok(src, len))
         return MW_ERR_INVALID;
 
     if (r->action == MW_RULE_BLOCK || r->action == MW_RULE_DIRECT)

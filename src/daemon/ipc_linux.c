@@ -5,6 +5,7 @@
 #include <mw/branding.h>
 #include <mw/ipc.h>
 #include <mw/mem.h>
+#include <mw/mono.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stddef.h>
@@ -88,21 +89,12 @@ static uint32_t get_u32(const uint8_t *p)
            ((uint32_t)p[2] << 8) | (uint32_t)p[3];
 }
 
-static int64_t mono_ms(void)
-{
-    struct timespec ts;
-
-    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
-        return 0;
-    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
-}
-
 /* Arms the socket timeouts to what remains of the whole-message deadline,
  * so a peer trickling bytes cannot reset the clock per chunk (BUG-018).
  * Returns 0 when the deadline has already passed. */
 static int arm_deadline(int fd, int64_t deadline_ms)
 {
-    int64_t remain = deadline_ms - mono_ms();
+    int64_t remain = deadline_ms - (int64_t)mw_mono_ms();
     struct timeval tv;
 
     if (remain <= 0)
@@ -1190,7 +1182,7 @@ mw_err mw_ipc_conn_send(mw_ipc_conn *conn, const void *body, size_t len)
             return mw_ipc_conn_flush(conn);
         }
         {
-            int64_t deadline = mono_ms() + (int64_t)conn->timeout_ms;
+            int64_t deadline = (int64_t)mw_mono_ms() + (int64_t)conn->timeout_ms;
 
             rc = send_all(conn->fd, header, sizeof header, deadline);
             if (rc != MW_OK || len == 0)
@@ -1212,7 +1204,7 @@ mw_err mw_ipc_conn_recv(mw_ipc_conn *conn, const void **body, size_t *len)
     *len = 0;
 
     {
-        int64_t deadline = mono_ms() + (int64_t)conn->timeout_ms;
+        int64_t deadline = (int64_t)mw_mono_ms() + (int64_t)conn->timeout_ms;
 
         rc = recv_all(conn->fd, header, sizeof header, deadline);
         if (rc != MW_OK)

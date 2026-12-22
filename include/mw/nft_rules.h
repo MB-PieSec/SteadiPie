@@ -20,6 +20,11 @@
  * requests can proceed. */
 #define MW_FW_MARK 0x4d570001u
 
+/* Best-effort SO_MARK on one daemon socket; errors are ignored (without
+ * CAP_NET_ADMIN the mark is not set, which only matters while our ruleset
+ * is applied). */
+void mw_nft_mark_socket(int fd);
+
 typedef struct mw_nft_pin {
     char addr[MW_NFT_ADDR_MAX]; /* IPv4 or IPv6, validated on generate */
     unsigned port;              /* 1..65535, matched for both tcp and udp */

@@ -1,3 +1,4 @@
+#define _DEFAULT_SOURCE /* SO_MARK is behind __USE_MISC under strict C99 */
 #include <mw/nft_rules.h>
 #include <mw/branding.h>
 #include <arpa/inet.h>
@@ -5,6 +6,18 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
+
+void mw_nft_mark_socket(int fd)
+{
+#ifdef SO_MARK
+    int mark = (int)MW_FW_MARK;
+
+    (void)setsockopt(fd, SOL_SOCKET, SO_MARK, &mark, sizeof mark);
+#else
+    (void)fd;
+#endif
+}
 
 int mw_nft_ifname_valid(const char *name)
 {

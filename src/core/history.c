@@ -35,7 +35,7 @@ typedef char mw_history_salt_fits[
 /* Printable ASCII without a tab or line break, so a record is exactly one
  * "host<TAB>ip" line. Hostnames are lower case after parsing in M7.3; here the
  * store keeps what it is given. */
-static int field_ok(const char *s, size_t len)
+static int history_field_ok(const char *s, size_t len)
 {
     size_t i;
 
@@ -54,8 +54,8 @@ static int site_valid(const char *host, const char *ip)
     size_t ilen = strlen(ip);
 
     return hlen > 0 && hlen < MW_HISTORY_HOST_MAX &&
-           ilen < MW_HISTORY_IP_MAX && field_ok(host, hlen) &&
-           field_ok(ip, ilen);
+           ilen < MW_HISTORY_IP_MAX && history_field_ok(host, hlen) &&
+           history_field_ok(ip, ilen);
 }
 
 static void put_le64(unsigned char *out, unsigned long long value)

@@ -93,6 +93,7 @@ add_library(mw_common STATIC
     src/common/err.c
     src/common/log.c
     src/common/mem.c
+    src/common/text.c
     src/common/atomic_file.c
     src/common/priv_linux.c
     src/common/config.c
