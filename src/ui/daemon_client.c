@@ -407,7 +407,7 @@ int read_kill_switch_settings(const char *socket_path,
     mw_json_obj parsed;
     kill_switch_settings_state tmp;
     uint64_t enabled, allow_lan, allow_ipv6, count, auto_resume, i;
-    uint64_t exempt_count;
+    uint64_t exempt_count, block_on_stop;
     const char *value;
 
     if (!settings)
@@ -424,6 +424,12 @@ int read_kill_switch_settings(const char *socket_path,
         !mw_json_uint(&parsed, "auto_resume", &auto_resume) ||
         auto_resume > MW_KS_AUTO_RESUME_MAX)
         return 0;
+    if (mw_json_str(&parsed, "block_on_stop") != NULL)
+        return 0;
+    if (!mw_json_uint(&parsed, "block_on_stop", &block_on_stop))
+        block_on_stop = 0;
+    if (block_on_stop > 1)
+        return 0;
     if (!load_form) {
         settings->ok = 1;
         return 1;
@@ -431,6 +437,7 @@ int read_kill_switch_settings(const char *socket_path,
     tmp = *settings;
     tmp.ok = 1;
     tmp.enabled = (int)enabled;
+    tmp.block_on_stop = (int)block_on_stop;
     tmp.allow_lan = (int)allow_lan;
     tmp.allow_ipv6_tunnel = (int)allow_ipv6;
     tmp.pin_count = (size_t)count;
@@ -495,9 +502,11 @@ int write_kill_switch_settings(const char *socket_path,
                  "{\"id\":41,\"cmd\":\"set-kill-switch\","
                  "\"enabled\":%d,\"expected\":\"%s\","
                  "\"allow_lan\":%d,\"allow_ipv6_tunnel\":%d,"
+                 "\"block_on_stop\":%d,"
                  "\"pin_count\":%zu,\"exempt_count\":%zu,\"auto_resume\":%d",
                  settings->enabled, settings->enabled ? settings->expected : "",
                  settings->allow_lan, settings->allow_ipv6_tunnel,
+                 settings->block_on_stop ? 1 : 0,
                  settings->pin_count, settings->exempt_count,
                  (int)settings->auto_resume);
     if (n < 0 || (size_t)n >= sizeof request)

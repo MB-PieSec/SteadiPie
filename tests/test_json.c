@@ -135,9 +135,10 @@ int main(void)
     }
 
     /* BUG-007: the fixed limits must cover every declared IPC shape. The
-     * largest is kill-switch settings: 9 base fields + 4 pins + 16 exempt
-     * interfaces (status reaches 20); rules text is the longest string. */
-    MW_CHECK(MW_JSON_MAX_MEMBERS >= 9 + MW_NFT_MAX_PINS + MW_NFT_MAX_EXEMPT);
+     * largest is kill-switch settings: 10 base fields (D8 adds block_on_stop)
+     * + 4 pins + 16 exempt interfaces (status reaches 20); rules text is the
+     * longest string. */
+    MW_CHECK(MW_JSON_MAX_MEMBERS >= 10 + MW_NFT_MAX_PINS + MW_NFT_MAX_EXEMPT);
     MW_CHECK(MW_JSON_MAX_MEMBERS >= 20);
     MW_CHECK(MW_JSON_STR_MAX > MW_RULE_TEXT_MAX);
     MW_CHECK(MW_JSON_STR_MAX - 1 >= MW_RULE_TEXT_MAX);

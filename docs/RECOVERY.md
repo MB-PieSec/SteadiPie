@@ -31,6 +31,9 @@ steadipiectl disarm
 systemctl disable steadipie.service   # until your config is fixed
 ```
 
+A clean `systemctl stop` already disarms unless "block on stop" is enabled;
+running `disarm` afterwards is always safe and also covers a crashed daemon.
+
 The daemon refuses `--kill-switch` without `--expect-ip`; create or check
 `/etc/steadipie/daemon.conf` (`MW_DAEMON_ARGS`, see the README Install section)
 for a stale expected IP,

@@ -302,14 +302,31 @@ site/domain/cgroup rules still load.
 
 Updated 2026-12-19 for Batch K (awaiting confirmation):
 JSON parser limits now cover every declared IPC shape: `MW_JSON_MAX_MEMBERS`
-is 29 (9 base kill-switch fields + 4 pins + 16 exemptions; status reaches 20)
-and `MW_JSON_STR_MAX` is 16385 capacity (16384 decoded bytes, covering rules text and event-log/paging strings); `events-export` reserves the trailing NUL byte for `mw_eventlog_read`.
+is 29 at that point (now 30 with D8's `block_on_stop`; see the D8 update
+above: 10 base kill-switch fields + 4 pins + 16 exemptions; status reaches 20)
+and `MW_JSON_STR_MAX` is 16385 capacity (16384 decoded bytes, covering rules
+text and event-log/paging strings); `events-export` reserves the trailing NUL byte for `mw_eventlog_read`.
 `site-mismatches` JSON-escapes `seen_ip` and `now_ip` like the other mismatch
 fields, so stored IPs with quotes/backslashes still produce valid JSON.
 Clients and command-level tests use one fixed request id per command from the
 shared table in §6 (including extension browser commands, selftest and
 dashboard controls); native-host passthrough tests intentionally probe arbitrary
 ids to verify transparent echo.
+
+Updated 2026-12-22 for D8 (awaiting confirmation):
+JSON `MW_JSON_MAX_MEMBERS` is 30 (10 kill-switch base fields now including
+`block_on_stop` + 4 pins + 16 exemptions; status still reaches 20).
+`ks_block_on_stop` defaults to 0; `--block-on-stop` is accepted only with
+`--kill-switch`; `set-kill-switch` accepts optional numeric `block_on_stop`
+0/1 (string/non-numeric or >1 rejected) and `kill-switch-settings` reports it.
+A clean stop (SIGTERM/SIGINT) disarms unless `ks_block_on_stop` is on; a
+systemd restart job (`$INVOCATION_ID` plus `systemctl list-jobs` showing
+`restart`) leaves rules in place so the restart has no gap; under systemd an
+unclear/failed job query leaves rules fail-closed; `kill -9` still leaves
+rules. Fatal internal exits never run the clean-stop disarm. Clean stop
+continues restoring DNS and timezone; crash leaves them for next-start
+recovery. Documented in `docs/SHUTDOWN.md` and tested by
+`tests/test_shutdown_semantics.c`.
 
 Updated 2026-12-21 for Fix-V2 (BUG-140/141, awaiting confirmation):
 `ARMED_OK` now always installs a persistent default-deny armed baseline
@@ -331,6 +348,7 @@ product table; resume/expiry/auto-resume restores the previous armed baseline
 or blocked rules; clean exit or crash leaves the installed ruleset in place.
 `docs/BEHAVIOR_BASELINE.md` historical entries above are left as written; §8
 reflects the current contract.
+
 
 Contents:
 
@@ -448,7 +466,7 @@ usage: steadipiectl [--socket PATH] status
 
 ```
 usage: steadipie-daemon [--socket PATH] [--log PATH] [--profiles PATH] [--rules PATH] [--apps PATH] [--history PATH] [--endpoint URL]... [--interval SECONDS] [--geo-url URL] [--geo-db PATH]
-       steadipie-daemon --kill-switch --expect-ip IP [--pin IP:PORT]... [--allow-lan] [--auto-resume SEC] [--fw-backend nft|mock] ...
+       steadipie-daemon --kill-switch --expect-ip IP [--pin IP:PORT]... [--allow-lan] [--allow-ipv6-tunnel] [--auto-resume SEC] [--block-on-stop] [--fw-backend nft|mock] ...
        steadipie-daemon --dns-listen ADDR:PORT (--dns-upstream ADDR:PORT | --dns-doh HTTPS_URL | --dns-dot HOST:PORT) [--dns-takeover [--resolvconf PATH] [--nm-conf PATH]] ...
   --endpoint may be repeated (max 4); no endpoint is contacted by default.
   --interval is the fallback poll, 1-3600 seconds (default 5); network events trigger a check after 1s.
@@ -635,7 +653,9 @@ N bytes  JSON object body
   its frame state after `MW_OK`, so a second call reads the next frame; the
   returned body pointer remains valid until the next receive call or close.
 - Max flat JSON decoded string value length is 16384 (`MW_JSON_STR_MAX = 16385`
-  includes the trailing NUL), member count `MW_JSON_MAX_MEMBERS = 29`; numbers are
+  includes the trailing NUL), member count `MW_JSON_MAX_MEMBERS = 30` (10
+  kill-switch base members including `block_on_stop`, 4 pins, 16 exemptions);
+  numbers are
   unsigned ints in the parser.
 
 ### Commands (49 dispatches in `handle_conn`)
@@ -659,8 +679,8 @@ Notation: fields are exact JSON keys. "req" = request; "rep" = reply beyond
 | --- | --- | --- | --- |
 | `settings` | none | `interval` int seconds, `endpoint_count`, `endpoint0`..`endpointN-1`, `interfaces` (`"name kind\n"` lines, `kind` int) | interfaces from current system |
 | `set-settings` | `interval` 1..3600, `endpoint_count` 0..4, `endpoint0..N-1` each https URL | none | Errors: `interval out of range`, `bad endpoint count`, `endpoint must be an https:// URL`; saves config |
-| `kill-switch-settings` | none | `enabled` 0/1, `auto_resume` uint, `expected`, `allow_lan` 0/1, `allow_ipv6_tunnel` 0/1, `pin_count`, `pin0..`, `exempt_count`, `exempt0..` | pins omitted when disabled; expected `""` when disabled |
-| `set-kill-switch` | `enabled` 0/1, `auto_resume` 0..86400, `allow_lan` 0/1, `allow_ipv6_tunnel` 0/1, `pin_count` 0..4, `pin0..`, `exempt_count` optional (default 0, max 16), `exempt0..` valid ifnames, `expected` valid IP required when `enabled=1` | none | Errors include `invalid kill switch settings`, `invalid LAN setting`, `invalid IPv6 setting`, `bad pinned endpoint count`, `invalid pinned endpoint`, `bad exempt interface count`, `invalid exempt interface`, `invalid expected IP`, `cannot arm kill switch`, `cannot update kill switch` (transactional live reconfigure/observation failure restores old settings/state/backend, or sets explicit pending resync target that the loop retries independently of endpoints if restore also fails), `cannot disable kill switch` (unconditional clear when backend exists; failure keeps enabled/armed state for retry); enabled updates preserve current state, failed init/re-init restores old controller/backend, fresh failed init with failed clear keeps fail-closed blocking target pending, disabled rollback keeps explicit clear target pending across non-transition syncs and retries clear, and disarming clears armed firewall |
+| `kill-switch-settings` | none | `enabled` 0/1, `auto_resume` uint, `block_on_stop` 0/1, `expected`, `allow_lan` 0/1, `allow_ipv6_tunnel` 0/1, `pin_count`, `pin0..`, `exempt_count`, `exempt0..` | pins omitted when disabled; expected `""` when disabled |
+| `set-kill-switch` | `enabled` 0/1, `auto_resume` 0..86400, optional `block_on_stop` 0/1 (absent preserves current), `allow_lan` 0/1, `allow_ipv6_tunnel` 0/1, `pin_count` 0..4, `pin0..`, `exempt_count` optional (default 0, max 16), `exempt0..` valid ifnames, `expected` valid IP required when `enabled=1` | none | Errors include `invalid kill switch settings`, `invalid stop setting`, `invalid LAN setting`, `invalid IPv6 setting`, `bad pinned endpoint count`, `invalid pinned endpoint`, `bad exempt interface count`, `invalid exempt interface`, `invalid expected IP`, `cannot arm kill switch`, `cannot update kill switch` (transactional live reconfigure/observation failure restores old settings/state/backend, or sets explicit pending resync target that the loop retries independently of endpoints if restore also fails), `cannot disable kill switch` (unconditional clear when backend exists; failure keeps enabled/armed state for retry); enabled updates preserve current state, failed init/re-init restores old controller/backend, fresh failed init with failed clear keeps fail-closed blocking target pending, disabled rollback keeps explicit clear target pending across non-transition syncs and retries clear, and disarming clears armed firewall |
 | `reconnect-settings` | none | `enabled` 0/1, `argc`, `attempts`, `last_ok` 0/1, `last_age` seconds, `arg0..` | |
 | `set-reconnect` | `enabled` 0/1, `argc` 0..8, `arg0..` strings | none | `invalid reconnect settings`, `missing reconnect argument`, `invalid reconnect command` |
 | `reconnect-run` | none | `exit_ok` 0/1 | `no reconnect command is set`, `reconnect command is disabled`; requires enabled and runs command regardless of KS state |
@@ -806,6 +826,7 @@ usage and exits 1; `--help`/`-h` exits 0.
 | `--allow-lan` | flag | off | requires `--kill-switch` |
 | `--allow-ipv6-tunnel` | flag | off | requires `--kill-switch`; omitted from synopsis line 2 |
 | `--auto-resume SEC` | 0..86400 | 0 | requires `--kill-switch` |
+| `--block-on-stop` | flag | off | requires `--kill-switch`; keeps rules on a clean stop (see `docs/SHUTDOWN.md`) |
 | `--fw-backend nft\|mock` | string | `nft` | unknown name fails after parsing |
 | `--dns-listen ADDR:PORT` | literal IP:port | off | needs exactly one of the three upstream flags; port 53 needs root |
 | `--dns-upstream ADDR:PORT` | literal IP:port, v6 bracketed | none | mode 0 |
@@ -819,7 +840,8 @@ usage and exits 1; `--help`/`-h` exits 0.
 Default paths for files not passed via flags are computed with the product
 slug. `--kill-switch` without any valid expected IP exits 1 with
 `steadipie-daemon: --kill-switch needs --expect-ip`. Options `--expect-ip`,
-`--pin`, `--allow-lan`, `--allow-ipv6-tunnel`, `--auto-resume` without
+`--pin`, `--allow-lan`, `--allow-ipv6-tunnel`, `--auto-resume`,
+`--block-on-stop` without
 `--kill-switch` exit 1 (`... need --kill-switch`). Those explicit kill-switch
 flags override the matching persisted `ks_*` config keys; config-only
 exemptions still load when flags are given.
@@ -944,6 +966,7 @@ committed-with-warning. All keys are strings parsed by
 | `ks_auto_resume` | only when `--kill-switch` and no `--auto-resume` flag | yes | 0..86400 seconds |
 | `ks_allow_lan` | only when `--kill-switch` and no `--allow-lan` flag | yes | `"1"` = on |
 | `ks_allow_ipv6_tunnel` | only when `--kill-switch` and no `--allow-ipv6-tunnel` flag | yes | `"1"` = on |
+| `ks_block_on_stop` | only when `--kill-switch` and no `--block-on-stop` flag | yes | `"1"` = keep rules on a clean stop (default 0) |
 | `ks_pin_count` | only when `--kill-switch` and no `--pin` flag | yes | 0..4 |
 | `ks_pin0`..`N` | only when `--kill-switch` and no `--pin` flag | yes | `IP:PORT` formatted (`mw_nft_pin_format`); invalid stops list |
 | `ks_exempt_count` | only when `--kill-switch` | yes | 0..16 |
@@ -1162,13 +1185,16 @@ changed in A4):
   re-render it; snapshot restore uses the baseline when old `rules_applied`
   was set. Only `PAUSED_BY_USER`/disabled states clear the product table;
   resume/expiry/auto-resume restores the previous baseline or blocked rules;
-  clean exit or crash leaves the installed baseline or blocked rules in place.
+  a crash (`kill -9`) or systemd restart leaves the installed baseline or
+  blocked rules in place; a clean stop disarms them unless `ks_block_on_stop`
+  is set (D8, `docs/SHUTDOWN.md`).
 - **Startup/shutdown:** post-lock startup failures call `startup_cleanup`,
   closing DNS, firewall, geodb, event log, signal fd, IPC server, runtime dir
   fd (if still open), and lock fd, and (when system state changed) attempting
   DNS takeover stop and timezone restore with failures logged and retry state
   retained. Normal shutdown stops takeover, reverts timezone if
-  `tz_revert_on_exit`, closes DNS/IPC/eventlog, and closes the lock.
+  `tz_revert_on_exit`, disarms the firewall unless `block_on_stop` or a
+  systemd restart job is detected, closes DNS/IPC/eventlog, and closes the lock.
 - **Restore-state retention:** `mw_rc_restore` restores the original file,
   unlinks the backup, and fsyncs the directory (recreating the backup and
   returning `MW_ERR_IO` if that fsync fails); `takeover_resolvconf` returns
@@ -1290,7 +1316,13 @@ changed in A4):
   memory (`mw_resolved_close`, `mw_nm_free`, `mw_rc_free`) so the process is
   leak-free, while the on-disk `resolv.conf` backup and any durable
   NetworkManager reload-pending marker remain the retry handles for the next
-  start or `dns-restore`.
+  start or `dns-restore`. After DNS/timezone restore, `stop_firewall` clears
+  the product table on an ordinary clean stop, keeps it when
+  `ks_block_on_stop` is on, or keeps it when `$INVOCATION_ID` and
+  `systemctl list-jobs` show a restart job for `<slug>.service`; the job query
+  has a 2 second deadline, and a failed/unclear query under systemd leaves the
+  rules fail-closed with a warning. Fatal internal exits do not run the
+  clean-stop disarm. A failed clear is logged and leaves the rules installed.
 - **TLS CA override:** `mw_tls_ca_override_open` rejects any `SSL_CERT_DIR`
   presence (even empty) and validates `SSL_CERT_FILE` when set (absolute,
   non-symlink regular file, non-empty, owner root or euid, no group/world

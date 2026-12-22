@@ -52,6 +52,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -152,6 +153,10 @@ struct daemon {
     mw_ksctl ksctl;
     mw_nft_config nft_cfg;
     unsigned auto_resume;
+    /* D8: keep the installed rules when the service is stopped cleanly
+     * (otherwise a clean stop disarms them). Default off; crashes and
+     * systemd restarts always keep the rules. */
+    int block_on_stop;
     /* VPN reconnect command (M11.3): owner-supplied argv, run when the kill
      * switch blocks and auto-reconnect is on. Never a shell string. */
     mw_reconnect reconnect;
@@ -394,7 +399,7 @@ static void usage(void)
             "[--interval SECONDS] [--geo-url URL] [--geo-db PATH]\n"
             "       %s-daemon --kill-switch --expect-ip IP "
             "[--pin IP:PORT]... [--allow-lan] [--allow-ipv6-tunnel] "
-            "[--auto-resume SEC] [--fw-backend nft|mock] "
+            "[--auto-resume SEC] [--block-on-stop] [--fw-backend nft|mock] "
             "[--tz-backend linux|mock] ...\n"
             "       %s-daemon --dns-listen ADDR:PORT"
             " (--dns-upstream ADDR:PORT | --dns-doh HTTPS_URL |"
@@ -830,8 +835,9 @@ static void reply_kill_switch_settings(struct daemon *d, mw_ipc_conn *conn,
 
     n = snprintf(buf, sizeof buf,
                  "{\"id\":%llu,\"ok\":1,\"enabled\":%d,"
-                 "\"auto_resume\":%u",
-                 (unsigned long long)id, d->ks_enabled, d->auto_resume);
+                 "\"auto_resume\":%u,\"block_on_stop\":%d",
+                 (unsigned long long)id, d->ks_enabled, d->auto_resume,
+                 d->block_on_stop);
     if (n < 0 || (size_t)n >= sizeof buf) {
         reply_error(d, conn, id, "settings reply too large");
         return;
@@ -1337,12 +1343,17 @@ static void handle_kill_switch_settings(struct daemon *d, mw_ipc_conn *conn,
     mw_public_ip expected;
     mw_nft_config cfg;
     uint64_t enabled, count, i, auto_resume;
+    uint64_t block_on_stop = (uint64_t)d->block_on_stop;
     mw_err rc;
 
     if (!mw_json_uint(req, "enabled", &enabled) || enabled > 1 ||
         !mw_json_uint(req, "auto_resume", &auto_resume) ||
         auto_resume > MW_KS_AUTO_RESUME_MAX)
         { reply_error(d, conn, id, "invalid kill switch settings"); return; }
+    if (mw_json_str(req, "block_on_stop") != NULL ||
+        (mw_json_uint(req, "block_on_stop", &block_on_stop) &&
+         block_on_stop > 1))
+        { reply_error(d, conn, id, "invalid stop setting"); return; }
 
     cfg = d->nft_cfg;
     if (!mw_json_uint(req, "allow_lan", &i) || i > 1)
@@ -1455,10 +1466,12 @@ static void handle_kill_switch_settings(struct daemon *d, mw_ipc_conn *conn,
 
     d->nft_cfg = cfg;
     d->auto_resume = (unsigned)auto_resume;
+    d->block_on_stop = (int)block_on_stop;
     log_line(d, MW_LOG_INFO,
              "kill switch settings changed over ipc: enabled=%llu, pins=%zu,"
-             " exempt=%zu", (unsigned long long)enabled, cfg.pin_count,
-             cfg.exempt_count);
+             " exempt=%zu, block_on_stop=%d",
+             (unsigned long long)enabled, cfg.pin_count, cfg.exempt_count,
+             d->block_on_stop);
     if (!persist_config_reply(d, conn, id))
         return;
     reply_ok(d, conn, id);
@@ -4197,7 +4210,8 @@ static int config_int(mw_config *cfg, const char *key, long min, long max,
 static void load_config(struct daemon *d, int flags_interval,
                         int flags_auto_resume, int flags_allow_lan,
                         int flags_allow_ipv6, int flags_pin,
-                        mw_public_ip *expected, int *expected_set)
+                        int flags_block_on_stop, mw_public_ip *expected,
+                        int *expected_set)
 {
     mw_config *cfg = NULL;
     const char *value;
@@ -4407,6 +4421,9 @@ static void load_config(struct daemon *d, int flags_interval,
         value = mw_config_get(cfg, "ks_allow_ipv6_tunnel");
         if (value && !flags_allow_ipv6)
             d->nft_cfg.ipv6_allow_tunnel = strcmp(value, "1") == 0;
+        value = mw_config_get(cfg, "ks_block_on_stop");
+        if (value && !flags_block_on_stop)
+            d->block_on_stop = strcmp(value, "1") == 0;
         value = mw_config_get(cfg, "ks_pin_count");
         if (value && !flags_pin) {
             char *end = NULL;
@@ -4565,6 +4582,8 @@ static mw_err save_config(struct daemon *d)
     (void)mw_config_set(cfg, "ks_allow_lan", nbuf);
     (void)snprintf(nbuf, sizeof nbuf, "%d", d->nft_cfg.ipv6_allow_tunnel);
     (void)mw_config_set(cfg, "ks_allow_ipv6_tunnel", nbuf);
+    (void)snprintf(nbuf, sizeof nbuf, "%d", d->block_on_stop);
+    (void)mw_config_set(cfg, "ks_block_on_stop", nbuf);
     (void)snprintf(nbuf, sizeof nbuf, "%zu", d->nft_cfg.pin_count);
     (void)mw_config_set(cfg, "ks_pin_count", nbuf);
     for (i = 0; i < d->nft_cfg.pin_count; i++) {
@@ -5592,6 +5611,190 @@ static int prepare_runtime_dir(int *out_fd)
     return 0;
 }
 
+/* D8: a systemd restart runs stop then start, so the stop half must not disarm
+ * or the restart would open an unfiltered gap. Both stop and restart send
+ * SIGTERM; only systemd's queued job type tells them apart. $INVOCATION_ID is
+ * set by systemd for service processes, and "systemctl list-jobs" reports the
+ * active job type. A failed/unclear query under systemd is UNKNOWN and the
+ * caller keeps the rules fail-closed. */
+enum stop_job_kind {
+    STOP_JOB_NOT_SYSTEMD = 0,
+    STOP_JOB_RESTART,
+    STOP_JOB_STOP,
+    STOP_JOB_UNKNOWN
+};
+
+static enum stop_job_kind systemd_stop_job_kind(void)
+{
+    char buf[8192];
+    char unit[128];
+    int fds[2];
+    int n;
+    pid_t pid;
+    int status = 0;
+    int exited = 0;
+    int64_t deadline;
+    size_t used = 0;
+    const char *line;
+
+    if (!getenv("INVOCATION_ID") || !getenv("INVOCATION_ID")[0])
+        return STOP_JOB_NOT_SYSTEMD;
+    n = snprintf(unit, sizeof unit, "%s.service", MW_PRODUCT_SLUG);
+    if (n < 0 || (size_t)n >= sizeof unit)
+        return STOP_JOB_UNKNOWN;
+    if (pipe(fds) != 0)
+        return STOP_JOB_UNKNOWN;
+    pid = fork();
+    if (pid < 0) {
+        (void)close(fds[0]);
+        (void)close(fds[1]);
+        return STOP_JOB_UNKNOWN;
+    }
+    if (pid == 0) {
+        int devnull;
+
+        (void)close(fds[0]);
+        if (dup2(fds[1], STDOUT_FILENO) < 0)
+            _exit(127);
+        (void)close(fds[1]);
+        devnull = open("/dev/null", O_WRONLY);
+        if (devnull >= 0) {
+            (void)dup2(devnull, STDERR_FILENO);
+            (void)close(devnull);
+        }
+        execlp("systemctl", "systemctl", "--no-pager", "--no-legend",
+               "list-jobs", (char *)NULL);
+        _exit(127);
+    }
+    (void)close(fds[1]);
+    deadline = mono_ms() + 2000;
+    while (used + 1 < sizeof buf) {
+        struct pollfd pfd;
+        int64_t remain = deadline - mono_ms();
+        int pr;
+
+        if (remain <= 0)
+            break;
+        pfd.fd = fds[0];
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+        pr = poll(&pfd, 1, (int)remain);
+        if (pr < 0 && errno == EINTR)
+            continue;
+        if (pr <= 0)
+            break;
+        if (pfd.revents & (POLLIN | POLLHUP)) {
+            ssize_t got = read(fds[0], buf + used, sizeof buf - 1 - used);
+
+            if (got > 0) {
+                used += (size_t)got;
+                continue;
+            }
+            if (got == 0) {
+                exited = 1;
+                break;
+            }
+            if (errno == EINTR)
+                continue;
+        }
+        break;
+    }
+    (void)close(fds[0]);
+    if (!exited)
+        (void)kill(pid, SIGKILL);
+    while (waitpid(pid, &status, 0) < 0) {
+        if (errno != EINTR)
+            return STOP_JOB_UNKNOWN;
+    }
+    /* Full output is required: a buffer-full loop exit leaves exited == 0
+     * and is treated as UNKNOWN (fail closed). */
+    if (!exited || !WIFEXITED(status) || WEXITSTATUS(status) != 0)
+        return STOP_JOB_UNKNOWN;
+    buf[used] = '\0';
+    line = buf;
+    while (*line) {
+        const char *eol = strchr(line, '\n');
+        size_t len = eol ? (size_t)(eol - line) : strlen(line);
+        char row[512];
+        char *save = NULL;
+        char *job;
+        char *name;
+        char *type;
+
+        if (len >= sizeof row)
+            len = sizeof row - 1;
+        memcpy(row, line, len);
+        row[len] = '\0';
+        job = strtok_r(row, " \t\r", &save);
+        name = job ? strtok_r(NULL, " \t\r", &save) : NULL;
+        type = name ? strtok_r(NULL, " \t\r", &save) : NULL;
+        if (name && type && strcmp(name, unit) == 0) {
+            if (strstr(type, "restart") != NULL)
+                return STOP_JOB_RESTART;
+            if (strcmp(type, "stop") == 0)
+                return STOP_JOB_STOP;
+        }
+        if (!eol)
+            break;
+        line = eol + 1;
+    }
+    return STOP_JOB_UNKNOWN;
+}
+
+/* Called only on the SIGTERM/SIGINT stop path. Removes the firewall table on
+ * a clean stop unless block_on_stop, a systemd restart job, or an unclear
+ * systemd job query keeps it (fail closed). Returns 1 when rules were
+ * deliberately kept, so the caller skips the generic "left in place" warning. */
+static int stop_firewall(struct daemon *d)
+{
+    int has_rules;
+    enum stop_job_kind kind;
+
+    if (!d->fw || !d->ks_enabled)
+        return 0;
+    has_rules = mw_ksctl_applied(&d->ksctl) ||
+                mw_ksctl_rules_applied(&d->ksctl) ||
+                d->ksctl.resync_pending;
+    if (!has_rules)
+        return 0;
+    if (d->block_on_stop) {
+        log_line(d, MW_LOG_INFO,
+                 "kill switch: block on stop is on; rules left in place"
+                 " (run '%sctl disarm' to remove)", MW_PRODUCT_SLUG);
+        return 1;
+    }
+    kind = systemd_stop_job_kind();
+    if (kind == STOP_JOB_RESTART) {
+        log_line(d, MW_LOG_INFO,
+                 "kill switch: rules stay in place for systemd restart");
+        return 1;
+    }
+    if (kind == STOP_JOB_UNKNOWN) {
+        log_line(d, MW_LOG_WARN,
+                 "kill switch: cannot determine the systemd job type; leaving"
+                 " rules in place fail-closed (run '%sctl disarm' if this was"
+                 " an ordinary stop)", MW_PRODUCT_SLUG);
+        return 1;
+    }
+    {
+        mw_err crc = mw_fw_clear(d->fw);
+
+        if (crc == MW_OK) {
+            d->ksctl.applied = 0;
+            d->ksctl.rules_applied = 0;
+            d->ksctl.resync_pending = 0;
+            d->ksctl.resync_target = MW_KS_RESYNC_NONE;
+            log_line(d, MW_LOG_INFO,
+                     "kill switch: disarmed on clean stop");
+        } else {
+            log_line(d, MW_LOG_ERROR,
+                     "kill switch: cannot remove rules on clean stop: %s",
+                     mw_strerror(crc));
+        }
+    }
+    return 0;
+}
+
 /* Releases everything acquired after the instance lock and reverts any
  * system DNS/timezone state already applied (system_changed). The process is
  * exiting, so unresolved restore handles are logged and then released to stay
@@ -5692,10 +5895,12 @@ int main(int argc, char **argv)
     int flags_allow_lan = 0;
     int flags_allow_ipv6 = 0;
     int flags_pin = 0;
+    int flags_block_on_stop = 0;
     sigset_t stop_set;
     int signal_fd = -1;
     int lock_fd = -1;
     int exit_code = EXIT_SUCCESS;
+    int stop_requested = 0;
     int netmon_index = -1;
     int i;
     mw_err rc;
@@ -5838,6 +6043,9 @@ int main(int argc, char **argv)
             }
             d.auto_resume = (unsigned)secs;
             flags_auto_resume = 1;
+        } else if (strcmp(argv[i], "--block-on-stop") == 0) {
+            d.block_on_stop = 1;
+            flags_block_on_stop = 1;
         } else if (strcmp(argv[i], "--fw-backend") == 0 && i + 1 < argc) {
             d.fw_backend = argv[++i];
         } else if (strcmp(argv[i], "--tz-backend") == 0 && i + 1 < argc) {
@@ -5911,7 +6119,8 @@ int main(int argc, char **argv)
     d.tz_revert_on_exit = 1; /* default; the config file may turn it off */
     d.browser_mode = 3; /* default: extension + hardened both enabled */
     load_config(&d, flags_interval, flags_auto_resume, flags_allow_lan,
-                flags_allow_ipv6, flags_pin, &expected, &expected_set);
+                flags_allow_ipv6, flags_pin, flags_block_on_stop, &expected,
+                &expected_set);
     if (d.ks_enabled && !expected_set) {
         fprintf(stderr, "%s-daemon: --kill-switch needs --expect-ip\n",
                 MW_PRODUCT_SLUG);
@@ -5919,10 +6128,11 @@ int main(int argc, char **argv)
     }
     if (!d.ks_enabled && (expected_set || d.nft_cfg.pin_count > 0 ||
                           d.nft_cfg.allow_lan || d.nft_cfg.ipv6_allow_tunnel ||
-                          flags_auto_resume)) {
+                          flags_auto_resume || flags_block_on_stop)) {
         fprintf(stderr,
                 "%s-daemon: --expect-ip, --pin, --allow-lan,"
-                " --allow-ipv6-tunnel and --auto-resume need --kill-switch\n",
+                " --allow-ipv6-tunnel, --block-on-stop and --auto-resume "
+                "need --kill-switch\n",
                 MW_PRODUCT_SLUG);
         return EXIT_FAILURE;
     }
@@ -6581,6 +6791,7 @@ int main(int argc, char **argv)
             if (got == (ssize_t)sizeof si) {
                 log_line(&d, MW_LOG_INFO, "received signal %u, stopping",
                          (unsigned)si.ssi_signo);
+                stop_requested = 1;
                 break;
             }
         }
@@ -6775,11 +6986,18 @@ int main(int argc, char **argv)
                  "timezone: %s stays applied (revert on exit is off); "
                  "restored at next start",
                  d.tz.applied);
-    mw_dns_close(d.dns);
-    dns_active_clear(&d);
-    mw_ipc_server_close(d.server);
-    mw_geodb_close(d.geodb);
-    warn_firewall_left(&d);
+    {
+        /* Fatal internal exits fail closed: only a requested signal stop
+         * applies the clean-stop disarm/restart policy. */
+        int kept = stop_requested ? stop_firewall(&d) : 0;
+
+        mw_dns_close(d.dns);
+        dns_active_clear(&d);
+        mw_ipc_server_close(d.server);
+        mw_geodb_close(d.geodb);
+        if (!kept)
+            warn_firewall_left(&d);
+    }
     if (d.fw)
         mw_fw_close(d.fw);
     close(signal_fd);

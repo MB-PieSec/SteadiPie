@@ -98,6 +98,10 @@ Then enable and start it deliberately:
 sudo systemctl enable --now steadipie.service
 ```
 
+A clean `systemctl stop` removes the firewall rules unless "block on stop" is
+enabled (CLI `--block-on-stop`, or Settings -> Kill switch); `systemctl
+restart` and a crash keep them. See [docs/SHUTDOWN.md](docs/SHUTDOWN.md).
+
 ---
 
 > ⚠️ **Safety first:** firewall work can lock you out of your own machine.

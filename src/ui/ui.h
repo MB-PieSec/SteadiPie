@@ -64,6 +64,7 @@ typedef struct ui_strings {
     const char *ks_settings;
     const char *ks_settings_description;
     const char *ks_arm;
+    const char *ks_block_on_stop;
     const char *ks_expected;
     const char *ks_allow_lan;
     const char *ks_allow_ipv6;
@@ -149,6 +150,7 @@ typedef struct ui_strings {
     const char *ks_expected_hint;
     const char *ks_allow_lan_hint;
     const char *ks_allow_ipv6_hint;
+    const char *ks_block_on_stop_hint;
     const char *ks_auto_resume_hint;
     const char *dns_enable_hint;
     const char *dns_mode_hint;

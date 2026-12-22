@@ -111,6 +111,7 @@ static void kill_switch_tab(cui_ctx *ui, const char *socket_path,
             cui_alert(ui, text.ks_unavailable, .tone = CUI_TONE_DANGER);
         } else {
             bool arm = kill_switch->enabled != 0;
+            bool block_on_stop = kill_switch->block_on_stop != 0;
             bool allow_lan = kill_switch->allow_lan != 0;
             bool allow_ipv6 = kill_switch->allow_ipv6_tunnel != 0;
 
@@ -118,6 +119,12 @@ static void kill_switch_tab(cui_ctx *ui, const char *socket_path,
                 kill_switch->enabled = arm ? 1 : 0;
                 kill_switch->dirty = 1;
             }
+            if (cui_switch(ui, text.ks_block_on_stop, &block_on_stop,
+                           .description = NULL)) {
+                kill_switch->block_on_stop = block_on_stop ? 1 : 0;
+                kill_switch->dirty = 1;
+            }
+            note(ui, text.ks_block_on_stop_hint, 0);
             if (kill_switch->enabled) {
                 if (cui_input(ui, "kill-switch-expected",
                               kill_switch->expected,

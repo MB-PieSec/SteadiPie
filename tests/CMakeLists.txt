@@ -237,6 +237,14 @@ target_compile_definitions(test_daemon_killswitch PRIVATE
 add_dependencies(test_daemon_killswitch ${MW_PRODUCT_SLUG}-daemon)
 add_test(NAME daemon_killswitch COMMAND test_daemon_killswitch)
 
+add_executable(test_shutdown_semantics test_shutdown_semantics.c)
+target_link_libraries(test_shutdown_semantics PRIVATE mw_common mw_hardening)
+target_compile_definitions(test_shutdown_semantics PRIVATE
+    MW_DAEMON_PATH="$<TARGET_FILE:${MW_PRODUCT_SLUG}-daemon>"
+    MW_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+add_dependencies(test_shutdown_semantics ${MW_PRODUCT_SLUG}-daemon)
+add_test(NAME shutdown_semantics COMMAND test_shutdown_semantics)
+
 add_executable(test_daemon_sites test_daemon_sites.c)
 target_link_libraries(test_daemon_sites PRIVATE mw_common mw_hardening)
 target_compile_definitions(test_daemon_sites PRIVATE

@@ -127,9 +127,12 @@ steadipie-daemon --kill-switch --expect-ip 203.0.113.9 \
   would make a hostname endpoint unrecoverable. The client is deliberately tiny
   (no cache, no search domains, no `/etc/hosts`) and remains the daemon's own
   endpoint resolver; the configurable local forwarder is separate.
-- On a clean exit or a crash, whatever ruleset is installed is **left in
-  place** (the armed baseline while `ARMED_OK`, blocking rules while blocked;
-  fail closed). `steadipiectl disarm` is the local recovery command.
+- A clean stop (SIGTERM/SIGINT, including `systemctl stop`) removes the
+  firewall table by default so the machine is not left offline; set
+  `ks_block_on_stop` / `--block-on-stop` (Settings -> Kill switch -> Block
+  traffic after a clean stop) to keep the rules instead. A crash (`kill -9`)
+  or a systemd `restart` job leaves the installed ruleset in place (fail
+  closed / no gap). `steadipiectl disarm` is the local recovery command.
 - `steadipiectl status` reports the state (`init`, `armed-ok`,
   `blocked-ip-changed`, ...) and the expected IP.
 - `--fw-backend mock` runs the same logic without touching the host. It is for
@@ -255,12 +258,14 @@ namespace against an existing path).
   both allowed on the pinned port).
 - A failed IP check does not block. `BLOCKED_NO_CONNECTION` exists in the state
   machine but is not wired to a reliable link-down signal.
-- The panic latch is in memory only. Firewall rules remain on daemon exit; a
-  restart reinitializes state and, once the expected IP is checked, replaces a
-  blocked ruleset with the armed baseline (never an unfiltered table). During
-  a user-requested pause the rules are intentionally removed; if a manually
-  launched daemon crashes during that pause, its timer cannot restore
-  protection until the daemon is started again.
+- The panic latch is in memory only. A crash (`kill -9`) or a systemd
+  `restart` leaves the firewall rules on daemon exit; a clean stop removes
+  them unless "block on stop" is enabled (see `docs/SHUTDOWN.md` for the full
+  event table). A restart reinitializes state and, once the expected IP is
+  checked, replaces a blocked ruleset with the armed baseline (never an
+  unfiltered table). During a user-requested pause the rules are intentionally
+  removed; if a manually launched daemon crashes during that pause, its timer
+  cannot restore protection until the daemon is started again.
 - After a local `disarm` while blocked, the daemon keeps reporting blocked until
   the next state change.
 - Traffic behaviour and the boot path are covered by the namespace test above,

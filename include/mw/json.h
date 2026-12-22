@@ -12,9 +12,9 @@
  *
  * On any error the contents of *out are unspecified. */
 /* Largest daemon request/reply shape: set-kill-switch and
- * kill-switch-settings carry 9 base members plus up to 4 pins and 16 exempt
+ * kill-switch-settings carry 10 base members plus up to 4 pins and 16 exempt
  * interfaces; status carries up to 20. */
-#define MW_JSON_MAX_MEMBERS 29
+#define MW_JSON_MAX_MEMBERS 30
 #define MW_JSON_KEY_MAX     32
 /* Buffer capacity (includes the trailing NUL) covering the largest IPC text
  * string, rules text (MW_RULE_TEXT_MAX = 16384 decoded bytes), as well as

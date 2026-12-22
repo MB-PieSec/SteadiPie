@@ -329,6 +329,7 @@ def main():
         for suffix in (
                 "share/applications/steadipie.desktop",
                 "share/icons/hicolor/scalable/apps/steadipie.svg",
+                "share/doc/steadipie/SHUTDOWN.md",
                 "/etc/logrotate.d/steadipie",
                 "/etc/opt/chrome/native-messaging-hosts/steadipie_native_host.json",
                 "/etc/chromium/native-messaging-hosts/steadipie_native_host.json",

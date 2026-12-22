@@ -84,6 +84,7 @@ int main(void)
                              "203.0.113.5:51820") == 0);
                 CHECK(loaded.kill_switch.exempt_count == 1 &&
                       exempted(&loaded.kill_switch, "wg0"));
+                CHECK(loaded.kill_switch.block_on_stop == 1);
                 CHECK(strstr(loaded.settings.interfaces, "eth0 0") != NULL);
                 loaded.settings.section = 0;
                 frames(ui, &loaded, fd.path, 2);
@@ -102,6 +103,17 @@ int main(void)
                 frames(ui, &loaded, fd.path, 2);
                 CHECK(loaded.kill_switch.dirty == 1);
                 CHECK(exempted(&loaded.kill_switch, "eth0"));
+                /* D8: block-on-stop switch is drawn and toggles its state. */
+                r = cui_get_rect(ui, ui_switch_id(text.ks_block_on_stop));
+                CHECK(r.w > 0 && r.h > 0);
+                cui_input_mouse_move(ui, r.x + r.w / 2, r.y + r.h / 2);
+                frames(ui, &loaded, fd.path, 1);
+                cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+                frames(ui, &loaded, fd.path, 1);
+                cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+                frames(ui, &loaded, fd.path, 2);
+                CHECK(loaded.kill_switch.block_on_stop == 0);
+                CHECK(loaded.kill_switch.dirty == 1);
                 ui_fake_stop(&fd);
             }
         }

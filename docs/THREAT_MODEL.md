@@ -69,8 +69,11 @@ public IP. It does not change the IP; it aligns everything around it.
   enabled), plus optional LAN ranges and a final IPv6 drop; DNS-takeover
   udp/tcp 53/853 drops come before compiled user cgroup rules, so a `direct`
   cgroup accept cannot bypass them. Only `PAUSED_BY_USER` and disabled states
-  clear the product table; clean exit or crash leaves the installed baseline
-  or blocked ruleset in place. What this does not cover: the baseline trusts
+  clear the product table while running; a clean stop also clears it unless
+  `ks_block_on_stop` (D8) is enabled, while a crash (`kill -9`) or systemd
+  `restart` leaves the installed baseline or blocked ruleset in place; under
+  systemd an unclear job query leaves them fail-closed too.
+  What this does not cover: the baseline trusts
   recognized tunnel interface name patterns, so an unintended local interface
   with such a name can pass IPv4; pins gate VPN reconnection, not that tunnel
   pass-through; and `steadipiectl disarm` remains a local root recovery action.

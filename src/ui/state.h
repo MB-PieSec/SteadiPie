@@ -50,6 +50,7 @@ typedef struct kill_switch_settings_state {
     int ok;
     int loaded;
     int enabled;
+    int block_on_stop;
     char expected[64];
     char pins[MW_NFT_MAX_PINS][64];
     size_t pin_count;

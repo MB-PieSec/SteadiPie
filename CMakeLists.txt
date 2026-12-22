@@ -493,7 +493,7 @@ install(DIRECTORY ${CMAKE_BINARY_DIR}/extension/chromium/
         DESTINATION ${CMAKE_INSTALL_DATADIR}/${MW_PRODUCT_SLUG}/extension/chromium)
 install(DIRECTORY ${CMAKE_BINARY_DIR}/extension/firefox/
         DESTINATION ${CMAKE_INSTALL_DATADIR}/${MW_PRODUCT_SLUG}/extension/firefox)
-install(FILES README.md docs/RECOVERY.md docs/THREAT_MODEL.md docs/WINDOWS.md
+install(FILES README.md docs/RECOVERY.md docs/SHUTDOWN.md docs/THREAT_MODEL.md docs/WINDOWS.md
         DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/${MW_PRODUCT_SLUG})
 
 # CPack: `cpack -G DEB` (Debian installer) from a build configured with
