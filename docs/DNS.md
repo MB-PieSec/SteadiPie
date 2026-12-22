@@ -32,7 +32,8 @@ steadipie-daemon --dns-listen 127.0.0.1:53 --dns-upstream 203.0.113.9:53
   Hostnames are rejected: the forwarder must not need DNS to find its upstream,
   or a kill switch block could never be resolved.
 - Port **53 needs root** (the systemd unit already has
-  `CAP_NET_BIND_SERVICE`). Use a high port for development. Binding to anything
+  `CAP_NET_BIND_SERVICE`, and the daemon keeps it permitted and enables it in
+  the effective set only around a low-port bind). Use a high port for development. Binding to anything
   other than loopback makes an **open resolver** that strangers can use for
   reflection attacks; only do that on a machine you control.
 - A query must be a standard query with at least one question. Responses (the

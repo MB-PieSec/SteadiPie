@@ -15,6 +15,7 @@ const char *mw_strerror(mw_err err)
     case MW_ERR_BUSY:    return "busy";
     case MW_ERR_UNSUPPORTED: return "unsupported option";
     case MW_ERR_DURABILITY: return "saved, but durability not confirmed";
+    case MW_ERR_PERM:    return "permission denied";
     }
     return "unknown error";
 }

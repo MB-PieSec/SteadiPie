@@ -1,0 +1,92 @@
+# Privilege model (E4)
+
+The daemon is the only privileged process. This file records the capability
+ledger, what is dropped, and what would need a separate helper if the daemon
+were moved off UID 0.
+
+## What the daemon keeps
+
+The service still runs as UID 0 because it writes root-owned `/etc/resolv.conf`
+and the NetworkManager drop-in, owns `/run/<slug>`, `/var/lib/<slug>` and
+`/var/log/<slug>`, prepares cgroups under the root cgroup tree, and invokes
+`timedatectl`, `resolvectl` and `nmcli` through root/Polkit authorization.
+At startup the daemon calls `mw_priv_drop()` before any system side effect:
+
+- `PR_SET_NO_NEW_PRIVS` is set (the systemd unit also sets
+  `NoNewPrivileges=yes`).
+- Every capability outside the allow-list is removed from permitted,
+  effective and inheritable, and from the bounding set when the process has
+  `CAP_SETPCAP` (a manual root launch; the packaged unit's bounding set is
+  already restricted).
+- `CAP_NET_ADMIN` stays permitted/effective/inheritable/ambient: it is needed
+  by `nft` children, `SO_MARK` sockets for IP checks/DNS, and the WireGuard
+  peer lookup.
+- `CAP_NET_BIND_SERVICE` stays **permitted only**; it is moved into the
+  effective set only around the DNS listener bind when the configured port is
+  below 1024, then cleared again. It is not inheritable/ambient. Runtime
+  `set-dns` changes therefore still work. If the daemon was started without
+  this capability (non-root), binding port 53 fails honestly.
+- `CAP_CHOWN` stays permitted/effective: it is needed by the launcher's
+  `launch-prep` cgroup handoff (`chown` of the per-profile leaf group to the
+  IPC caller's UID; the shared `<slug>-run` parent stays root-owned so later
+  profile/rule cgroup creation still works) and by `resolv.conf` restore when
+  the original resolver file's owner/group differs from root
+  (`src/net/resolvconf.c` `fchown`).
+- `CAP_SYS_TIME` is **not** kept: timezone changes go through
+  `timedatectl` (root/Polkit) and the daemon never sets the clock.
+- `CAP_DAC_OVERRIDE` is not kept. Root-owned `/etc`, `/run`, `/var` paths work
+  through UID 0 owner permissions, but a manual daemon launch cannot read or
+  traverse user-owned private paths (for example a `0600`/`0700` file under a
+  user's home such as `--geo-db` there); place such files somewhere readable
+  by root.
+- The unit's `CapabilityBoundingSet` is `CAP_NET_ADMIN CAP_NET_BIND_SERVICE
+  CAP_CHOWN`.
+
+Bounding-set removal is best-effort when `CAP_SETPCAP` is unavailable (for
+example a future unit bounding set that grants an extra cap but drops
+`CAP_SETPCAP`): the daemon still intersects permitted/effective/inheritable
+and sets `no_new_privs`; with `CAP_SETPCAP` (manual root launch) every other
+capability is also removed from the bounding set.
+
+UID 0 itself still has owner-DAC access to root-owned state/config files and
+can run the root helpers above; capability reduction narrows what the daemon
+and its children can do but is not a substitute for an unprivileged-user
+service architecture.
+
+## Helpers needed for a non-root daemon (proposed, not built)
+
+The following cannot be made safe with the narrow daemon capability set and
+would each need a small privileged helper or system D-Bus/Polkit policy. They
+are listed here for owner decision; no helper was added in E4:
+
+- **DNS takeover files and resolver commands:** writing/restoring
+  `/etc/resolv.conf` plus its backup and the NetworkManager drop-in, and
+  running `resolvectl`/`nmcli`, need root-owned `/etc` writes and D-Bus/Polkit
+  authorization (`CAP_DAC_OVERRIDE`/`CAP_FOWNER`/`CAP_CHOWN` would be broad).
+- **Timezone:** `timedatectl set-timezone` checks UID/Polkit, not just
+  `CAP_SYS_TIME`.
+- **Cgroups / launcher prep:** creating and chowning
+  `/sys/fs/cgroup/steadipie-run/<profile>` needs a delegated cgroup subtree
+  (`Delegate=yes`) or a small helper owning `mkdir`/`chown`.
+- **Reconnect command:** the owner-configured reconnect argv currently runs
+  as UID 0 from the daemon (with the reduced capability set and
+  `no_new_privs`). Moving it to an unprivileged helper with an explicit
+  privilege boundary needs owner approval.
+
+## Verification
+
+- `tests/test_priv.c` (CTest `priv`): in a root-mapped user namespace checks
+  `NoNewPrivs=1`, exact permitted/effective/inheritable/ambient/bounding sets
+  with and without `CAP_NET_BIND_SERVICE`, dynamic bind-cap toggling, and
+  that an exec child gains no capability outside the reduced bounding set.
+- Existing daemon tests (`daemon_dns_runtime`, `daemon_dns_partial`,
+  `daemon_controls`, `daemon_killswitch`, `daemon_durability`,
+  `shutdown_semantics`, `daemon_sites`, `launcher`, `leakcheck`, etc.) run
+  with the daemon calling `mw_priv_drop()`; DNS port-53 tests cover the
+  temporary bind-cap path.
+- `tests/test_packaging.py` verifies `NoNewPrivileges=yes` and the unit's
+  capability bounding set.
+- Real root-only paths (real `nft`, `/etc/resolv.conf` takeover, real
+  `timedatectl`, root cgroup `launch-prep`) still need the owner-run ORV/lab
+  scripts (`tests/orv/C4-*.sh`, `tests/orv/C4-launcher-cgroup.sh`) on a
+  disposable VM; they were not run on this host.

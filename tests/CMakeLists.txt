@@ -45,6 +45,10 @@ add_executable(test_mem test_mem.c)
 target_link_libraries(test_mem PRIVATE mw_common mw_hardening)
 add_test(NAME mem COMMAND test_mem)
 
+add_executable(test_priv test_priv.c)
+target_link_libraries(test_priv PRIVATE mw_common mw_hardening)
+add_test(NAME priv COMMAND test_priv)
+
 add_executable(test_ipc test_ipc.c)
 target_link_libraries(test_ipc PRIVATE mw_common mw_hardening)
 # Fault injection for the post-bind fchmod/listen failure cleanup (BUG-023).

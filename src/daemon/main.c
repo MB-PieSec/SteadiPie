@@ -7,6 +7,7 @@
 #include <mw/apps.h>
 #include <mw/branding.h>
 #include <mw/config.h>
+#include <mw/priv.h>
 #include <mw/dns.h>
 #include <mw/eventlog.h>
 #include <mw/fw.h>
@@ -2812,8 +2813,7 @@ static void handle_launch_prep(struct daemon *d, mw_ipc_conn *conn,
         return;
     }
     if (ensure_cgroup_path(d, rel) != MW_OK ||
-        chown(parent_abs, peer->uid, (gid_t)-1) != 0 ||
-        chown(group_abs, peer->uid, (gid_t)-1) != 0) {
+        (chown(group_abs, peer->uid, (gid_t)-1) != 0)) {
         log_line(d, MW_LOG_WARN,
                  "launcher: cannot prepare cgroup %s for uid %ld: %s", rel,
                  (long)peer->uid, strerror(errno));
@@ -4121,21 +4121,66 @@ static void dns_active_fill(struct daemon *d, const char *listen, int mode,
     d->dns_active_mode = mode;
 }
 
+static int listen_port_low(const char *listen)
+{
+    const char *colon;
+    char *end = NULL;
+    long port;
+
+    if (!listen)
+        return 0;
+    colon = strrchr(listen, ':');
+    if (!colon || colon[1] == '\0')
+        return 0;
+    errno = 0;
+    port = strtol(colon + 1, &end, 10);
+    return errno == 0 && end != colon + 1 && *end == '\0' &&
+           port > 0 && port < 1024;
+}
+
 static mw_err open_dns_values(struct daemon *d, const char *listen, int mode,
                               const char *upstream, const char *doh,
                               const char *dot)
 {
     mw_dns *nd = NULL;
     mw_err rc;
+    int low = listen_port_low(listen);
 
+    if (low) {
+        rc = mw_priv_set_bind_service(1);
+        if (rc != MW_OK)
+            return rc;
+    }
     if (mode == 1)
         rc = mw_dns_open_doh(listen, doh, &nd);
     else if (mode == 2)
         rc = mw_dns_open_dot(listen, dot, &nd);
     else
         rc = mw_dns_open(listen, upstream, &nd);
-    if (rc != MW_OK)
+    if (low) {
+        mw_err drc = mw_priv_set_bind_service(0);
+
+        if (drc != MW_OK) {
+            if (nd)
+                mw_dns_close(nd);
+            if (rc != MW_OK)
+                log_line(d, MW_LOG_ERROR,
+                         "dns: listener open failed (%s) and disabling"
+                         " CAP_NET_BIND_SERVICE failed (%s)",
+                         mw_strerror(rc), mw_strerror(drc));
+            else
+                log_line(d, MW_LOG_ERROR,
+                         "dns: listener opened but disabling"
+                         " CAP_NET_BIND_SERVICE failed (%s)",
+                         mw_strerror(drc));
+            return drc;
+        }
+    }
+    if (rc != MW_OK) {
+        if (nd)
+            mw_dns_close(nd);
         return rc;
+    }
     d->dns = nd;
     dns_active_fill(d, listen, mode, upstream, doh, dot);
     return MW_OK;
@@ -6149,6 +6194,19 @@ int main(int argc, char **argv)
         return EXIT_FAILURE;
     }
 
+    /* E4: drop root capabilities except those the daemon itself needs (nft
+     * and marked sockets, low-port DNS bind, cgroup handoff) and set
+     * no_new_privs before any system side effect. Root UID remains only for
+     * root-owned files and polkit/D-Bus helpers. */
+    rc = mw_priv_drop(MW_PRIV_KEEP_NET_ADMIN |
+                      MW_PRIV_KEEP_NET_BIND_SERVICE |
+                      MW_PRIV_KEEP_CHOWN);
+    if (rc != MW_OK) {
+        fprintf(stderr, "%s-daemon: cannot reduce privileges: %s\n",
+                MW_PRODUCT_SLUG, mw_strerror(rc));
+        return EXIT_FAILURE;
+    }
+
     if (d.geo_mode == 2 &&
         mw_geodb_open(d.geodb_path_text, &d.geodb) != MW_OK) {
         fprintf(stderr, "%s-daemon: cannot open geo database %s\n",
@@ -6445,6 +6503,9 @@ int main(int argc, char **argv)
         startup_cleanup(&d, lock_fd, signal_fd, 0);
         return EXIT_FAILURE;
     }
+    log_line(&d, MW_LOG_INFO,
+             "privileges: no_new_privs set; capability reduction requested"
+             " (net_admin, net_bind_service, chown)");
 
     if (!profiles_path) {
         if (snprintf(default_profiles, sizeof default_profiles,

@@ -1,0 +1,173 @@
+/* Linux privilege reduction for the daemon (E4): raw capget/capset and prctl,
+ * no libcap dependency. See include/mw/priv.h for the policy. */
+#define _GNU_SOURCE
+
+#include <mw/priv.h>
+#include <errno.h>
+#include <linux/capability.h>
+#include <stdint.h>
+#include <string.h>
+#include <sys/prctl.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
+#ifndef CAP_LAST_CAP
+#define CAP_LAST_CAP 63
+#endif
+
+struct cap_io {
+    uint32_t effective[2];
+    uint32_t permitted[2];
+    uint32_t inheritable[2];
+};
+
+static int cap_bit_set(const uint32_t bits[2], int cap)
+{
+    if (cap < 0 || cap > 63)
+        return 0;
+    return (bits[cap / 32] & ((uint32_t)1u << (cap % 32))) != 0;
+}
+
+static void cap_bit_put(uint32_t bits[2], int cap)
+{
+    bits[cap / 32] |= (uint32_t)1u << (cap % 32);
+}
+
+static void cap_bit_clear(uint32_t bits[2], int cap)
+{
+    bits[cap / 32] &= ~((uint32_t)1u << (cap % 32));
+}
+
+static int cap_get(struct cap_io *out)
+{
+    struct __user_cap_header_struct hdr;
+    struct __user_cap_data_struct data[2];
+
+    memset(&hdr, 0, sizeof hdr);
+    memset(data, 0, sizeof data);
+    hdr.version = _LINUX_CAPABILITY_VERSION_3;
+    hdr.pid = 0;
+    if (syscall(SYS_capget, &hdr, data) != 0)
+        return -1;
+    out->effective[0] = data[0].effective;
+    out->effective[1] = data[1].effective;
+    out->permitted[0] = data[0].permitted;
+    out->permitted[1] = data[1].permitted;
+    out->inheritable[0] = data[0].inheritable;
+    out->inheritable[1] = data[1].inheritable;
+    return 0;
+}
+
+static int cap_set(const struct cap_io *in)
+{
+    struct __user_cap_header_struct hdr;
+    struct __user_cap_data_struct data[2];
+
+    memset(&hdr, 0, sizeof hdr);
+    memset(data, 0, sizeof data);
+    hdr.version = _LINUX_CAPABILITY_VERSION_3;
+    hdr.pid = 0;
+    data[0].effective = in->effective[0];
+    data[1].effective = in->effective[1];
+    data[0].permitted = in->permitted[0];
+    data[1].permitted = in->permitted[1];
+    data[0].inheritable = in->inheritable[0];
+    data[1].inheritable = in->inheritable[1];
+    return syscall(SYS_capset, &hdr, data);
+}
+
+static int cap_keep_mask_for(int cap, unsigned keep_mask)
+{
+    switch (cap) {
+    case CAP_NET_ADMIN:
+        return (keep_mask & MW_PRIV_KEEP_NET_ADMIN) != 0;
+    case CAP_NET_BIND_SERVICE:
+        return (keep_mask & MW_PRIV_KEEP_NET_BIND_SERVICE) != 0;
+    case CAP_CHOWN:
+        return (keep_mask & MW_PRIV_KEEP_CHOWN) != 0;
+    default:
+        return 0;
+    }
+}
+
+mw_err mw_priv_drop(unsigned keep_mask)
+{
+    struct cap_io old_caps, new_caps;
+    uint32_t allowed[2] = { 0, 0 };
+    int cap;
+    int root = geteuid() == 0;
+    int can_drop_bounding;
+
+    if (keep_mask & ~(MW_PRIV_KEEP_NET_ADMIN |
+                      MW_PRIV_KEEP_NET_BIND_SERVICE |
+                      MW_PRIV_KEEP_CHOWN))
+        return MW_ERR_INVALID;
+
+    if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0)
+        return MW_ERR_IO;
+    if (cap_get(&old_caps) != 0)
+        return MW_ERR_IO;
+    can_drop_bounding = cap_bit_set(old_caps.permitted, CAP_SETPCAP);
+
+    /* Drop every capability outside the allow-list from the bounding set
+     * while CAP_SETPCAP is available. If CAP_SETPCAP is absent (a restricted
+     * unit bounding set or a non-root user namespace), intersection below
+     * still removes them from this process and no_new_privs is set; the
+     * bounding set is best-effort (header contract). */
+    if (can_drop_bounding) {
+        for (cap = 0; cap <= (int)CAP_LAST_CAP; cap++) {
+            if (cap_keep_mask_for(cap, keep_mask))
+                continue;
+            if (prctl(PR_CAPBSET_READ, cap, 0, 0, 0) == 1 &&
+                prctl(PR_CAPBSET_DROP, cap, 0, 0, 0) != 0 && root)
+                return MW_ERR_IO;
+        }
+    }
+
+    /* Allowed bits come from the requested policy, then are intersected with
+     * what this process actually has (no capability can be added here). */
+    if (keep_mask & MW_PRIV_KEEP_NET_ADMIN)
+        cap_bit_put(allowed, CAP_NET_ADMIN);
+    if (keep_mask & MW_PRIV_KEEP_NET_BIND_SERVICE)
+        cap_bit_put(allowed, CAP_NET_BIND_SERVICE);
+    if (keep_mask & MW_PRIV_KEEP_CHOWN)
+        cap_bit_put(allowed, CAP_CHOWN);
+
+    memset(&new_caps, 0, sizeof new_caps);
+    new_caps.permitted[0] = old_caps.permitted[0] & allowed[0];
+    new_caps.permitted[1] = old_caps.permitted[1] & allowed[1];
+    new_caps.effective[0] = new_caps.permitted[0];
+    new_caps.effective[1] = new_caps.permitted[1];
+    cap_bit_clear(new_caps.effective, CAP_NET_BIND_SERVICE);
+    if (cap_bit_set(new_caps.permitted, CAP_NET_ADMIN))
+        cap_bit_put(new_caps.inheritable, CAP_NET_ADMIN);
+
+    if (cap_set(&new_caps) != 0)
+        return MW_ERR_IO;
+    if (prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0) != 0)
+        return MW_ERR_IO;
+    if (cap_bit_set(new_caps.permitted, CAP_NET_ADMIN) &&
+        prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_RAISE, CAP_NET_ADMIN, 0, 0) != 0)
+        return MW_ERR_IO;
+    if (cap_get(&old_caps) != 0)
+        return MW_ERR_IO;
+    if (memcmp(&old_caps, &new_caps, sizeof old_caps) != 0)
+        return MW_ERR_IO;
+    return MW_OK;
+}
+
+mw_err mw_priv_set_bind_service(int enable)
+{
+    struct cap_io caps;
+
+    if (cap_get(&caps) != 0)
+        return MW_ERR_IO;
+    if (enable) {
+        if (!cap_bit_set(caps.permitted, CAP_NET_BIND_SERVICE))
+            return MW_ERR_PERM;
+        cap_bit_put(caps.effective, CAP_NET_BIND_SERVICE);
+    } else {
+        cap_bit_clear(caps.effective, CAP_NET_BIND_SERVICE);
+    }
+    return cap_set(&caps) == 0 ? MW_OK : MW_ERR_IO;
+}

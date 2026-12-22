@@ -64,6 +64,13 @@ def main():
           "unit must declare StateDirectory=steadipie")
     check(re.search(r"^ProtectSystem=full$", unit, re.M) is not None,
           "unit must declare ProtectSystem=full (approved tradeoff)")
+    check(re.search(r"^NoNewPrivileges=yes$", unit, re.M) is not None,
+          "unit must declare NoNewPrivileges=yes")
+    m = re.search(r"^CapabilityBoundingSet=(.*)$", unit, re.M)
+    caps = sorted(m.group(1).split()) if m else []
+    check(caps == ["CAP_CHOWN", "CAP_NET_ADMIN", "CAP_NET_BIND_SERVICE"],
+          "unit CapabilityBoundingSet must be exactly CAP_NET_ADMIN,"
+          " CAP_NET_BIND_SERVICE and CAP_CHOWN, got " + repr(caps))
 
     # BUG-109 (supersedes the BUG-021 group gate): any local user may reach
     # the socket; SO_PEERCRED + users.conf is the sole authorization gate.

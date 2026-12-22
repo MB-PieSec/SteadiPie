@@ -193,7 +193,7 @@ Defined by `TestPhase.md` (process authority for this phase). Reports go to `bug
 | E1   | Dead-code removal                                                       | pending     |
 | E2   | Duplication and consistency cleanup                                     | pending     |
 | E3   | Stricter compile checks                                                 | pending     |
-| E4   | Privilege reduction                                                     | pending     |
+| E4   | Privilege reduction                                                     | confirmed |
 | E5   | Release-build checks                                                    | pending     |
 | F1   | Documentation sync                                                      | pending     |
 | F2   | Changelog and version                                                   | pending     |

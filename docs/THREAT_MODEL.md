@@ -26,7 +26,11 @@ public IP. It does not change the IP; it aligns everything around it.
 
 ## Trust boundaries
 
-- The daemon is privileged and owns all state changes.
+- The daemon is privileged and owns all state changes. It keeps UID 0 for
+  root-owned files and D-Bus/Polkit helpers but drops its capabilities to
+  `CAP_NET_ADMIN`, permitted-only `CAP_NET_BIND_SERVICE` and `CAP_CHOWN` and
+  sets `no_new_privs` at startup; see `docs/PRIVILEGES.md` for the ledger and
+  the helper-process proposals for a future non-root daemon.
 - The UI, CLI, and browser extension are untrusted clients; they may only
   request changes over IPC.
 - All external input (IPC, config, extension messages, DNS, HTTP) is treated

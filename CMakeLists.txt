@@ -91,6 +91,7 @@ add_library(mw_common STATIC
     src/common/log.c
     src/common/mem.c
     src/common/atomic_file.c
+    src/common/priv_linux.c
     src/common/config.c
     src/common/json.c
     src/common/eventlog.c

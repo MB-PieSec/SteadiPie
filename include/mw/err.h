@@ -14,7 +14,8 @@ typedef enum mw_err {
     MW_ERR_HTTP,
     MW_ERR_BUSY,
     MW_ERR_UNSUPPORTED,
-    MW_ERR_DURABILITY
+    MW_ERR_DURABILITY,
+    MW_ERR_PERM
 } mw_err;
 
 /* True when a save operation half-succeeded: the target was replaced but its
