@@ -97,6 +97,402 @@ fail:
     dashboard->kill_switch.notice_tone = CUI_TONE_DANGER;
 }
 
+/* D2: every daemon write runs as an off-frame action. The worker gets a
+ * snapshot copy; the callback applies the result on the UI thread and asks
+ * the normal refresh to reload forms when async. */
+/* In-flight edit guard: an async save only clears dirty/reloads when the
+ * form still equals the snapshot the worker saved. */
+static int ks_same(const kill_switch_settings_state *a,
+                   const kill_switch_settings_state *b)
+{
+    int i;
+
+    if (a->enabled != b->enabled || a->block_on_stop != b->block_on_stop ||
+        a->allow_lan != b->allow_lan ||
+        a->allow_ipv6_tunnel != b->allow_ipv6_tunnel ||
+        a->pin_count != b->pin_count || a->exempt_count != b->exempt_count ||
+        a->auto_resume != b->auto_resume ||
+        strcmp(a->expected, b->expected) != 0)
+        return 0;
+    for (i = 0; i < MW_NFT_MAX_PINS; i++)
+        if (strcmp(a->pins[i], b->pins[i]) != 0)
+            return 0;
+    for (i = 0; i < MW_NFT_MAX_EXEMPT; i++)
+        if (strcmp(a->exempt[i], b->exempt[i]) != 0)
+            return 0;
+    return 1;
+}
+
+static int reconnect_same(const reconnect_settings_state *a,
+                          const reconnect_settings_state *b)
+{
+    return a->enabled == b->enabled &&
+           strcmp(a->command, b->command) == 0;
+}
+
+static int dns_same(const dns_settings_state *a, const dns_settings_state *b)
+{
+    return a->enabled == b->enabled && a->mode == b->mode &&
+           a->takeover == b->takeover &&
+           a->requested_takeover == b->requested_takeover &&
+           strcmp(a->listen, b->listen) == 0 &&
+           strcmp(a->upstream, b->upstream) == 0 &&
+           strcmp(a->doh, b->doh) == 0 && strcmp(a->dot, b->dot) == 0;
+}
+
+static int appearance_same(const appearance_settings_state *a,
+                           const appearance_settings_state *b)
+{
+    return a->theme == b->theme && a->accent == b->accent &&
+           a->reduce_motion == b->reduce_motion;
+}
+
+static int settings_same(const settings_state *a, const settings_state *b)
+{
+    int i;
+
+    if (a->interval != b->interval)
+        return 0;
+    for (i = 0; i < MW_ENDPOINT_MAX; i++)
+        if (strcmp(a->endpoints[i], b->endpoints[i]) != 0)
+            return 0;
+    return 1;
+}
+
+static int geo_same(const geo_settings_state *a,
+                    const geo_settings_state *b)
+{
+    return a->mode == b->mode && strcmp(a->url, b->url) == 0 &&
+           strcmp(a->path, b->path) == 0;
+}
+
+static int reputation_same(const reputation_settings_state *a,
+                           const reputation_settings_state *b)
+{
+    return a->enabled == b->enabled &&
+           strcmp(a->sources, b->sources) == 0;
+}
+
+static int ks_save_worker(const char *socket_path, void *arg)
+{
+    return write_kill_switch_settings(
+        socket_path, (const kill_switch_settings_state *)arg);
+}
+
+static void ks_save_done(cui_ctx *ui, dashboard_state *dashboard, int rc,
+                         void *arg, const char *socket_path)
+{
+    kill_switch_settings_state *ks = &dashboard->kill_switch;
+
+    if (rc == 1 && !ks_same(ks, (const kill_switch_settings_state *)arg)) {
+        ks->notice = NULL;
+        return;
+    }
+    save_done(ui, rc, text.ks_saved, text.ks_invalid, text.ks_unavailable,
+              &ks->dirty, &ks->notice, &ks->notice_tone);
+    if (ks->dirty == 0) {
+        if (ui_action_async_enabled()) {
+            ks->loaded = 0;
+            dashboard->refresh_now = 1;
+        } else {
+            (void)read_kill_switch_settings(socket_path, ks, 1);
+        }
+    }
+}
+
+static int reconnect_save_worker(const char *socket_path, void *arg)
+{
+    return write_reconnect_settings(
+        socket_path, (const reconnect_settings_state *)arg);
+}
+
+static void reconnect_save_done(cui_ctx *ui, dashboard_state *dashboard,
+                                int rc, void *arg, const char *socket_path)
+{
+    reconnect_settings_state *rc_state = &dashboard->reconnect;
+
+    if (rc == 1 &&
+        !reconnect_same(rc_state, (const reconnect_settings_state *)arg)) {
+        rc_state->notice = NULL;
+        return;
+    }
+    save_done(ui, rc, text.rc_saved, text.rc_invalid, text.rc_unavailable,
+              &rc_state->dirty, &rc_state->notice, &rc_state->notice_tone);
+    if (rc_state->dirty == 0) {
+        if (ui_action_async_enabled()) {
+            rc_state->loaded = 0;
+            dashboard->refresh_now = 1;
+        } else {
+            (void)read_reconnect_settings(socket_path, rc_state, 1);
+        }
+    }
+}
+
+static int reconnect_run_worker(const char *socket_path, void *arg)
+{
+    (void)arg;
+    return run_reconnect(socket_path);
+}
+
+static void reconnect_run_done(cui_ctx *ui, dashboard_state *dashboard,
+                               int rc, void *arg, const char *socket_path)
+{
+    reconnect_settings_state *r = &dashboard->reconnect;
+
+    (void)arg;
+    if (rc == 1)
+        cui_toast(ui, text.rc_ran_ok, .tone = CUI_TONE_SUCCESS);
+    else if (rc == 0)
+        cui_toast(ui, text.rc_ran_fail, .tone = CUI_TONE_DANGER);
+    else {
+        r->notice = text.rc_run_unavailable;
+        r->notice_tone = CUI_TONE_DANGER;
+    }
+    if (rc >= 0 && !r->dirty) {
+        if (ui_action_async_enabled()) {
+            r->loaded = 0;
+            dashboard->refresh_now = 1;
+        } else {
+            (void)read_reconnect_settings(socket_path, r, 1);
+        }
+    }
+}
+
+static int dns_save_worker(const char *socket_path, void *arg)
+{
+    return write_dns_settings(socket_path, (const dns_settings_state *)arg);
+}
+
+static void dns_save_done(cui_ctx *ui, dashboard_state *dashboard, int rc,
+                          void *arg, const char *socket_path)
+{
+    dns_settings_state *dns = &dashboard->dns;
+
+    if (rc == 1 && !dns_same(dns, (const dns_settings_state *)arg)) {
+        dns->notice = NULL;
+        return;
+    }
+    save_done(ui, rc, text.dns_saved, text.dns_invalid, text.dns_unavailable,
+              &dns->dirty, &dns->notice, &dns->notice_tone);
+    if (ui_action_async_enabled()) {
+        if (dns->dirty == 0)
+            dns->loaded = 0;
+        dashboard->refresh_now = 1;
+    } else {
+        (void)read_dns_settings(socket_path, dns, dns->dirty == 0);
+    }
+}
+
+static int appearance_save_worker(const char *socket_path, void *arg)
+{
+    return write_appearance_settings(
+        socket_path, (const appearance_settings_state *)arg);
+}
+
+static void appearance_save_done(cui_ctx *ui, dashboard_state *dashboard,
+                                 int rc, void *arg, const char *socket_path)
+{
+    appearance_settings_state *look = &dashboard->appearance;
+
+    if (rc == 1 &&
+        !appearance_same(look, (const appearance_settings_state *)arg)) {
+        look->notice = NULL;
+        return;
+    }
+    save_done(ui, rc, text.appearance_saved, text.appearance_invalid,
+              text.appearance_unavailable, &look->dirty, &look->notice,
+              &look->notice_tone);
+    if (look->dirty == 0) {
+        if (ui_action_async_enabled()) {
+            look->loaded = 0;
+            dashboard->refresh_now = 1;
+        } else {
+            (void)read_appearance_settings(socket_path, look, 1);
+        }
+    }
+}
+
+static int reputation_run_worker(const char *socket_path, void *arg)
+{
+    (void)arg;
+    return run_reputation_check(socket_path);
+}
+
+static void reputation_run_done(cui_ctx *ui, dashboard_state *dashboard,
+                                int rc, void *arg, const char *socket_path)
+{
+    reputation_settings_state *rep = &dashboard->reputation;
+
+    (void)ui;
+    (void)arg;
+    (void)socket_path;
+    if (rc == 1) {
+        rep->checking = 1;
+        rep->check_from_at = rep->at;
+    } else {
+        rep->notice = text.reputation_run_unavailable;
+        rep->notice_tone = CUI_TONE_DANGER;
+    }
+}
+
+typedef struct network_save_ctx {
+    settings_state settings;
+    geo_settings_state geo;
+    reputation_settings_state reputation;
+    int had_settings;
+    int had_geo;
+    int had_reputation;
+    int settings_rc;
+    int geo_rc;
+    int reputation_rc;
+} network_save_ctx;
+
+static int network_save_worker(const char *socket_path, void *arg)
+{
+    network_save_ctx *ctx = arg;
+
+    if (ctx->had_settings)
+        ctx->settings_rc = save_settings(socket_path, &ctx->settings);
+    else
+        ctx->settings_rc = 1;
+    if (ctx->had_geo)
+        ctx->geo_rc = write_geo_settings(socket_path, &ctx->geo);
+    else
+        ctx->geo_rc = 1;
+    if (ctx->had_reputation)
+        ctx->reputation_rc =
+            write_reputation_settings(socket_path, &ctx->reputation);
+    else
+        ctx->reputation_rc = 1;
+    return 1;
+}
+
+static void save_group_result(cui_ctx *ui, dashboard_state *dashboard,
+                              int had, int rc, int *dirty,
+                              const char **notice, cui_tone *tone,
+                              int *loaded, const char *invalid,
+                              const char *unavailable, int *ok)
+{
+    (void)ui;
+    (void)dashboard;
+    if (!had)
+        return;
+    *notice = rc < 0 ? invalid : rc == 0 ? unavailable : NULL;
+    *tone = CUI_TONE_DANGER;
+    if (rc == 1) {
+        *dirty = 0;
+        if (ui_action_async_enabled())
+            *loaded = 0;
+    } else {
+        *ok = 0;
+    }
+}
+
+static void network_save_done(cui_ctx *ui, dashboard_state *dashboard,
+                              int rc, void *arg, const char *socket_path)
+{
+    network_save_ctx *ctx = arg;
+    settings_state *settings = &dashboard->settings;
+    geo_settings_state *geo = &dashboard->geo;
+    reputation_settings_state *rep = &dashboard->reputation;
+    int ok = 1;
+    int changed = 0;
+
+    (void)rc;
+    if (ctx->had_settings && ctx->settings_rc == 1 &&
+        !settings_same(settings, &ctx->settings)) {
+        settings->notice = NULL;
+        changed = 1;
+    } else {
+        save_group_result(ui, dashboard, ctx->had_settings,
+                          ctx->settings_rc, &settings->dirty,
+                          &settings->notice, &settings->notice_tone,
+                          &settings->loaded, text.settings_invalid,
+                          text.settings_unavailable, &ok);
+    }
+    if (ctx->had_geo && ctx->geo_rc == 1 &&
+        !geo_same(geo, &ctx->geo)) {
+        geo->notice = NULL;
+        changed = 1;
+    } else {
+        save_group_result(ui, dashboard, ctx->had_geo, ctx->geo_rc,
+                          &geo->dirty, &geo->notice, &geo->notice_tone,
+                          &geo->loaded, text.geo_invalid,
+                          text.geo_unavailable, &ok);
+    }
+    if (ctx->had_reputation && ctx->reputation_rc == 1 &&
+        !reputation_same(rep, &ctx->reputation)) {
+        rep->notice = NULL;
+        changed = 1;
+    } else {
+        save_group_result(ui, dashboard, ctx->had_reputation,
+                          ctx->reputation_rc, &rep->dirty, &rep->notice,
+                          &rep->notice_tone, &rep->loaded,
+                          text.reputation_invalid, text.reputation_unavailable,
+                          &ok);
+    }
+    if (ok && !changed)
+        cui_toast(ui, text.settings_saved, .tone = CUI_TONE_SUCCESS);
+    if (ui_action_async_enabled()) {
+        if (ctx->had_settings || ctx->had_geo || ctx->had_reputation)
+            dashboard->refresh_now = 1;
+        return;
+    }
+    if (ctx->had_settings && ctx->settings_rc == 1 &&
+        !settings->dirty)
+        (void)read_settings(socket_path, settings, 1);
+    if (ctx->had_geo && ctx->geo_rc == 1 && !geo->dirty)
+        (void)read_geo_settings(socket_path, geo, 1);
+    if (ctx->had_reputation && ctx->reputation_rc == 1 &&
+        !rep->dirty)
+        (void)read_reputation_settings(socket_path, rep, 1);
+}
+
+enum tz_action { TZ_ACT_SAVE = 0, TZ_ACT_SET = 1, TZ_ACT_RESTORE = 2 };
+typedef struct tz_action_ctx {
+    int kind;
+    char zone[MW_TZ_ID_MAX];
+    int revert_on_exit;
+    int follow_profile;
+} tz_action_ctx;
+
+static int tz_action_worker(const char *socket_path, void *arg)
+{
+    tz_action_ctx *ctx = arg;
+
+    if (ctx->kind == TZ_ACT_SET)
+        return tz_set_zone(socket_path, ctx->zone);
+    if (ctx->kind == TZ_ACT_RESTORE)
+        return tz_restore_zone(socket_path);
+    return tz_write_settings(socket_path, ctx->revert_on_exit,
+                             ctx->follow_profile);
+}
+
+static void tz_action_done(cui_ctx *ui, dashboard_state *dashboard, int rc,
+                           void *arg, const char *socket_path)
+{
+    tz_action_ctx *ctx = arg;
+    tz_state *tz = &dashboard->tz;
+
+    (void)ui;
+    if (rc == 1) {
+        tz->notice = ctx->kind == TZ_ACT_SET ? text.tz_set_toast
+                     : ctx->kind == TZ_ACT_RESTORE ? text.tz_restored_toast
+                                                   : text.tz_saved_toast;
+        tz->notice_tone = CUI_TONE_SUCCESS;
+    } else {
+        tz->notice = text.action_failed;
+        tz->notice_tone = CUI_TONE_DANGER;
+    }
+    if (ui_action_async_enabled()) {
+        tz->loaded = 0;
+        dashboard->refresh_now = 1;
+    } else {
+        tz->ok = read_tz_status(socket_path, tz, 1);
+        tz->loaded = tz->ok;
+    }
+}
+
 static void override_note(cui_ctx *ui, const dashboard_state *dashboard,
                           const char *flag)
 {
@@ -229,6 +625,7 @@ static void kill_switch_tab(cui_ctx *ui, const char *socket_path,
             override_note(ui, dashboard, "--pin");
             if (apply_row(ui, text.ks_save, kill_switch->dirty)) {
                 size_t count = 0;
+                kill_switch_settings_state snapshot;
 
                 for (i = MW_NFT_MAX_PINS - 1; i >= 0; i--) {
                     if (kill_switch->pins[i][0]) {
@@ -237,14 +634,13 @@ static void kill_switch_tab(cui_ctx *ui, const char *socket_path,
                     }
                 }
                 kill_switch->pin_count = count;
-                save_done(ui, write_kill_switch_settings(socket_path,
-                                                         kill_switch),
-                          text.ks_saved, text.ks_invalid, text.ks_unavailable,
-                          &kill_switch->dirty, &kill_switch->notice,
-                          &kill_switch->notice_tone);
-                if (kill_switch->dirty == 0)
-                    (void)read_kill_switch_settings(socket_path, kill_switch,
-                                                    1);
+                snapshot = *kill_switch;
+                if (!ui_action_submit(ui, dashboard, socket_path,
+                                      ks_save_worker, &snapshot,
+                                      sizeof snapshot, ks_save_done)) {
+                    kill_switch->notice = text.ks_unavailable;
+                    kill_switch->notice_tone = CUI_TONE_DANGER;
+                }
             }
             if (kill_switch->notice)
                 cui_alert(ui, kill_switch->notice,
@@ -320,25 +716,21 @@ static void reconnect_tab(cui_ctx *ui, const char *socket_path,
                     run_clicked = 1;
             }
             if (apply_row(ui, text.rc_save, rc->dirty)) {
-                save_done(ui, write_reconnect_settings(socket_path, rc),
-                          text.rc_saved, text.rc_invalid, text.rc_unavailable,
-                          &rc->dirty, &rc->notice, &rc->notice_tone);
-                if (rc->dirty == 0)
-                    (void)read_reconnect_settings(socket_path, rc, 1);
-            }
-            if (run_clicked) {
-                int ran = run_reconnect(socket_path);
+                reconnect_settings_state snapshot = *rc;
 
-                if (ran == 1)
-                    cui_toast(ui, text.rc_ran_ok, .tone = CUI_TONE_SUCCESS);
-                else if (ran == 0)
-                    cui_toast(ui, text.rc_ran_fail, .tone = CUI_TONE_DANGER);
-                else {
-                    rc->notice = text.rc_run_unavailable;
+                if (!ui_action_submit(ui, dashboard, socket_path,
+                                      reconnect_save_worker, &snapshot,
+                                      sizeof snapshot, reconnect_save_done)) {
+                    rc->notice = text.rc_unavailable;
                     rc->notice_tone = CUI_TONE_DANGER;
                 }
-                if (ran >= 0 && !rc->dirty)
-                    (void)read_reconnect_settings(socket_path, rc, 1);
+            }
+            if (run_clicked &&
+                !ui_action_submit(ui, dashboard, socket_path,
+                                  reconnect_run_worker, NULL, 0,
+                                  reconnect_run_done)) {
+                rc->notice = text.rc_run_unavailable;
+                rc->notice_tone = CUI_TONE_DANGER;
             }
             if (rc->notice)
                 cui_alert(ui, rc->notice, .tone = rc->notice_tone);
@@ -445,12 +837,14 @@ static void dns_tab(cui_ctx *ui, const char *socket_path,
                 override_note(ui, dashboard, "--dns-takeover");
             }
             if (apply_row(ui, text.dns_save, dns->dirty)) {
-                int save_rc = write_dns_settings(socket_path, dns);
+                dns_settings_state snapshot = *dns;
 
-                save_done(ui, save_rc, text.dns_saved, text.dns_invalid,
-                          text.dns_unavailable, &dns->dirty, &dns->notice,
-                          &dns->notice_tone);
-                (void)read_dns_settings(socket_path, dns, dns->dirty == 0);
+                if (!ui_action_submit(ui, dashboard, socket_path,
+                                      dns_save_worker, &snapshot,
+                                      sizeof snapshot, dns_save_done)) {
+                    dns->notice = text.dns_unavailable;
+                    dns->notice_tone = CUI_TONE_DANGER;
+                }
             }
             if (dns->notice)
                 cui_alert(ui, dns->notice, .tone = dns->notice_tone);
@@ -505,12 +899,14 @@ static void appearance_tab(cui_ctx *ui, const char *socket_path,
             }
             note(ui, text.appearance_motion_hint, 0);
             if (apply_row(ui, text.appearance_save, look->dirty)) {
-                save_done(ui, write_appearance_settings(socket_path, look),
-                          text.appearance_saved, text.appearance_invalid,
-                          text.appearance_unavailable, &look->dirty,
-                          &look->notice, &look->notice_tone);
-                if (look->dirty == 0)
-                    (void)read_appearance_settings(socket_path, look, 1);
+                appearance_settings_state snapshot = *look;
+
+                if (!ui_action_submit(ui, dashboard, socket_path,
+                                      appearance_save_worker, &snapshot,
+                                      sizeof snapshot, appearance_save_done)) {
+                    look->notice = text.appearance_unavailable;
+                    look->notice_tone = CUI_TONE_DANGER;
+                }
             }
             if (look->notice)
                 cui_alert(ui, look->notice, .tone = look->notice_tone);
@@ -699,14 +1095,12 @@ static void network_tab(cui_ctx *ui, const char *socket_path,
                                                reputation->sources[0] == '\0'))
                         run_clicked = 1;
                 }
-                if (run_clicked) {
-                    if (run_reputation_check(socket_path) == 1) {
-                        reputation->checking = 1;
-                        reputation->check_from_at = reputation->at;
-                    } else {
-                        reputation->notice = text.reputation_run_unavailable;
-                        reputation->notice_tone = CUI_TONE_DANGER;
-                    }
+                if (run_clicked &&
+                    !ui_action_submit(ui, dashboard, socket_path,
+                                      reputation_run_worker, NULL, 0,
+                                      reputation_run_done)) {
+                    reputation->notice = text.reputation_run_unavailable;
+                    reputation->notice_tone = CUI_TONE_DANGER;
                 }
                 /* The verdict lands through the regular settings refresh
                  * (main.c reloads this form while checking); a new attempt
@@ -773,49 +1167,31 @@ static void network_tab(cui_ctx *ui, const char *socket_path,
 
     if (apply_row(ui, text.settings_save,
                   settings->dirty || geo->dirty || reputation->dirty)) {
-        int ok = 1;
+        network_save_ctx ctx;
 
-        if (settings->dirty) {
-            int rc = save_settings(socket_path, settings);
-
-            settings->notice = rc < 0 ? text.settings_invalid
-                              : rc == 0 ? text.settings_unavailable : NULL;
-            settings->notice_tone = CUI_TONE_DANGER;
-            if (rc == 1) {
-                settings->dirty = 0;
-                (void)read_settings(socket_path, settings, 1);
-            } else {
-                ok = 0;
+        memset(&ctx, 0, sizeof ctx);
+        ctx.settings = *settings;
+        ctx.geo = *geo;
+        ctx.reputation = *reputation;
+        ctx.had_settings = settings->dirty != 0;
+        ctx.had_geo = geo->dirty != 0;
+        ctx.had_reputation = reputation->dirty != 0;
+        if (!ui_action_submit(ui, dashboard, socket_path,
+                              network_save_worker, &ctx, sizeof ctx,
+                              network_save_done)) {
+            if (ctx.had_settings) {
+                settings->notice = text.settings_unavailable;
+                settings->notice_tone = CUI_TONE_DANGER;
+            }
+            if (ctx.had_geo) {
+                geo->notice = text.geo_unavailable;
+                geo->notice_tone = CUI_TONE_DANGER;
+            }
+            if (ctx.had_reputation) {
+                reputation->notice = text.reputation_unavailable;
+                reputation->notice_tone = CUI_TONE_DANGER;
             }
         }
-        if (geo->dirty) {
-            int rc = write_geo_settings(socket_path, geo);
-
-            geo->notice = rc < 0 ? text.geo_invalid
-                          : rc == 0 ? text.geo_unavailable : NULL;
-            geo->notice_tone = CUI_TONE_DANGER;
-            if (rc == 1) {
-                geo->dirty = 0;
-                (void)read_geo_settings(socket_path, geo, 1);
-            } else {
-                ok = 0;
-            }
-        }
-        if (reputation->dirty) {
-            int rc = write_reputation_settings(socket_path, reputation);
-
-            reputation->notice = rc < 0 ? text.reputation_invalid
-                               : rc == 0 ? text.reputation_unavailable : NULL;
-            reputation->notice_tone = CUI_TONE_DANGER;
-            if (rc == 1) {
-                reputation->dirty = 0;
-                (void)read_reputation_settings(socket_path, reputation, 1);
-            } else {
-                ok = 0;
-            }
-        }
-        if (ok)
-            cui_toast(ui, text.settings_saved, .tone = CUI_TONE_SUCCESS);
     }
 }
 
@@ -911,22 +1287,19 @@ static void timezone_tab(cui_ctx *ui, const char *socket_path,
 
     /* Outside the block, like the other tabs' saves. */
     if (write_settings || apply_zone || revert) {
-        int rc;
+        tz_action_ctx ctx;
 
-        if (apply_zone)
-            rc = tz_set_zone(socket_path, tz->zone);
-        else if (revert)
-            rc = tz_restore_zone(socket_path);
-        else
-            rc = tz_write_settings(socket_path, tz->revert_on_exit,
-                                   tz->follow_profile);
-        tz->notice = rc == 1 ? (apply_zone   ? text.tz_set_toast
-                                : revert     ? text.tz_restored_toast
-                                             : text.tz_saved_toast)
-                             : text.action_failed;
-        tz->notice_tone = rc == 1 ? CUI_TONE_SUCCESS : CUI_TONE_DANGER;
-        tz->ok = read_tz_status(socket_path, tz, 1);
-        tz->loaded = tz->ok;
+        memset(&ctx, 0, sizeof ctx);
+        ctx.kind = apply_zone ? TZ_ACT_SET
+                  : revert    ? TZ_ACT_RESTORE : TZ_ACT_SAVE;
+        (void)snprintf(ctx.zone, sizeof ctx.zone, "%s", tz->zone);
+        ctx.revert_on_exit = tz->revert_on_exit;
+        ctx.follow_profile = tz->follow_profile;
+        if (!ui_action_submit(ui, dashboard, socket_path, tz_action_worker,
+                              &ctx, sizeof ctx, tz_action_done)) {
+            tz->notice = text.action_failed;
+            tz->notice_tone = CUI_TONE_DANGER;
+        }
     }
 }
 

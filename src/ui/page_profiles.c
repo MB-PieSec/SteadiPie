@@ -61,6 +61,60 @@ static void profiles_loading(cui_ctx *ui)
     }
 }
 
+/* D2: save runs off the frame loop. */
+static int profiles_same(const mw_profile_set *a, const mw_profile_set *b)
+{
+    size_t i;
+
+    if (a->count != b->count)
+        return 0;
+    for (i = 0; i < a->count; i++) {
+        const mw_profile *x = &a->items[i];
+        const mw_profile *y = &b->items[i];
+
+        if (x->tz_mode != y->tz_mode ||
+            strcmp(x->name, y->name) != 0 ||
+            strcmp(x->expect_ip, y->expect_ip) != 0 ||
+            strcmp(x->country, y->country) != 0 ||
+            strcmp(x->tz, y->tz) != 0 ||
+            strcmp(x->locale, y->locale) != 0)
+            return 0;
+    }
+    return 1;
+}
+
+static int profiles_save_worker(const char *socket_path, void *arg)
+{
+    return write_profiles(socket_path, (const mw_profile_set *)arg);
+}
+
+static void profiles_save_done(cui_ctx *ui, dashboard_state *dashboard,
+                               int rc, void *arg, const char *socket_path)
+{
+    profiles_state *profiles = &dashboard->profiles;
+
+    if (rc == 1 &&
+        !profiles_same(&profiles->set, (const mw_profile_set *)arg)) {
+        profiles->notice = NULL;
+        return;
+    }
+    if (rc == 1) {
+        cui_toast(ui, text.profiles_saved, .tone = CUI_TONE_SUCCESS);
+        profiles->dirty = 0;
+        profiles->notice = NULL;
+        if (ui_action_async_enabled()) {
+            profiles->loaded = 0;
+            dashboard->refresh_now = 1;
+        } else {
+            (void)read_profiles(socket_path, profiles);
+        }
+    } else {
+        profiles->notice =
+            rc < 0 ? text.profiles_invalid : text.profiles_unavailable;
+        profiles->notice_tone = CUI_TONE_DANGER;
+    }
+}
+
 void draw_profiles(cui_ctx *ui, const char *socket_path,
                    dashboard_state *dashboard)
 {
@@ -184,18 +238,13 @@ void draw_profiles(cui_ctx *ui, const char *socket_path,
                     if (cui_button(ui, text.profiles_save,
                                    .variant = CUI_BUTTON_PRIMARY,
                                    .disabled = !profiles->dirty)) {
-                        int rc = write_profiles(socket_path, &profiles->set);
+                        mw_profile_set snapshot = profiles->set;
 
-                        if (rc == 1) {
-                            cui_toast(ui, text.profiles_saved,
-                                      .tone = CUI_TONE_SUCCESS);
-                            profiles->dirty = 0;
-                            profiles->notice = NULL;
-                            (void)read_profiles(socket_path, profiles);
-                        } else {
-                            profiles->notice =
-                                rc < 0 ? text.profiles_invalid
-                                       : text.profiles_unavailable;
+                        if (!ui_action_submit(ui, dashboard, socket_path,
+                                              profiles_save_worker,
+                                              &snapshot, sizeof snapshot,
+                                              profiles_save_done)) {
+                            profiles->notice = text.profiles_unavailable;
                             profiles->notice_tone = CUI_TONE_DANGER;
                         }
                     }

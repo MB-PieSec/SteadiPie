@@ -234,6 +234,18 @@ add_dependencies(test_settings_matrix ${MW_PRODUCT_SLUG}-daemon)
 add_test(NAME settings_matrix COMMAND test_settings_matrix)
 set_tests_properties(settings_matrix PROPERTIES RESOURCE_LOCK dns_port_53)
 
+add_executable(test_ui_connection test_ui_connection.c
+    ${CMAKE_SOURCE_DIR}/src/ui/refresh.c
+    ${CMAKE_SOURCE_DIR}/src/ui/daemon_client.c
+    ${CMAKE_SOURCE_DIR}/src/ui/page_leak.c
+    ${CMAKE_SOURCE_DIR}/src/ui/strings.c)
+target_include_directories(test_ui_connection PRIVATE
+    ${CMAKE_SOURCE_DIR}/src/ui ${cui_SOURCE_DIR}/include)
+target_link_libraries(test_ui_connection PRIVATE mw_common mw_hardening cui::cui)
+target_compile_definitions(test_ui_connection PRIVATE
+    MW_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+add_test(NAME ui_connection COMMAND test_ui_connection)
+
 add_executable(test_daemon_dns_runtime test_daemon_dns_runtime.c)
 target_link_libraries(test_daemon_dns_runtime PRIVATE mw_common mw_hardening)
 target_compile_definitions(test_daemon_dns_runtime PRIVATE

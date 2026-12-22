@@ -2,8 +2,10 @@
  * loop and the refreshing live in main.c. */
 #include <mw/branding.h>
 #include <mw/version.h>
+#include <stdio.h>
 #include <string.h>
 
+#include "daemon_client.h"
 #include "palette.h"
 #include "shell.h"
 #include "ui.h"
@@ -36,6 +38,68 @@ int shell_pages(page *out, int max)
     return count;
 }
 
+static const char *shell_link_label(const dashboard_state *d)
+{
+    switch (ui_link_state_of(d)) {
+    case UI_LINK_CHECKING:
+    case UI_LINK_CONNECTING:
+        return text.status_connecting;
+    case UI_LINK_CONNECTED:
+        return text.status_connected;
+    case UI_LINK_VERSION_MISMATCH:
+        return text.status_version_mismatch;
+    case UI_LINK_PERMISSION_DENIED:
+        return text.status_permission_denied;
+    case UI_LINK_UNRESPONSIVE:
+        return text.status_unresponsive;
+    case UI_LINK_CONNECTION_FAILED:
+        return text.status_connection_failed;
+    case UI_LINK_NOT_RUNNING:
+    default:
+        return text.status_not_running;
+    }
+}
+
+static cui_tone shell_link_tone(const dashboard_state *d)
+{
+    switch (ui_link_state_of(d)) {
+    case UI_LINK_CHECKING:
+    case UI_LINK_CONNECTING:
+        return CUI_TONE_NEUTRAL;
+    case UI_LINK_CONNECTED:
+        return CUI_TONE_SUCCESS;
+    default:
+        return CUI_TONE_DANGER;
+    }
+}
+
+/* Formats the age of the last successful refresh. Returns 0 when no refresh
+ * has ever succeeded. */
+static int shell_updated_line(const dashboard_state *d, double now,
+                              char *out, size_t cap)
+{
+    double age;
+
+    if (!out || cap == 0)
+        return 0;
+    out[0] = '\0';
+    if (!d->have_updated)
+        return 0;
+    age = ui_updated_age(d, now);
+    if (age < 1.0)
+        (void)snprintf(out, cap, "%s", text.last_updated_now);
+    else if (age < 60.0)
+        (void)snprintf(out, cap, text.last_updated_seconds_format,
+                       (unsigned long long)age);
+    else if (age < 3600.0)
+        (void)snprintf(out, cap, text.last_updated_minutes_format,
+                       (unsigned long long)(age / 60.0));
+    else
+        (void)snprintf(out, cap, text.last_updated_hours_format,
+                       (unsigned long long)(age / 3600.0));
+    return 1;
+}
+
 static void draw_sidebar(cui_ctx *ui, const page *pages, int count,
                          dashboard_state *d)
 {
@@ -60,18 +124,23 @@ static void draw_sidebar(cui_ctx *ui, const page *pages, int count,
                 d->tab = pages[i].id;
         }
         cui_spacer(ui);
-        if (!d->status_checked)
-            cui_badge(ui, text.status_checking, .dot = true,
-                      .tone = CUI_TONE_NEUTRAL);
-        else if (d->version_mismatch)
-            cui_badge(ui, text.status_version_mismatch, .dot = true,
-                      .tone = CUI_TONE_DANGER);
-        else
-            cui_badge(ui, d->connected ? text.status_connected
-                                       : text.status_unreachable,
-                      .dot = true,
-                      .tone = d->connected ? CUI_TONE_SUCCESS
-                                           : CUI_TONE_DANGER);
+        cui_badge(ui, shell_link_label(d), .dot = true,
+                  .tone = shell_link_tone(d));
+        if (ui_link_state_of(d) != UI_LINK_CONNECTED &&
+            ui_link_state_of(d) != UI_LINK_CHECKING &&
+            ui_link_state_of(d) != UI_LINK_CONNECTING)
+            cui_secondary(ui, text.status_retrying);
+        {
+            char updated[96];
+
+            if (shell_updated_line(d, cui_time(ui), updated,
+                                   sizeof updated)) {
+                if (ui_data_stale(d, cui_time(ui)))
+                    cui_badge(ui, updated, .tone = CUI_TONE_WARNING);
+                else
+                    cui_secondary(ui, updated);
+            }
+        }
         cui_secondary(ui, mw_version());
     }
 }

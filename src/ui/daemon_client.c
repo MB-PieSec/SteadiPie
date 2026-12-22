@@ -3,41 +3,391 @@
 #include <mw/ipc.h>
 #include <mw/killswitch.h>
 #include <mw/mem.h>
+#include <mw/mono.h>
 #include <mw/version.h>
+#include <signal.h>
+#include <sys/mman.h>
+#include <sys/wait.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
 #include "daemon_client.h"
 #include "ui.h"
 
+#define MW_UI_ACTION_TIMEOUT_MS 2000
+#define MW_UI_HISTORY_TIMEOUT_MS 10000
+
+static int cycle_active;
+static int cycle_timeout_ms = MW_UI_ACTION_TIMEOUT_MS;
+static uint64_t cycle_deadline_ms;
+static mw_err last_error = MW_OK;
+
+#define UI_ACTION_PATH_MAX 512
+#define UI_ACTION_SLOTS 8
+#define UI_ACTION_MAGIC 0x55494143u /* result header valid marker */
+/* Pending UI actions (D2). Each child only runs one daemon client function and
+ * reports its int result over a pipe; a shared mapping carries back any
+ * worker-mutated arg (for paged loaders) and the child wipes its private arg
+ * copy before exiting. The parent keeps drawing frames and reaps completed
+ * actions on poll. Multiple actions may overlap so Panic is never dropped
+ * behind a long history/selftest action. */
+typedef struct ui_pending_action {
+    int active;
+    pid_t pid;
+    int read_fd;
+    char socket_path[UI_ACTION_PATH_MAX];
+    void *arg;
+    size_t arg_size;
+    void *result;
+    ui_action_done_fn done;
+} ui_pending_action;
+
+static ui_pending_action pending_actions[UI_ACTION_SLOTS];
+static int action_async;
+
+void ui_action_set_async(int enabled)
+{
+    action_async = enabled != 0;
+}
+
+int ui_action_async_enabled(void)
+{
+    return action_async;
+}
+
+int ui_action_busy(void)
+{
+    size_t i;
+
+    for (i = 0; i < UI_ACTION_SLOTS; i++)
+        if (pending_actions[i].active)
+            return 1;
+    return 0;
+}
+
+static void action_release(void *arg, size_t size)
+{
+    if (arg && size > 0)
+        mw_memzero(arg, size);
+    free(arg);
+}
+
+int ui_action_submit(cui_ctx *ui, dashboard_state *d,
+                     const char *socket_path, ui_action_worker_fn worker,
+                     const void *arg, size_t arg_size,
+                     ui_action_done_fn done)
+{
+    void *copy = NULL;
+    void *result = NULL;
+    int pair[2];
+    ui_pending_action *slot = NULL;
+    size_t i;
+
+    if (!socket_path || !worker || strlen(socket_path) >= UI_ACTION_PATH_MAX ||
+        (arg_size > 0 && !arg))
+        return 0;
+    if (arg_size > 0) {
+        copy = malloc(arg_size);
+        if (!copy)
+            return 0;
+        memcpy(copy, arg, arg_size);
+    }
+    if (!action_async) {
+        int rc = worker(socket_path, copy);
+
+        if (done)
+            done(ui, d, rc, copy, socket_path);
+        action_release(copy, arg_size);
+        return 1;
+    }
+    for (i = 0; i < UI_ACTION_SLOTS; i++) {
+        if (!pending_actions[i].active) {
+            slot = &pending_actions[i];
+            break;
+        }
+    }
+    if (!slot) {
+        action_release(copy, arg_size);
+        return 0;
+    }
+    if (arg_size > 0) {
+        result = mmap(NULL, arg_size + sizeof(uint32_t),
+                      PROT_READ | PROT_WRITE,
+                      MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+        if (result == MAP_FAILED) {
+            action_release(copy, arg_size);
+            return 0;
+        }
+        memset(result, 0, arg_size + sizeof(uint32_t));
+    }
+    if (pipe(pair) != 0) {
+        if (result)
+            (void)munmap(result, arg_size + sizeof(uint32_t));
+        action_release(copy, arg_size);
+        return 0;
+    }
+    (void)fcntl(pair[0], F_SETFD, FD_CLOEXEC);
+    (void)fcntl(pair[1], F_SETFD, FD_CLOEXEC);
+    slot->pid = fork();
+    if (slot->pid < 0) {
+        (void)close(pair[0]);
+        (void)close(pair[1]);
+        if (result)
+            (void)munmap(result, arg_size + sizeof(uint32_t));
+        action_release(copy, arg_size);
+        return 0;
+    }
+    if (slot->pid == 0) {
+        int rc;
+        ssize_t off = 0;
+
+        (void)close(pair[0]);
+        rc = worker(socket_path, copy);
+        if (arg_size > 0) {
+            uint32_t marker = UI_ACTION_MAGIC;
+
+            memcpy((char *)result + sizeof(uint32_t), copy, arg_size);
+            memcpy(result, &marker, sizeof marker);
+            mw_memzero(copy, arg_size);
+        }
+        while (off < (ssize_t)sizeof rc) {
+            ssize_t n = write(pair[1], ((char *)&rc) + off,
+                              sizeof rc - (size_t)off);
+
+            if (n < 0) {
+                if (errno == EINTR)
+                    continue;
+                break;
+            }
+            if (n == 0)
+                break;
+            off += n;
+        }
+        _exit(0);
+    }
+    (void)close(pair[1]);
+    slot->active = 1;
+    slot->read_fd = pair[0];
+    slot->arg = copy;
+    slot->arg_size = arg_size;
+    slot->result = result;
+    slot->done = done;
+    (void)snprintf(slot->socket_path, sizeof slot->socket_path, "%s",
+                   socket_path);
+    return 1;
+}
+
+void ui_action_poll(cui_ctx *ui, dashboard_state *d)
+{
+    size_t i;
+
+    for (i = 0; i < UI_ACTION_SLOTS; i++) {
+        ui_pending_action *slot = &pending_actions[i];
+        int status = 0;
+        pid_t r;
+        int rc = 0;
+        ssize_t got;
+
+        if (!slot->active)
+            continue;
+        r = waitpid(slot->pid, &status, WNOHANG);
+        if (r == 0 || (r < 0 && errno == EINTR))
+            continue;
+        if (r == slot->pid) {
+            int exited_ok = WIFEXITED(status) && WEXITSTATUS(status) == 0;
+            uint32_t marker = 0;
+
+            got = read(slot->read_fd, &rc, sizeof rc);
+            if (!exited_ok || got != (ssize_t)sizeof rc)
+                rc = 0;
+            if (slot->arg_size > 0 && slot->result && exited_ok) {
+                memcpy(&marker, slot->result, sizeof marker);
+                if (marker == UI_ACTION_MAGIC)
+                    memcpy(slot->arg,
+                           (char *)slot->result + sizeof(uint32_t),
+                           slot->arg_size);
+            }
+        } else {
+            rc = 0;
+        }
+        (void)close(slot->read_fd);
+        if (slot->result) {
+            size_t map_size = slot->arg_size + sizeof(uint32_t);
+
+            mw_memzero(slot->result, map_size);
+            (void)munmap(slot->result, map_size);
+            slot->result = NULL;
+        }
+        if (slot->done)
+            slot->done(ui, d, rc, slot->arg, slot->socket_path);
+        action_release(slot->arg, slot->arg_size);
+        slot->active = 0;
+        slot->arg = NULL;
+        slot->arg_size = 0;
+        slot->done = NULL;
+        slot->pid = -1;
+        slot->read_fd = -1;
+    }
+}
+
+void daemon_client_begin_cycle(int timeout_ms, unsigned budget_ms)
+{
+    cycle_active = 1;
+    cycle_timeout_ms = timeout_ms > 0 ? timeout_ms : MW_UI_ACTION_TIMEOUT_MS;
+    cycle_deadline_ms = mw_mono_ms() + (uint64_t)budget_ms;
+    last_error = MW_OK;
+}
+
+void daemon_client_end_cycle(void)
+{
+    cycle_active = 0;
+}
+
+mw_err daemon_client_last_error(void)
+{
+    return last_error;
+}
+
+/* Per-stage timeout for the next IPC operation, capped by the active cycle's
+ * per-stage limit and remaining whole-cycle budget. Returns -1 once the
+ * budget is exhausted so no further daemon work starts after that. */
+static int call_timeout(int limit_ms)
+{
+    int timeout = limit_ms > 0 ? limit_ms : MW_UI_ACTION_TIMEOUT_MS;
+    uint64_t now, remain;
+
+    if (!cycle_active)
+        return timeout;
+    now = mw_mono_ms();
+    if (now >= cycle_deadline_ms) {
+        last_error = MW_ERR_TIMEOUT;
+        return -1;
+    }
+    remain = cycle_deadline_ms - now;
+    if (cycle_timeout_ms < timeout)
+        timeout = cycle_timeout_ms;
+    if (remain < (uint64_t)timeout)
+        timeout = (int)remain;
+    if (timeout <= 0) {
+        last_error = MW_ERR_TIMEOUT;
+        return -1;
+    }
+    return timeout;
+}
+
 /* Sends one request over a fresh connection and parses the reply. Returns 1
  * when the daemon said ok, -1 when it rejected the command, and 0 when it could
  * not be reached or the reply was malformed. */
-static int call_daemon(const char *socket_path, const char *request,
-                       uint64_t expected_id, mw_json_obj *reply)
+static int call_daemon_timeout(const char *socket_path, const char *request,
+                               uint64_t expected_id, int limit_ms,
+                               mw_json_obj *reply)
 {
     const void *body = NULL;
     size_t len = 0;
     mw_ipc_conn *conn = NULL;
     uint64_t id, ok;
     mw_err rc;
+    int timeout;
 
-    rc = mw_ipc_client_connect(socket_path, &conn);
-    if (rc != MW_OK)
+    if (!cycle_active)
+        last_error = MW_OK;
+    else if (last_error != MW_OK)
         return 0;
+    timeout = call_timeout(limit_ms);
+    if (timeout < 0)
+        return 0;
+    rc = mw_ipc_client_connect_timeout(socket_path, timeout, &conn);
+    if (rc != MW_OK) {
+        last_error = rc;
+        return 0;
+    }
+    timeout = call_timeout(limit_ms);
+    if (timeout < 0) {
+        mw_ipc_conn_close(conn);
+        return 0;
+    }
+    (void)mw_ipc_conn_set_timeout_ms(conn, timeout);
     rc = mw_ipc_conn_send(conn, request, strlen(request));
-    if (rc == MW_OK)
+    if (rc == MW_OK) {
+        timeout = call_timeout(limit_ms);
+        if (timeout < 0) {
+            mw_ipc_conn_close(conn);
+            return 0;
+        }
+        (void)mw_ipc_conn_set_timeout_ms(conn, timeout);
         rc = mw_ipc_conn_recv(conn, &body, &len);
+    }
     if (rc == MW_OK)
         rc = mw_json_parse(body, len, reply);
     mw_ipc_conn_close(conn);
-    if (rc != MW_OK || !mw_json_uint(reply, MW_IPC_F_ID, &id) || id != expected_id ||
-        !mw_json_uint(reply, MW_IPC_F_OK, &ok))
+    if (rc != MW_OK) {
+        last_error = rc;
         return 0;
+    }
+    if (!mw_json_uint(reply, MW_IPC_F_ID, &id) || id != expected_id ||
+        !mw_json_uint(reply, MW_IPC_F_OK, &ok)) {
+        last_error = MW_ERR_PARSE;
+        return 0;
+    }
     return ok == 1 ? 1 : -1;
+}
+
+static int call_daemon(const char *socket_path, const char *request,
+                       uint64_t expected_id, mw_json_obj *reply)
+{
+    return call_daemon_timeout(socket_path, request, expected_id, 0, reply);
+}
+
+ui_link_state ui_link_state_of(const dashboard_state *d)
+{
+    if (!d)
+        return UI_LINK_CHECKING;
+    if (!d->status_checked)
+        return d->link_state == UI_LINK_CONNECTING ? UI_LINK_CONNECTING
+                                                   : UI_LINK_CHECKING;
+    if (d->version_mismatch || d->link_state == UI_LINK_VERSION_MISMATCH)
+        return UI_LINK_VERSION_MISMATCH;
+    if (d->connected)
+        return UI_LINK_CONNECTED;
+    switch (d->link_state) {
+    case UI_LINK_PERMISSION_DENIED:
+    case UI_LINK_UNRESPONSIVE:
+    case UI_LINK_CONNECTION_FAILED:
+    case UI_LINK_NOT_RUNNING:
+        return d->link_state;
+    default:
+        /* Legacy/demo disconnected state, or a failure before status. */
+        return UI_LINK_NOT_RUNNING;
+    }
+}
+
+int ui_link_is_due(const dashboard_state *d, double now)
+{
+    if (!d || d->connected)
+        return 1;
+    if (d->link_state <= UI_LINK_CONNECTING)
+        return 1;
+    return d->link_retry_at <= 0.0 || now + 1e-9 >= d->link_retry_at;
+}
+
+double ui_updated_age(const dashboard_state *d, double now)
+{
+    double age;
+
+    if (!d || !d->have_updated)
+        return 0.0;
+    age = now - d->last_updated;
+    return age > 0.0 ? age : 0.0;
+}
+
+int ui_data_stale(const dashboard_state *d, double now)
+{
+    return d && d->have_updated &&
+           ui_updated_age(d, now) >= MW_UI_STALE_AFTER_SEC;
 }
 
 /* Copies src into dst only if it fits (including the NUL). */
@@ -1389,6 +1739,7 @@ static int history_call(const char *socket_path, const char *cmd,
     static const char digits[] = "0123456789abcdef";
     char hex[2 * MW_HISTORY_PASS_MAX + 1];
     char request[2 * MW_HISTORY_PASS_MAX + 96];
+    mw_json_obj reply;
     size_t len, i;
     int n;
 
@@ -1410,7 +1761,8 @@ static int history_call(const char *socket_path, const char *cmd,
     if (n < 0 || (size_t)n >= sizeof request)
         n = 0;
     else
-        n = send_control(socket_path, request, id);
+        n = call_daemon_timeout(socket_path, request, id,
+                                MW_UI_HISTORY_TIMEOUT_MS, &reply);
     /* The encoded passphrase is still on this stack frame; do not leave it
      * behind for a core dump or a later reuse of the memory. Every path
      * after hex encoding reaches this single cleanup. */

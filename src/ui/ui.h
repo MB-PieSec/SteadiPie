@@ -454,6 +454,26 @@ typedef struct ui_strings {
     const char *dns_rules_truth_metric_label;
     /* D4: warning under a setting whose startup value comes from a CLI flag. */
     const char *override_note_format;
+    /* D2: honest connection lifecycle states, last-updated age and the
+     * dashboard explanations for failure states. */
+    const char *status_connecting;
+    const char *status_not_running;
+    const char *status_permission_denied;
+    const char *status_unresponsive;
+    const char *status_connection_failed;
+    const char *status_retrying;
+    const char *last_updated_now;
+    const char *last_updated_seconds_format;
+    const char *last_updated_minutes_format;
+    const char *last_updated_hours_format;
+    const char *daemon_not_running;
+    const char *hero_not_running_description;
+    const char *hero_permission_denied;
+    const char *hero_permission_denied_description;
+    const char *hero_unresponsive;
+    const char *hero_unresponsive_description;
+    const char *hero_connection_failed;
+    const char *hero_connection_failed_description;
 } ui_strings;
 
 extern const ui_strings text;
@@ -483,6 +503,10 @@ void draw_leak(cui_ctx *ui, const char *socket_path,
  * Safe to call from the frame loop: it pages through the daemon's checks and
  * comes back when done or on the first failure. */
 void leak_refresh(const char *socket_path, leak_state *leak);
+/* D2: starts the paged selftest load as an off-frame action (or inline in
+ * synchronous test mode). */
+void leak_request(cui_ctx *ui, const char *socket_path,
+                  dashboard_state *dashboard);
 /* Reaps a finished hardened-browser launcher child; safe every frame. */
 void browser_reap(browser_state *browser);
 /* Reaps launcher children that finished; safe to call on every frame. */

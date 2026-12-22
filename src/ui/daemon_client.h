@@ -6,6 +6,40 @@
 
 #include "state.h"
 
+#define MW_UI_STALE_AFTER_SEC 3.0
+
+/* D2: pure UI link-state helpers (also used by the shell/dashboard tests). */
+ui_link_state ui_link_state_of(const dashboard_state *d);
+int ui_link_is_due(const dashboard_state *d, double now);
+double ui_updated_age(const dashboard_state *d, double now);
+int ui_data_stale(const dashboard_state *d, double now);
+
+/* D2 connection lifecycle controls for the UI. Outside a cycle every call
+ * uses the normal 2 s timeout (longer for passphrase KDF actions) so slow
+ * valid daemon work is not falsely failed. A cycle (the one-second refresh,
+ * or initial startup read) uses the given per-stage timeout and whole-cycle
+ * budget, stops after the first transport error, and records that error
+ * (MW_OK when the daemon answered). */
+void daemon_client_begin_cycle(int timeout_ms, unsigned budget_ms);
+void daemon_client_end_cycle(void);
+mw_err daemon_client_last_error(void);
+
+/* D2: UI actions run outside the frame loop in a forked worker process so a
+ * slow or hung daemon cannot freeze the window. The main build enables async
+ * mode; tests keep the default synchronous mode so click assertions stay
+ * immediate. At most one action is in flight; submit returns 0 when busy. */
+typedef int (*ui_action_worker_fn)(const char *socket_path, void *arg);
+typedef void (*ui_action_done_fn)(cui_ctx *ui, dashboard_state *d, int rc,
+                                  void *arg, const char *socket_path);
+void ui_action_set_async(int enabled);
+int ui_action_async_enabled(void);
+int ui_action_busy(void);
+int ui_action_submit(cui_ctx *ui, dashboard_state *d,
+                     const char *socket_path, ui_action_worker_fn worker,
+                     const void *arg, size_t arg_size,
+                     ui_action_done_fn done);
+void ui_action_poll(cui_ctx *ui, dashboard_state *d);
+
 int read_status(const char *socket_path, mw_json_obj *status);
 int read_hello(const char *socket_path, char *daemon_version, size_t cap);
 /* D4: 1 when status.flag_overrides names exactly this CLI flag. */

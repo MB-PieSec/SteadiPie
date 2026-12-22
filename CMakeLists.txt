@@ -87,6 +87,7 @@ configure_file(
 if(NOT WIN32)
 add_library(mw_common STATIC
     src/common/version.c
+    src/common/mono.c
     src/common/err.c
     src/common/log.c
     src/common/mem.c
@@ -241,6 +242,7 @@ add_executable(${MW_PRODUCT_SLUG}
     src/ui/main.c
     src/ui/strings.c
     src/ui/daemon_client.c
+    src/ui/refresh.c
     src/ui/page_dashboard.c
     src/ui/page_eventlog.c
     src/ui/page_settings.c

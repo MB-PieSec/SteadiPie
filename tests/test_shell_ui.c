@@ -6,7 +6,50 @@
 #define main ui_main_unused
 #include "../src/ui/strings.c"
 #include "../src/ui/daemon_client.c"
+/* Capture sidebar badges so D2 link states and stale timestamps are asserted
+ * by exact rendered text, not just a non-empty frame. */
+static char captured_badges[16][128];
+static int captured_badge_count;
+static void capture_badge(cui_ctx *ui, const char *label,
+                          const cui_badge_opts *opts)
+{
+    (void)ui;
+    (void)opts;
+    if (captured_badge_count < (int)(sizeof captured_badges /
+                                     sizeof captured_badges[0]))
+        (void)snprintf(captured_badges[captured_badge_count],
+                       sizeof captured_badges[0], "%s", label ? label : "");
+    captured_badge_count++;
+}
+static void capture_secondary(cui_ctx *ui, const char *label)
+{
+    (void)ui;
+    if (captured_badge_count < (int)(sizeof captured_badges /
+                                     sizeof captured_badges[0]))
+        (void)snprintf(captured_badges[captured_badge_count],
+                       sizeof captured_badges[0], "%s", label ? label : "");
+    captured_badge_count++;
+}
+static int captured_badge_has(const char *needle)
+{
+    int i;
+
+    for (i = 0; i < captured_badge_count &&
+                i < (int)(sizeof captured_badges / sizeof captured_badges[0]);
+         i++)
+        if (strstr(captured_badges[i], needle) != NULL)
+            return 1;
+    return 0;
+}
+#undef cui_badge
+#define cui_badge(ui, label, ...) \
+    capture_badge((ui), (label), CUI__OPTS(cui_badge_opts, __VA_ARGS__))
+#define cui_secondary(ui, label) capture_secondary((ui), (label))
 #include "../src/ui/shell.c"
+#undef cui_badge
+#undef cui_secondary
+#define cui_badge(ui, text, ...) \
+    cui_badge_ex((ui), (text), CUI__OPTS(cui_badge_opts, __VA_ARGS__))
 #include "../src/ui/page_dashboard.c"
 #include "../src/ui/page_eventlog.c"
 #include "../src/ui/page_settings.c"
@@ -175,6 +218,70 @@ int main(void)
     frames(ui, pages, count, &d, 3);
     for (i = 0; i < count + 8; i++)
         press_advancing(ui, pages, count, &d, CUI_KEY_TAB);
+
+    /* D2: every link state picks its honest label and tone. */
+    {
+        dashboard_state link;
+
+        memset(&link, 0, sizeof link);
+        CHECK(strcmp(shell_link_label(&link), text.status_connecting) == 0);
+        CHECK(shell_link_tone(&link) == CUI_TONE_NEUTRAL);
+        link.status_checked = 1;
+        link.connected = 1;
+        CHECK(strcmp(shell_link_label(&link), text.status_connected) == 0);
+        CHECK(shell_link_tone(&link) == CUI_TONE_SUCCESS);
+        link.connected = 0;
+        link.link_state = UI_LINK_NOT_RUNNING;
+        CHECK(strcmp(shell_link_label(&link), text.status_not_running) == 0);
+        CHECK(shell_link_tone(&link) == CUI_TONE_DANGER);
+        link.link_state = UI_LINK_PERMISSION_DENIED;
+        CHECK(strcmp(shell_link_label(&link),
+                     text.status_permission_denied) == 0);
+        link.link_state = UI_LINK_UNRESPONSIVE;
+        CHECK(strcmp(shell_link_label(&link), text.status_unresponsive) == 0);
+        link.link_state = UI_LINK_CONNECTION_FAILED;
+        CHECK(strcmp(shell_link_label(&link),
+                     text.status_connection_failed) == 0);
+        link.link_state = UI_LINK_VERSION_MISMATCH;
+        CHECK(strcmp(shell_link_label(&link),
+                     text.status_version_mismatch) == 0);
+        link.link_state = UI_LINK_CONNECTED;
+        link.have_updated = 1;
+        link.last_updated = 10.0;
+        CHECK(shell_updated_line(&link, 10.5, captured_badges[0],
+                                 sizeof captured_badges[0]));
+        CHECK(strcmp(captured_badges[0], text.last_updated_now) == 0);
+        CHECK(shell_updated_line(&link, 15.0, captured_badges[0],
+                                 sizeof captured_badges[0]));
+        CHECK(strncmp(captured_badges[0], "Last updated ", 13) == 0 &&
+              strstr(captured_badges[0], " s ago") != NULL);
+        CHECK(shell_updated_line(&link, 75.0, captured_badges[0],
+                                 sizeof captured_badges[0]));
+        CHECK(strstr(captured_badges[0], " min ago") != NULL);
+    }
+
+    /* D2: the sidebar renders the honest badge and the stale timestamp. */
+    {
+        dashboard_state link;
+
+        memset(&link, 0, sizeof link);
+        link.tab = MW_PAGE_DASHBOARD;
+        link.status_checked = 1;
+        link.link_state = UI_LINK_PERMISSION_DENIED;
+        captured_badge_count = 0;
+        frame(ui, pages, count, &link);
+        CHECK(captured_badge_has(text.status_permission_denied));
+        CHECK(captured_badge_has(text.status_retrying));
+        link.link_state = UI_LINK_CONNECTED;
+        link.connected = 1;
+        link.have_updated = 1;
+        link.last_updated = -100.0;
+        captured_badge_count = 0;
+        frame(ui, pages, count, &link);
+        CHECK(captured_badge_has(text.status_connected));
+        CHECK(captured_badge_has("Last updated "));
+        CHECK(!captured_badge_has(text.last_updated_now));
+    }
 
     /* BUG-090: every page draws non-empty after loading real replies. */
     {

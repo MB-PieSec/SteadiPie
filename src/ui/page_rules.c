@@ -68,6 +68,55 @@ static void rules_loading(cui_ctx *ui)
     }
 }
 
+/* D2: save runs off the frame loop. */
+static int rules_same(const mw_rule_set *a, const mw_rule_set *b)
+{
+    size_t i;
+
+    if (a->count != b->count)
+        return 0;
+    for (i = 0; i < a->count; i++) {
+        const mw_rule *x = &a->items[i];
+        const mw_rule *y = &b->items[i];
+
+        if (x->match != y->match || x->action != y->action ||
+            strcmp(x->pattern, y->pattern) != 0 ||
+            strcmp(x->target, y->target) != 0)
+            return 0;
+    }
+    return 1;
+}
+
+static int rules_save_worker(const char *socket_path, void *arg)
+{
+    return write_rules(socket_path, (const mw_rule_set *)arg);
+}
+
+static void rules_save_done(cui_ctx *ui, dashboard_state *dashboard, int rc,
+                            void *arg, const char *socket_path)
+{
+    rules_state *rules = &dashboard->rules;
+
+    if (rc == 1 && !rules_same(&rules->set, (const mw_rule_set *)arg)) {
+        rules->notice = NULL;
+        return;
+    }
+    if (rc == 1) {
+        cui_toast(ui, text.rules_saved, .tone = CUI_TONE_SUCCESS);
+        rules->notice = NULL;
+        if (ui_action_async_enabled()) {
+            rules->loaded = 0;
+            dashboard->refresh_now = 1;
+        } else {
+            (void)read_rules(socket_path, rules);
+        }
+    } else {
+        rules->notice =
+            rc < 0 ? text.rules_invalid : text.rules_unavailable;
+        rules->notice_tone = CUI_TONE_DANGER;
+    }
+}
+
 void draw_rules(cui_ctx *ui, const char *socket_path,
                 dashboard_state *dashboard)
 {
@@ -219,17 +268,13 @@ void draw_rules(cui_ctx *ui, const char *socket_path,
                     if (cui_button(ui, text.rules_save,
                                    .variant = CUI_BUTTON_PRIMARY,
                                    .disabled = !rules->dirty)) {
-                        int rc = write_rules(socket_path, &rules->set);
+                        mw_rule_set snapshot = rules->set;
 
-                        if (rc == 1) {
-                            cui_toast(ui, text.rules_saved,
-                                      .tone = CUI_TONE_SUCCESS);
-                            rules->notice = NULL;
-                            (void)read_rules(socket_path, rules);
-                        } else {
-                            rules->notice =
-                                rc < 0 ? text.rules_invalid
-                                       : text.rules_unavailable;
+                        if (!ui_action_submit(ui, dashboard, socket_path,
+                                              rules_save_worker, &snapshot,
+                                              sizeof snapshot,
+                                              rules_save_done)) {
+                            rules->notice = text.rules_unavailable;
                             rules->notice_tone = CUI_TONE_DANGER;
                         }
                     }

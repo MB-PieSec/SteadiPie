@@ -176,6 +176,57 @@ static void apps_launch(cui_ctx *ui, const char *socket_path,
     cui_toast(ui, line, .tone = CUI_TONE_SUCCESS);
 }
 
+/* D2: save runs off the frame loop. */
+static int apps_same(const mw_app_set *a, const mw_app_set *b)
+{
+    size_t i;
+
+    if (a->count != b->count)
+        return 0;
+    for (i = 0; i < a->count; i++) {
+        const mw_app *x = &a->items[i];
+        const mw_app *y = &b->items[i];
+
+        if (x->netns != y->netns || strcmp(x->name, y->name) != 0 ||
+            strcmp(x->command, y->command) != 0 ||
+            strcmp(x->args, y->args) != 0 ||
+            strcmp(x->profile, y->profile) != 0)
+            return 0;
+    }
+    return 1;
+}
+
+static int apps_save_worker(const char *socket_path, void *arg)
+{
+    return write_apps(socket_path, (const mw_app_set *)arg);
+}
+
+static void apps_save_done(cui_ctx *ui, dashboard_state *dashboard, int rc,
+                           void *arg, const char *socket_path)
+{
+    apps_state *apps = &dashboard->apps;
+
+    if (rc == 1 && !apps_same(&apps->set, (const mw_app_set *)arg)) {
+        apps->notice = NULL;
+        return;
+    }
+    if (rc == 1) {
+        cui_toast(ui, text.apps_saved, .tone = CUI_TONE_SUCCESS);
+        apps->dirty = 0;
+        apps->notice = NULL;
+        if (ui_action_async_enabled()) {
+            apps->loaded = 0;
+            dashboard->refresh_now = 1;
+        } else {
+            (void)read_apps(socket_path, apps);
+        }
+    } else {
+        apps->notice =
+            rc < 0 ? text.apps_invalid : text.apps_unavailable;
+        apps->notice_tone = CUI_TONE_DANGER;
+    }
+}
+
 void draw_apps(cui_ctx *ui, const char *socket_path,
                dashboard_state *dashboard)
 {
@@ -298,18 +349,12 @@ void draw_apps(cui_ctx *ui, const char *socket_path,
                     if (cui_button(ui, text.apps_save,
                                    .variant = CUI_BUTTON_PRIMARY,
                                    .disabled = !apps->dirty)) {
-                        int rc = write_apps(socket_path, &apps->set);
+                        mw_app_set snapshot = apps->set;
 
-                        if (rc == 1) {
-                            cui_toast(ui, text.apps_saved,
-                                      .tone = CUI_TONE_SUCCESS);
-                            apps->dirty = 0;
-                            apps->notice = NULL;
-                            (void)read_apps(socket_path, apps);
-                        } else {
-                            apps->notice =
-                                rc < 0 ? text.apps_invalid
-                                       : text.apps_unavailable;
+                        if (!ui_action_submit(ui, dashboard, socket_path,
+                                              apps_save_worker, &snapshot,
+                                              sizeof snapshot, apps_save_done)) {
+                            apps->notice = text.apps_unavailable;
                             apps->notice_tone = CUI_TONE_DANGER;
                         }
                     }

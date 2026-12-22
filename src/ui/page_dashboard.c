@@ -7,11 +7,16 @@
 
 #include "daemon_client.h"
 #include "palette.h"
+#include "refresh.h"
 #include "ui.h"
 
 /* The five states of DESIGN.md §5.1, taken only from the status reply. */
 enum hero_state {
     HERO_UNREACHABLE,
+    HERO_NOT_RUNNING,
+    HERO_PERMISSION_DENIED,
+    HERO_UNRESPONSIVE,
+    HERO_CONNECTION_FAILED,
     HERO_VERSION_MISMATCH,
     HERO_INACTIVE,
     HERO_PROTECTED,
@@ -52,6 +57,38 @@ static enum hero_state hero_state_of(int connected, int version_mismatch,
     if (strcmp(killswitch, "blocked-no-connection") == 0)
         return HERO_BLOCKED_NET;
     return HERO_INACTIVE;
+}
+
+/* D2: the detailed link states still map to the same hero vocabulary, with
+ * separate failure words/explanations so the user knows whether the daemon
+ * is absent, denied this user, hung, or dropped the connection. */
+static enum hero_state hero_state_for_dashboard(const dashboard_state *d,
+                                                const char *killswitch)
+{
+    ui_link_state link;
+
+    if (!d)
+        return HERO_UNREACHABLE;
+    if (d->status_checked) {
+        link = ui_link_state_of(d);
+        if (link == UI_LINK_VERSION_MISMATCH)
+            return HERO_VERSION_MISMATCH;
+        if (link != UI_LINK_CONNECTED) {
+            switch (link) {
+            case UI_LINK_PERMISSION_DENIED:
+                return HERO_PERMISSION_DENIED;
+            case UI_LINK_UNRESPONSIVE:
+                return HERO_UNRESPONSIVE;
+            case UI_LINK_CONNECTION_FAILED:
+                return HERO_CONNECTION_FAILED;
+            case UI_LINK_NOT_RUNNING:
+                return HERO_NOT_RUNNING;
+            default:
+                return HERO_UNREACHABLE;
+            }
+        }
+    }
+    return hero_state_of(d->connected, d->version_mismatch, killswitch);
 }
 
 typedef struct hero_fade {
@@ -163,6 +200,21 @@ static void explain(char *out, size_t size, enum hero_state state,
                        text.daemon_unreachable_description,
                        MW_PRODUCT_SLUG);
         break;
+    case HERO_NOT_RUNNING:
+        (void)snprintf(out, size, "%s", text.hero_not_running_description);
+        break;
+    case HERO_PERMISSION_DENIED:
+        (void)snprintf(out, size, "%s",
+                       text.hero_permission_denied_description);
+        break;
+    case HERO_UNRESPONSIVE:
+        (void)snprintf(out, size, "%s",
+                       text.hero_unresponsive_description);
+        break;
+    case HERO_CONNECTION_FAILED:
+        (void)snprintf(out, size, "%s",
+                       text.hero_connection_failed_description);
+        break;
     case HERO_VERSION_MISMATCH:
         (void)snprintf(out, size, "%s", text.version_mismatch_description);
         break;
@@ -213,6 +265,58 @@ static void metric(cui_ctx *ui, const char *icon, const char *label,
 static int has(const char *s)
 {
     return s && s[0];
+}
+
+/* D2: pause/resume/panic run off the frame loop. */
+enum dash_control { DASH_PAUSE = 0, DASH_RESUME = 1, DASH_PANIC = 2 };
+static const char dash_pause_request[] =
+    "{\"" MW_IPC_F_ID "\":2,\"" MW_IPC_F_CMD "\":\"" MW_IPC_CMD_PAUSE "\",\"" MW_IPC_F_SECONDS "\":300}";
+static const char dash_resume_request[] =
+    "{\"" MW_IPC_F_ID "\":31,\"" MW_IPC_F_CMD "\":\"" MW_IPC_CMD_RESUME "\"}";
+static const char dash_panic_request[] =
+    "{\"" MW_IPC_F_ID "\":38,\"" MW_IPC_F_CMD "\":\"" MW_IPC_CMD_PANIC "\"}";
+
+static int dash_control_worker(const char *socket_path, void *arg)
+{
+    int kind = *(int *)arg;
+
+    if (kind == DASH_PAUSE)
+        return send_control(socket_path, dash_pause_request, 2);
+    if (kind == DASH_RESUME)
+        return send_control(socket_path, dash_resume_request, 31);
+    return send_control(socket_path, dash_panic_request, 38);
+}
+
+static void dash_control_done(cui_ctx *ui, dashboard_state *dashboard,
+                              int rc, void *arg, const char *socket_path)
+{
+    int kind = *(int *)arg;
+
+    (void)ui;
+    (void)socket_path;
+    if (kind == DASH_PAUSE) {
+        dashboard->notice = rc > 0 ? NULL : text.action_failed;
+        dashboard->notice_tone = rc > 0 ? CUI_TONE_WARNING : CUI_TONE_DANGER;
+        dashboard->pause_dialog = 0;
+    } else if (kind == DASH_RESUME) {
+        dashboard->notice = rc > 0 ? text.resume_notice : text.action_failed;
+        dashboard->notice_tone = rc > 0 ? CUI_TONE_INFO : CUI_TONE_DANGER;
+        dashboard->resume_dialog = 0;
+    } else {
+        dashboard->notice = rc > 0 ? NULL : text.action_failed;
+        dashboard->notice_tone = CUI_TONE_DANGER;
+    }
+    dashboard->refresh_now = 1;
+}
+
+static void dash_control_submit(cui_ctx *ui, const char *socket_path,
+                                dashboard_state *dashboard, int kind)
+{
+    if (!ui_action_submit(ui, dashboard, socket_path, dash_control_worker,
+                          &kind, sizeof kind, dash_control_done)) {
+        dashboard->notice = text.action_failed;
+        dashboard->notice_tone = CUI_TONE_DANGER;
+    }
 }
 
 /* BUG-148: true only when the state machine believes armed-ok but the
@@ -331,25 +435,33 @@ static int ruleset_truth_warning(const char *ruleset_truth)
  * without rendering a frame. */
 static void hero_look_of(enum hero_state state, hero_look *look)
 {
+    int failure = state == HERO_UNREACHABLE || state == HERO_NOT_RUNNING ||
+                  state == HERO_PERMISSION_DENIED ||
+                  state == HERO_UNRESPONSIVE ||
+                  state == HERO_CONNECTION_FAILED ||
+                  state == HERO_VERSION_MISMATCH;
+
     look->fill = state == HERO_PROTECTED ? MW_UI_ACTIVE :
                  state == HERO_PAUSED ? MW_UI_PAUSED :
                  state == HERO_BLOCKED_IP || state == HERO_BLOCKED_NET
                      ? MW_UI_BLOCKED : MW_UI_INACTIVE;
-    look->edge = state == HERO_UNREACHABLE ||
-                         state == HERO_VERSION_MISMATCH
-                             ? MW_UI_BLOCKED : look->fill;
+    look->edge = failure ? MW_UI_BLOCKED : look->fill;
     look->icon = state == HERO_PROTECTED ? CUI_ICON_SHIELD :
                  state == HERO_PAUSED ? CUI_ICON_PAUSE :
                  state == HERO_BLOCKED_IP || state == HERO_BLOCKED_NET
                      ? CUI_ICON_TRIANGLE_ALERT :
-                 state == HERO_UNREACHABLE ||
-                     state == HERO_VERSION_MISMATCH
-                         ? CUI_ICON_CIRCLE_ALERT : CUI_ICON_CIRCLE_DOT;
+                 failure ? CUI_ICON_CIRCLE_ALERT : CUI_ICON_CIRCLE_DOT;
     look->word = state == HERO_PROTECTED ? text.hero_protected :
                  state == HERO_PAUSED ? text.hero_paused :
                  state == HERO_BLOCKED_IP || state == HERO_BLOCKED_NET
                      ? text.hero_blocked :
                  state == HERO_UNREACHABLE ? text.daemon_unreachable :
+                 state == HERO_NOT_RUNNING ? text.daemon_not_running :
+                 state == HERO_PERMISSION_DENIED
+                     ? text.hero_permission_denied :
+                 state == HERO_UNRESPONSIVE ? text.hero_unresponsive :
+                 state == HERO_CONNECTION_FAILED
+                     ? text.hero_connection_failed :
                  state == HERO_VERSION_MISMATCH ? text.version_mismatch
                                                : text.kill_switch_not_armed;
     look->gradient = state == HERO_PROTECTED || state == HERO_PAUSED ||
@@ -380,10 +492,6 @@ static void draw_loading(cui_ctx *ui)
 void draw_dashboard(cui_ctx *ui, const char *socket_path,
                     dashboard_state *dashboard)
 {
-    static const char pause_request[] =
-        "{\"" MW_IPC_F_ID "\":2,\"" MW_IPC_F_CMD "\":\"" MW_IPC_CMD_PAUSE "\",\"" MW_IPC_F_SECONDS "\":300}";
-    static const char resume_request[] = "{\"" MW_IPC_F_ID "\":31,\"" MW_IPC_F_CMD "\":\"" MW_IPC_CMD_RESUME "\"}";
-    static const char panic_request[] = "{\"" MW_IPC_F_ID "\":38,\"" MW_IPC_F_CMD "\":\"" MW_IPC_CMD_PANIC "\"}";
     const mw_json_obj *status = &dashboard->status;
     const char *ip, *country, *region, *city, *timezone, *killswitch;
     const char *fw_truth;
@@ -437,8 +545,7 @@ void draw_dashboard(cui_ctx *ui, const char *socket_path,
     app_rules_truth = mw_json_str(status, MW_IPC_F_APP_RULES_TRUTH);
     cgroup_dirs_truth = mw_json_str(status, MW_IPC_F_CGROUP_DIRS_TRUTH);
     dns_rules_truth = mw_json_str(status, MW_IPC_F_DNS_RULES_TRUTH);
-    state = hero_state_of(dashboard->connected, dashboard->version_mismatch,
-                          killswitch);
+    state = hero_state_for_dashboard(dashboard, killswitch);
     have_pause = mw_json_uint(status, MW_IPC_F_PAUSE_SECONDS, &pause_seconds) != 0;
     explain(why, sizeof why, state, pause_seconds, have_pause);
 
@@ -487,13 +594,9 @@ void draw_dashboard(cui_ctx *ui, const char *socket_path,
                                                       "init") == 0))
                         dashboard->pause_dialog = 1;
                     if (cui_button(ui, text.panic_button,
-                                   .variant = CUI_BUTTON_DANGER)) {
-                        int ok = send_control(socket_path, panic_request, 38);
-
-                        dashboard->notice = ok > 0 ? NULL : text.action_failed;
-                        dashboard->notice_tone = CUI_TONE_DANGER;
-                        dashboard->refresh_now = 1;
-                    }
+                                   .variant = CUI_BUTTON_DANGER))
+                        dash_control_submit(ui, socket_path, dashboard,
+                                            DASH_PANIC);
                     if (can_resume &&
                         cui_button(ui, text.resume_button,
                                    .variant = CUI_BUTTON_PRIMARY))
@@ -728,15 +831,8 @@ void draw_dashboard(cui_ctx *ui, const char *socket_path,
             if (cui_button(ui, text.cancel, .variant = CUI_BUTTON_SECONDARY))
                 dashboard->pause_dialog = 0;
             if (cui_button(ui, text.pause_confirm,
-                           .variant = CUI_BUTTON_DANGER)) {
-                int ok = send_control(socket_path, pause_request, 2);
-
-                dashboard->notice = ok > 0 ? NULL : text.action_failed;
-                dashboard->notice_tone = ok ? CUI_TONE_WARNING :
-                                              CUI_TONE_DANGER;
-                dashboard->pause_dialog = 0;
-                dashboard->refresh_now = 1;
-            }
+                           .variant = CUI_BUTTON_DANGER))
+                dash_control_submit(ui, socket_path, dashboard, DASH_PAUSE);
         }
     }
 
@@ -746,16 +842,9 @@ void draw_dashboard(cui_ctx *ui, const char *socket_path,
             if (cui_button(ui, text.cancel, .variant = CUI_BUTTON_SECONDARY))
                 dashboard->resume_dialog = 0;
             if (cui_button(ui, text.resume_confirm,
-                           .variant = CUI_BUTTON_PRIMARY)) {
-                int ok = send_control(socket_path, resume_request, 31);
-
-                dashboard->notice = ok > 0 ? text.resume_notice :
-                                             text.action_failed;
-                dashboard->notice_tone = ok > 0 ? CUI_TONE_INFO :
-                                                  CUI_TONE_DANGER;
-                dashboard->resume_dialog = 0;
-                dashboard->refresh_now = 1;
-            }
+                           .variant = CUI_BUTTON_PRIMARY))
+                dash_control_submit(ui, socket_path, dashboard,
+                                    DASH_RESUME);
         }
     }
 }

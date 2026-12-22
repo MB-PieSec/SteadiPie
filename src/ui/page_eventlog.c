@@ -281,6 +281,26 @@ static void draw_unsafe_timeline(cui_ctx *ui, dashboard_state *dashboard,
                               .description = text.no_unsafe_moments_description);
 }
 
+/* D2: event export pages through the daemon off the frame loop. */
+static int export_worker(const char *socket_path, void *arg)
+{
+    return export_events(socket_path, (const char *)arg);
+}
+
+static void export_done(cui_ctx *ui, dashboard_state *dashboard, int rc,
+                        void *arg, const char *socket_path)
+{
+    (void)arg;
+    (void)dashboard;
+    (void)socket_path;
+    if (rc) {
+        cui_toast(ui, text.export_saved, .tone = CUI_TONE_SUCCESS);
+        export_failed = 0;
+    } else {
+        export_failed = 1;
+    }
+}
+
 void draw_event_log(cui_ctx *ui, const char *socket_path,
                     dashboard_state *dashboard)
 {
@@ -320,12 +340,12 @@ void draw_event_log(cui_ctx *ui, const char *socket_path,
                             .title = text.export_title,
                             .name = default_name, .filter = "*.log",
                             .filter_label = text.event_log)) {
-            if (export_events(socket_path, export_dest)) {
-                cui_toast(ui, text.export_saved, .tone = CUI_TONE_SUCCESS);
-                export_failed = 0;
-            } else {
+            char dest[sizeof export_dest];
+
+            (void)snprintf(dest, sizeof dest, "%s", export_dest);
+            if (!ui_action_submit(ui, dashboard, socket_path, export_worker,
+                                  dest, strlen(dest) + 1, export_done))
                 export_failed = 1;
-            }
         }
 
         /* DESIGN 6.3: the unsafe-moments section is clearly separated from

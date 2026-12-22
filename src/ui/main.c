@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "daemon_client.h"
+#include "refresh.h"
 #include "shell.h"
 #include "ui.h"
 
@@ -108,7 +109,10 @@ int main(int argc, char **argv)
      * change how the window looks. */
     if (!demo) {
         dashboard.appearance.theme = 1;
+        daemon_client_begin_cycle(MW_UI_IPC_TIMEOUT_MS,
+                                  MW_UI_IPC_TIMEOUT_MS);
         (void)read_appearance_settings(socket_path, &dashboard.appearance, 1);
+        daemon_client_end_cycle();
     }
     app = cui_app_create(&(cui_app_desc){
         .title = MW_PRODUCT_NAME, .width = width, .height = height,
@@ -119,6 +123,8 @@ int main(int argc, char **argv)
         .follow_system_theme = dashboard.appearance.theme == 2 });
     if (!app)
         return 1;
+    if (!demo)
+        ui_action_set_async(1);
     cui_set_reduced_motion(cui_app_ui(app),
                            dashboard.appearance.reduce_motion != 0);
     applied_theme = dashboard.appearance.theme;
@@ -134,199 +140,33 @@ int main(int argc, char **argv)
             /* A tab the user just opened has not been fetched for this visit:
              * its page shows the loading state until the read below. */
             fetch_wait = 1;
-            dashboard.settings_checked = 0;
-            dashboard.profiles.checked = 0;
-            dashboard.rules.checked = 0;
-            dashboard.apps.checked = 0;
-            dashboard.browser.checked = 0;
-            dashboard.leak.checked = 0;
-            dashboard.history.checked = 0;
+            if (dashboard.connected || demo) {
+                dashboard.settings_checked = 0;
+                dashboard.profiles.checked = 0;
+                dashboard.rules.checked = 0;
+                dashboard.apps.checked = 0;
+                dashboard.browser.checked = 0;
+                dashboard.leak.checked = 0;
+                dashboard.history.checked = 0;
+            }
         }
 
+        if (!demo)
+            ui_action_poll(ui, &dashboard);
         if (fetch_wait > 0) {
             fetch_wait--;
         } else if (dashboard.refresh_now || now >= refresh_at) {
-            if (demo) {
+            if (demo)
                 (void)demo_apply(&dashboard, demo);
-            } else {
-                {
-                    char daemon_version[MW_IPC_MAX_VERSION];
-                    int hello = read_hello(socket_path, daemon_version,
-                                           sizeof daemon_version);
-
-                    dashboard.version_mismatch = hello < 0;
-                    dashboard.connected = hello == 1 &&
-                        read_status(socket_path, &dashboard.status);
-                }
-                dashboard.status_checked = 1;
-                dashboard.events_ok =
-                    read_events(socket_path, dashboard.events,
-                                sizeof dashboard.events);
-                dashboard.events_checked = 1;
-                dashboard.unsafe_ok =
-                    read_unsafe_periods(socket_path, dashboard.unsafe_periods,
-                                        sizeof dashboard.unsafe_periods);
-                dashboard.unsafe_checked = 1;
-                /* Read on every tab: the look is not owned by the page. */
-                dashboard.appearance.ok = read_appearance_settings(
-                    socket_path, &dashboard.appearance,
-                    !dashboard.appearance.loaded);
-                if (dashboard.appearance.ok)
-                    dashboard.appearance.loaded = 1;
-                if (dashboard.tab == 2) {
-                    dashboard.settings.ok =
-                        read_settings(socket_path, &dashboard.settings,
-                                      !dashboard.settings.loaded);
-                    dashboard.kill_switch.ok = read_kill_switch_settings(
-                        socket_path, &dashboard.kill_switch,
-                        !dashboard.kill_switch.loaded);
-                    dashboard.reconnect.ok = read_reconnect_settings(
-                        socket_path, &dashboard.reconnect,
-                        !dashboard.reconnect.loaded);
-                    dashboard.dns.ok =
-                        read_dns_settings(socket_path, &dashboard.dns,
-                                          !dashboard.dns.loaded);
-                    dashboard.geo.ok =
-                        read_geo_settings(socket_path, &dashboard.geo,
-                                          !dashboard.geo.loaded);
-                    /* While a check is in flight the form reloads each
-                     * refresh so the verdict lands as soon as it does. */
-                    dashboard.reputation.ok = read_reputation_settings(
-                        socket_path, &dashboard.reputation,
-                        !dashboard.reputation.loaded ||
-                            dashboard.reputation.checking);
-                    dashboard.tz.ok =
-                        read_tz_status(socket_path, &dashboard.tz,
-                                       !dashboard.tz.loaded);
-                    if (dashboard.settings.ok)
-                        dashboard.settings.loaded = 1;
-                    if (dashboard.kill_switch.ok)
-                        dashboard.kill_switch.loaded = 1;
-                    if (dashboard.reconnect.ok)
-                        dashboard.reconnect.loaded = 1;
-                    if (dashboard.dns.ok)
-                        dashboard.dns.loaded = 1;
-                    if (dashboard.geo.ok)
-                        dashboard.geo.loaded = 1;
-                    if (dashboard.reputation.ok)
-                        dashboard.reputation.loaded = 1;
-                    if (dashboard.tz.ok)
-                        dashboard.tz.loaded = 1;
-                    dashboard.settings_checked = 1;
-                } else {
-                    /* Reload the form next visit. */
-                    dashboard.settings.loaded = 0;
-                    dashboard.kill_switch.loaded = 0;
-                    dashboard.reconnect.loaded = 0;
-                    dashboard.dns.loaded = 0;
-                    dashboard.geo.loaded = 0;
-                    dashboard.reputation.loaded = 0;
-                    dashboard.tz.loaded = 0;
-                    dashboard.appearance.loaded = 0;
-                    dashboard.settings_checked = 0;
-                }
-                if (dashboard.tab == 3 && !dashboard.profiles.loaded) {
-                    dashboard.profiles.ok =
-                        read_profiles(socket_path, &dashboard.profiles);
-                    dashboard.profiles.loaded = dashboard.profiles.ok;
-                    dashboard.profiles.checked = 1;
-                } else if (dashboard.tab != 3) {
-                    dashboard.profiles.loaded = 0;
-                    dashboard.profiles.checked = 0;
-                }
-                if (dashboard.tab == MW_PAGE_APPS) {
-                    if (!dashboard.apps.loaded) {
-                        dashboard.apps.ok =
-                            read_apps(socket_path, &dashboard.apps);
-                        dashboard.apps.loaded = dashboard.apps.ok;
-                        dashboard.apps.checked = 1;
-                    }
-                } else {
-                    dashboard.apps.loaded = 0;
-                    dashboard.apps.checked = 0;
-                }
-                if (dashboard.tab == MW_PAGE_BROWSER) {
-                    if (!dashboard.browser.loaded) {
-                        dashboard.browser.ok = read_browser_status(
-                            socket_path, &dashboard.browser);
-                        dashboard.browser.loaded = dashboard.browser.ok;
-                        dashboard.browser.checked = 1;
-                        /* Profile names for the hardened-launch card. */
-                        dashboard.browser.profiles.ok = read_profiles(
-                            socket_path, &dashboard.browser.profiles);
-                        if (dashboard.browser.profiles.ok &&
-                            dashboard.browser.profiles.set.count > 0 &&
-                            !dashboard.browser.launch_profile[0])
-                            (void)snprintf(
-                                dashboard.browser.launch_profile,
-                                sizeof dashboard.browser.launch_profile,
-                                "%s",
-                                dashboard.browser.profiles.set.items[0].name);
-                    }
-                } else {
-                    dashboard.browser.loaded = 0;
-                    dashboard.browser.checked = 0;
-                }
-                if (dashboard.tab == MW_PAGE_LEAK) {
-                    /* A run is a snapshot of the daemon's view; leaving the
-                     * page and coming back asks again. */
-                    if (!dashboard.leak.checked)
-                        leak_refresh(socket_path, &dashboard.leak);
-                } else {
-                    dashboard.leak.checked = 0;
-                }
-                if (dashboard.tab == 4) {
-                    if (!dashboard.rules.loaded) {
-                        dashboard.rules.ok =
-                            read_rules(socket_path, &dashboard.rules);
-                        dashboard.rules.loaded = dashboard.rules.ok;
-                        dashboard.rules.checked = 1;
-                    }
-                    /* The rule editor names the timezone a required profile
-                     * brings (M8.4), so keep a display copy of the profiles. */
-                    dashboard.rules.profiles_ok =
-                        read_profiles(socket_path, &dashboard.rules.profiles);
-                } else {
-                    dashboard.rules.loaded = 0;
-                    dashboard.rules.checked = 0;
-                }
-                /* Read on every tab: the dashboard shows the locked banner too,
-                 * and a lock/unlock changes what the resolver enforces. */
-                dashboard.history.ok =
-                    read_history(socket_path, &dashboard.history);
-                dashboard.history.checked = 1;
-                /* The browsable list (M7.4) is only needed on its page, and is
-                 * re-read whenever the count changed under us. */
-                if (dashboard.tab == 5 && dashboard.history.ok &&
-                    !dashboard.history.locked) {
-                    if (!dashboard.history.sites_loaded ||
-                        dashboard.history.sites_count !=
-                            dashboard.history.count)
-                        dashboard.history.sites_loaded =
-                            read_sites(socket_path, &dashboard.history);
-                } else {
-                    dashboard.history.sites_loaded = 0;
-                }
-                /* Site mismatch (M7.3): one dialog per newly blocked site. A
-                 * sequence number lower than the last one means the daemon
-                 * restarted and counted from zero again. */
-                if (dashboard.history.ok && !dashboard.history.locked &&
-                    read_mismatch(socket_path,
-                                  &dashboard.history.mismatch)) {
-                    if (dashboard.history.mismatch.seq <
-                        dashboard.history.mismatch_seen)
-                        dashboard.history.mismatch_seen = 0;
-                    if (dashboard.history.mismatch.seq >
-                        dashboard.history.mismatch_seen) {
-                        dashboard.history.mismatch_seen =
-                            dashboard.history.mismatch.seq;
-                        dashboard.history.mismatch_dialog = true;
-                    }
-                }
-            }
+            else
+                dashboard_refresh(socket_path, &dashboard, now);
             dashboard.refresh_now = 0;
             refresh_at = now + 1.0;
         }
+        if (!demo && dashboard.tab == MW_PAGE_LEAK &&
+            dashboard.connected && !dashboard.leak.checked &&
+            !ui_action_busy())
+            leak_request(ui, socket_path, &dashboard);
 
         apply_appearance(app, ui, &dashboard.appearance, &applied_theme,
                          &applied_accent, &applied_motion);

@@ -222,6 +222,7 @@ typedef struct browser_state {
 
 typedef struct leak_state {
     int checked; /* a run was attempted since the page was opened */
+    int running; /* an off-frame selftest action is in flight */
     int ok;      /* the run reached the daemon and every check arrived */
     int drill;   /* include the safe simulated drop in the next run */
     size_t count;
@@ -261,6 +262,20 @@ typedef struct history_state {
     const char *notice;
 } history_state;
 
+/* D2: honest daemon link state shown in the sidebar/dashboard. Legacy tests
+ * and demo states that only set connected/version_mismatch are mapped by
+ * ui_link_state() to connected/mismatch/not-running. */
+typedef enum ui_link_state {
+    UI_LINK_CHECKING = 0,      /* first attempt not finished yet */
+    UI_LINK_CONNECTING,        /* retrying after a failure */
+    UI_LINK_CONNECTED,
+    UI_LINK_NOT_RUNNING,       /* socket missing or connection refused */
+    UI_LINK_PERMISSION_DENIED, /* connect EACCES/EPERM */
+    UI_LINK_VERSION_MISMATCH,  /* hello protocol/product differs */
+    UI_LINK_UNRESPONSIVE,      /* daemon accepted but did not answer in time */
+    UI_LINK_CONNECTION_FAILED  /* closed/malformed before a reply */
+} ui_link_state;
+
 typedef struct dashboard_state {
     mw_json_obj status;
     char events[MW_JSON_STR_MAX];
@@ -282,6 +297,12 @@ typedef struct dashboard_state {
     history_state history;
     int connected;
     int version_mismatch; /* hello handshake failed: versions differ */
+    ui_link_state link_state;
+    unsigned link_backoff_ms; /* current reconnect delay (exponential) */
+    double link_retry_at;     /* monotonic seconds; 0 = retry now */
+    double last_updated;      /* monotonic time of last complete refresh */
+    int have_updated;         /* last_updated is valid (old data may remain) */
+    unsigned long long daemon_pid; /* last status pid, detects restarts */
     int events_ok;
     int unsafe_ok;
     int status_checked;   /* a status read was attempted (loading is over) */

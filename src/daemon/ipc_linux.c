@@ -50,6 +50,7 @@ struct mw_ipc_server {
 
 struct mw_ipc_conn {
     int fd;
+    int timeout_ms;
     mw_ipc_peer peer;
     uint8_t *buf;
     size_t cap;
@@ -185,6 +186,7 @@ static mw_err conn_new(int fd, mw_ipc_conn **out)
     if (!conn)
         return MW_ERR_NOMEM;
     conn->fd = fd;
+    conn->timeout_ms = MW_IPC_TIMEOUT_SEC * 1000;
     read_peer(fd, &conn->peer);
     *out = conn;
     return MW_OK;
@@ -931,45 +933,107 @@ void mw_ipc_server_close(mw_ipc_server *server)
     free(server);
 }
 
-mw_err mw_ipc_client_connect(const char *path, mw_ipc_conn **out)
+static mw_err connect_error(int err)
+{
+    if (err == ENOENT || err == ECONNREFUSED)
+        return MW_ERR_NOTFOUND;
+    if (err == EACCES || err == EPERM)
+        return MW_ERR_PERM;
+    if (err == ETIMEDOUT)
+        return MW_ERR_TIMEOUT;
+    return MW_ERR_IO;
+}
+
+static mw_err connect_with_timeout(const char *path, int timeout_ms,
+                                   mw_ipc_conn **out)
 {
     struct sockaddr_un addr;
     socklen_t addr_len;
     size_t path_len;
-    int fd;
-    int rc;
+    int fd, rc, flags;
     mw_err err;
 
-    if (!path || !out)
+    if (!path || !out || timeout_ms <= 0)
         return MW_ERR_INVALID;
     *out = NULL;
     path_len = strlen(path);
     if (path_len == 0 || path_len >= MW_IPC_SUN_MAX)
         return MW_ERR_RANGE;
 
-    fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    /* Nonblocking connect bounded by poll so a full accept queue cannot
+     * stall the caller either. Clear O_NONBLOCK after connecting: send/recv
+     * use the socket SO_*TIMEO timeout instead. */
+    fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
     if (fd < 0)
         return MW_ERR_IO;
     make_addr(path, path_len, &addr, &addr_len);
-
     do {
         rc = connect(fd, (struct sockaddr *)&addr, addr_len);
     } while (rc != 0 && errno == EINTR);
-    if (rc != 0) {
+    if (rc != 0 && errno == EINPROGRESS) {
+        struct pollfd pfd = { .fd = fd, .events = POLLOUT };
+        int prc;
+
+        do {
+            prc = poll(&pfd, 1, timeout_ms);
+        } while (prc < 0 && errno == EINTR);
+        if (prc == 0) {
+            close(fd);
+            return MW_ERR_TIMEOUT;
+        }
+        if (prc < 0) {
+            close(fd);
+            return connect_error(errno);
+        }
+        {
+            int soerr = 0;
+            socklen_t slen = sizeof soerr;
+
+            if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &soerr, &slen) != 0)
+                soerr = errno;
+            if (soerr != 0) {
+                close(fd);
+                return connect_error(soerr);
+            }
+        }
+    } else if (rc != 0) {
         int saved = errno;
 
         close(fd);
-        /* ENOENT means no daemon ever created the socket; let callers say so
-         * instead of reporting a generic I/O failure. */
-        return saved == ENOENT ? MW_ERR_NOTFOUND : MW_ERR_IO;
+        return connect_error(saved);
     }
-
-    err = conn_new(fd, out);
-    if (err != MW_OK)
+    flags = fcntl(fd, F_GETFL, 0);
+    if (flags < 0 || fcntl(fd, F_SETFL, flags & ~O_NONBLOCK) < 0) {
         close(fd);
-    return err;
+        return MW_ERR_IO;
+    }
+    err = conn_new(fd, out);
+    if (err != MW_OK) {
+        close(fd);
+        return err;
+    }
+    (*out)->timeout_ms = timeout_ms;
+    return MW_OK;
 }
 
+mw_err mw_ipc_client_connect_timeout(const char *path, int timeout_ms,
+                                     mw_ipc_conn **out)
+{
+    return connect_with_timeout(path, timeout_ms, out);
+}
+
+mw_err mw_ipc_client_connect(const char *path, mw_ipc_conn **out)
+{
+    return connect_with_timeout(path, MW_IPC_TIMEOUT_SEC * 1000, out);
+}
+
+mw_err mw_ipc_conn_set_timeout_ms(mw_ipc_conn *conn, int timeout_ms)
+{
+    if (!conn || timeout_ms <= 0)
+        return MW_ERR_INVALID;
+    conn->timeout_ms = timeout_ms;
+    return MW_OK;
+}
 int mw_ipc_conn_fd(const mw_ipc_conn *conn)
 {
     return conn ? conn->fd : -1;
@@ -1126,7 +1190,7 @@ mw_err mw_ipc_conn_send(mw_ipc_conn *conn, const void *body, size_t len)
             return mw_ipc_conn_flush(conn);
         }
         {
-            int64_t deadline = mono_ms() + (int64_t)MW_IPC_TIMEOUT_SEC * 1000;
+            int64_t deadline = mono_ms() + (int64_t)conn->timeout_ms;
 
             rc = send_all(conn->fd, header, sizeof header, deadline);
             if (rc != MW_OK || len == 0)
@@ -1148,7 +1212,7 @@ mw_err mw_ipc_conn_recv(mw_ipc_conn *conn, const void **body, size_t *len)
     *len = 0;
 
     {
-        int64_t deadline = mono_ms() + (int64_t)MW_IPC_TIMEOUT_SEC * 1000;
+        int64_t deadline = mono_ms() + (int64_t)conn->timeout_ms;
 
         rc = recv_all(conn->fd, header, sizeof header, deadline);
         if (rc != MW_OK)

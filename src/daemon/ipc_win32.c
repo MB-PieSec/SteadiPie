@@ -38,6 +38,7 @@ struct mw_ipc_server {
 struct mw_ipc_conn {
     HANDLE handle;
     HANDLE event;
+    int timeout_ms;
     int from_server;
     mw_ipc_server *server;
     mw_ipc_peer peer;
@@ -253,6 +254,7 @@ static int conn_alloc(HANDLE handle, int from_server, mw_ipc_server *server,
         return 0;
     }
     conn->handle = handle;
+    conn->timeout_ms = (int)MW_IPC_TIMEOUT_MS;
     conn->from_server = from_server;
     conn->server = server;
     conn->peer.pid = (pid_t)-1;
@@ -450,24 +452,27 @@ void mw_ipc_server_close(mw_ipc_server *server)
     free(server);
 }
 
-mw_err mw_ipc_client_connect(const char *path, mw_ipc_conn **out)
+mw_err mw_ipc_client_connect_timeout(const char *path, int timeout_ms,
+                                     mw_ipc_conn **out)
 {
     HANDLE pipe;
     mw_ipc_conn *conn = NULL;
     DWORD err;
 
-    if (!out)
+    if (!out || timeout_ms <= 0)
         return MW_ERR_INVALID;
     *out = NULL;
     if (!local_path_ok(path, NULL))
         return MW_ERR_INVALID;
 
-    if (!WaitNamedPipeA(path, MW_IPC_TIMEOUT_MS)) {
+    if (!WaitNamedPipeA(path, (DWORD)timeout_ms)) {
         err = GetLastError();
         if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND)
             return MW_ERR_NOTFOUND;
         if (err == ERROR_SEM_TIMEOUT)
             return MW_ERR_TIMEOUT;
+        if (err == ERROR_ACCESS_DENIED)
+            return MW_ERR_PERM;
         return MW_ERR_IO;
     }
     pipe = CreateFileA(path, GENERIC_READ | GENERIC_WRITE, 0, NULL,
@@ -476,16 +481,31 @@ mw_err mw_ipc_client_connect(const char *path, mw_ipc_conn **out)
         err = GetLastError();
         if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND)
             return MW_ERR_NOTFOUND;
+        if (err == ERROR_ACCESS_DENIED)
+            return MW_ERR_PERM;
         return MW_ERR_IO;
     }
     if (!conn_alloc(pipe, 0, NULL, &conn)) {
         CloseHandle(pipe);
         return MW_ERR_NOMEM;
     }
+    conn->timeout_ms = timeout_ms;
     *out = conn;
     return MW_OK;
 }
 
+mw_err mw_ipc_client_connect(const char *path, mw_ipc_conn **out)
+{
+    return mw_ipc_client_connect_timeout(path, (int)MW_IPC_TIMEOUT_MS, out);
+}
+
+mw_err mw_ipc_conn_set_timeout_ms(mw_ipc_conn *conn, int timeout_ms)
+{
+    if (!conn || timeout_ms <= 0)
+        return MW_ERR_INVALID;
+    conn->timeout_ms = timeout_ms;
+    return MW_OK;
+}
 int mw_ipc_conn_fd(const mw_ipc_conn *conn)
 {
     (void)conn;
@@ -541,7 +561,7 @@ mw_err mw_ipc_conn_send(mw_ipc_conn *conn, const void *body, size_t len)
         return MW_ERR_RANGE;
     if (len > 0 && !body)
         return MW_ERR_INVALID;
-    deadline = GetTickCount64() + MW_IPC_TIMEOUT_MS;
+    deadline = GetTickCount64() + (ULONGLONG)conn->timeout_ms;
     put_u16(header, MW_IPC_FRAME_VERSION);
     put_u32(header + 2, (uint32_t)len);
     rc = io_write(conn->handle, conn->event, header, sizeof header, deadline);
@@ -562,7 +582,7 @@ mw_err mw_ipc_conn_recv(mw_ipc_conn *conn, const void **body, size_t *len)
     *body = NULL;
     *len = 0;
 
-    deadline = GetTickCount64() + MW_IPC_TIMEOUT_MS;
+    deadline = GetTickCount64() + (ULONGLONG)conn->timeout_ms;
     rc = io_read(conn->handle, conn->event, header, sizeof header, deadline);
     if (rc != MW_OK)
         return rc;

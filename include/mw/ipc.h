@@ -53,13 +53,21 @@ mw_err mw_ipc_server_accept_timeout(mw_ipc_server *server, int timeout_ms,
                                     mw_ipc_conn **out);
 void mw_ipc_server_close(mw_ipc_server *server);
 
-/* Client: connects to an existing server. */
+/* Client: connects to an existing server. The timeout variant bounds the
+ * connect and arms every send/recv on the connection with the same timeout
+ * (milliseconds), so the UI can keep its frame loop responsive (D2). */
 mw_err mw_ipc_client_connect(const char *path, mw_ipc_conn **out);
+mw_err mw_ipc_client_connect_timeout(const char *path, int timeout_ms,
+                                     mw_ipc_conn **out);
+
+/* Changes the per-direction timeout for this connection (milliseconds).
+ * Existing connections default to 2000 ms. */
+mw_err mw_ipc_conn_set_timeout_ms(mw_ipc_conn *conn, int timeout_ms);
 
 /* Connections (either side). recv returns a pointer into the connection that
  * stays valid until the next recv or close on that connection. Both directions
- * time out after a couple of seconds (MW_ERR_TIMEOUT), so a silent peer cannot
- * stall the daemon. fd is -1 on Windows. */
+ * time out (MW_ERR_TIMEOUT), so a silent peer cannot stall the daemon. fd is
+ * -1 on Windows. */
 int mw_ipc_conn_fd(const mw_ipc_conn *conn);
 const mw_ipc_peer *mw_ipc_conn_peer(const mw_ipc_conn *conn);
 /* Platform peer-identity check. Windows: 1 when the server-side client

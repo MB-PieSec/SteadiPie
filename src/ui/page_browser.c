@@ -127,6 +127,37 @@ static void browser_loading(cui_ctx *ui)
     }
 }
 
+/* D2: mode save runs off the frame loop. */
+static int browser_mode_worker(const char *socket_path, void *arg)
+{
+    return write_browser_mode(socket_path, *(const int *)arg);
+}
+
+static void browser_mode_done(cui_ctx *ui, dashboard_state *dashboard,
+                              int rc, void *arg, const char *socket_path)
+{
+    browser_state *browser = &dashboard->browser;
+
+    if (rc == 1 && browser->form_mode != *(const int *)arg) {
+        browser->notice = NULL;
+        return;
+    }
+    if (rc == 1) {
+        cui_toast(ui, text.browser_saved, .tone = CUI_TONE_SUCCESS);
+        browser->dirty = 0;
+        browser->notice = NULL;
+        if (ui_action_async_enabled()) {
+            browser->loaded = 0;
+            dashboard->refresh_now = 1;
+        } else {
+            (void)read_browser_status(socket_path, browser);
+        }
+    } else {
+        browser->notice = text.browser_unavailable;
+        browser->notice_tone = CUI_TONE_DANGER;
+    }
+}
+
 void draw_browser(cui_ctx *ui, const char *socket_path,
                   dashboard_state *dashboard)
 {
@@ -195,16 +226,12 @@ void draw_browser(cui_ctx *ui, const char *socket_path,
                     if (cui_button(ui, text.browser_save,
                                    .variant = CUI_BUTTON_PRIMARY,
                                    .disabled = !browser->dirty)) {
-                        int rc = write_browser_mode(socket_path,
-                                                    browser->form_mode);
+                        int mode = browser->form_mode;
 
-                        if (rc == 1) {
-                            cui_toast(ui, text.browser_saved,
-                                      .tone = CUI_TONE_SUCCESS);
-                            browser->dirty = 0;
-                            browser->notice = NULL;
-                            (void)read_browser_status(socket_path, browser);
-                        } else {
+                        if (!ui_action_submit(ui, dashboard, socket_path,
+                                              browser_mode_worker, &mode,
+                                              sizeof mode,
+                                              browser_mode_done)) {
                             browser->notice = text.browser_unavailable;
                             browser->notice_tone = CUI_TONE_DANGER;
                         }

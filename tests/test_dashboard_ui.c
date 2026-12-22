@@ -169,7 +169,62 @@ int main(void)
     check_gates(HERO_BLOCKED_NET, 0, 0, 1);
     check_gates(HERO_INACTIVE, 0, 0, 0);
     check_gates(HERO_UNREACHABLE, 0, 0, 0);
+    check_gates(HERO_NOT_RUNNING, 0, 0, 0);
+    check_gates(HERO_PERMISSION_DENIED, 0, 0, 0);
+    check_gates(HERO_UNRESPONSIVE, 0, 0, 0);
+    check_gates(HERO_CONNECTION_FAILED, 0, 0, 0);
     check_gates(HERO_VERSION_MISMATCH, 0, 0, 0);
+
+    /* D2: the detailed link states map to distinct honest dashboard heroes
+     * and explanation text, never to a confident Protected state. */
+    {
+        dashboard_state link;
+        hero_look look;
+        char why[256];
+
+        memset(&link, 0, sizeof link);
+        link.status_checked = 1;
+        link.link_state = UI_LINK_NOT_RUNNING;
+        CHECK(hero_state_for_dashboard(&link, "armed-ok") == HERO_NOT_RUNNING);
+        link.link_state = UI_LINK_PERMISSION_DENIED;
+        CHECK(hero_state_for_dashboard(&link, "armed-ok") ==
+              HERO_PERMISSION_DENIED);
+        link.link_state = UI_LINK_UNRESPONSIVE;
+        CHECK(hero_state_for_dashboard(&link, "armed-ok") ==
+              HERO_UNRESPONSIVE);
+        link.link_state = UI_LINK_CONNECTION_FAILED;
+        CHECK(hero_state_for_dashboard(&link, "armed-ok") ==
+              HERO_CONNECTION_FAILED);
+        link.link_state = UI_LINK_VERSION_MISMATCH;
+        CHECK(hero_state_for_dashboard(&link, "armed-ok") ==
+              HERO_VERSION_MISMATCH);
+        link.link_state = UI_LINK_CONNECTED;
+        link.connected = 1;
+        CHECK(hero_state_for_dashboard(&link, "armed-ok") == HERO_PROTECTED);
+
+        explain(why, sizeof why, HERO_NOT_RUNNING, 0, 0);
+        CHECK(strstr(why, "not running") != NULL);
+        explain(why, sizeof why, HERO_PERMISSION_DENIED, 0, 0);
+        CHECK(strstr(why, "permission denied") != NULL);
+        explain(why, sizeof why, HERO_UNRESPONSIVE, 0, 0);
+        CHECK(strstr(why, "did not answer") != NULL);
+        explain(why, sizeof why, HERO_CONNECTION_FAILED, 0, 0);
+        CHECK(strstr(why, "closed the connection") != NULL);
+        CHECK(text.daemon_not_running != NULL &&
+              text.hero_permission_denied != NULL &&
+              text.hero_unresponsive != NULL &&
+              text.hero_connection_failed != NULL);
+        hero_look_of(HERO_NOT_RUNNING, &look);
+        CHECK(look.edge == MW_UI_BLOCKED &&
+              strcmp(look.icon, CUI_ICON_CIRCLE_ALERT) == 0 &&
+              strcmp(look.word, text.daemon_not_running) == 0);
+        hero_look_of(HERO_PERMISSION_DENIED, &look);
+        CHECK(strcmp(look.word, text.hero_permission_denied) == 0);
+        hero_look_of(HERO_UNRESPONSIVE, &look);
+        CHECK(strcmp(look.word, text.hero_unresponsive) == 0);
+        hero_look_of(HERO_CONNECTION_FAILED, &look);
+        CHECK(strcmp(look.word, text.hero_connection_failed) == 0);
+    }
 
     /* Color roles: Protected is the only ACTIVE fill, the two still states
      * are INACTIVE, unreachable keeps an INACTIVE fill, BLOCKED edge. */

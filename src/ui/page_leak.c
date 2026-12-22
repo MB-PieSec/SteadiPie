@@ -49,6 +49,50 @@ void leak_refresh(const char *socket_path, leak_state *leak)
     }
 }
 
+/* D2: the paged selftest runs off the frame loop as one action. */
+static int leak_worker(const char *socket_path, void *arg)
+{
+    leak_state tmp = *(leak_state *)arg;
+
+    leak_refresh(socket_path, &tmp);
+    *(leak_state *)arg = tmp;
+    return tmp.ok != 0 ? 1 : 0;
+}
+
+static void leak_done(cui_ctx *ui, dashboard_state *dashboard, int rc,
+                      void *arg, const char *socket_path)
+{
+    leak_state *result = arg;
+    int drill = dashboard->leak.drill;
+
+    (void)ui;
+    (void)socket_path;
+    dashboard->leak = *result;
+    dashboard->leak.drill = drill;
+    dashboard->leak.running = 0;
+    dashboard->leak.checked = 1;
+    if (!rc)
+        dashboard->leak.ok = 0;
+}
+
+void leak_request(cui_ctx *ui, const char *socket_path,
+                  dashboard_state *dashboard)
+{
+    leak_state snapshot;
+
+    if (dashboard->leak.running)
+        return;
+    snapshot = dashboard->leak;
+    snapshot.running = 0;
+    dashboard->leak.running = 1;
+    if (!ui_action_submit(ui, dashboard, socket_path, leak_worker, &snapshot,
+                          sizeof snapshot, leak_done)) {
+        dashboard->leak.running = 0;
+        dashboard->leak.checked = 1;
+        dashboard->leak.ok = 0;
+    }
+}
+
 static const char *status_label(mw_leak_status status)
 {
     switch (status) {
@@ -174,7 +218,8 @@ void draw_leak(cui_ctx *ui, const char *socket_path,
                                         : text.leak_run;
 
                 if (cui_button(ui, label, .variant = CUI_BUTTON_PRIMARY,
-                               .disabled = !dashboard->connected))
+                               .disabled = !dashboard->connected ||
+                                           leak->running))
                     run_clicked = 1;
             }
         }
@@ -195,5 +240,5 @@ void draw_leak(cui_ctx *ui, const char *socket_path,
     /* Outside the CUI blocks: the run talks to the daemon and must not happen
      * mid-frame inside containers. */
     if (run_clicked)
-        leak_refresh(socket_path, &dashboard->leak);
+        leak_request(ui, socket_path, dashboard);
 }

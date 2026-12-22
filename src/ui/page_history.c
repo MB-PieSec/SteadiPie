@@ -30,32 +30,60 @@ static void history_loading(cui_ctx *ui)
     }
 }
 
-/* Reports one action's outcome and re-reads the store; the site list is
- * invalidated so the next poll reloads it. */
-static void action_done(const char *socket_path, history_state *history,
-                        int rc, const char *ok, int ok_tone, const char *fail)
+/* D2: history actions run off the frame loop; their callbacks report on the
+ * UI thread and ask the regular refresh (or the sync read in tests) to reload
+ * the history status and invalidate the browsable list. */
+static void history_result(cui_ctx *ui, dashboard_state *dashboard, int rc,
+                           const char *ok, int ok_tone, const char *fail,
+                           const char *socket_path)
 {
+    history_state *history = &dashboard->history;
+
+    (void)ui;
     history->notice = rc == 1 ? ok : fail;
-    history->notice_tone = rc == 1 ? ok_tone : CUI_TONE_DANGER;
-    (void)read_history(socket_path, history);
+    history->notice_tone = rc == 1 ? (cui_tone)ok_tone : CUI_TONE_DANGER;
     history->sites_loaded = 0;
+    if (ui_action_async_enabled()) {
+        dashboard->refresh_now = 1;
+    } else {
+        (void)read_history(socket_path, history);
+        history->sites_loaded = 0;
+    }
 }
 
-/* Runs the requested action outside the CUI block, so the passphrase buffer is
- * cleared and the state refreshed without shifting widget ids mid-frame. */
-static void history_submit(const char *socket_path, history_state *history,
-                           int create)
-{
-    int rc = create ? history_create(socket_path, history->passphrase)
-                    : history_unlock(socket_path, history->passphrase);
+typedef struct history_pass_ctx {
+    char passphrase[MW_HISTORY_PASS_MAX + 1];
+    int create;
+} history_pass_ctx;
 
-    passphrase_wipe(history);
+static int history_pass_worker(const char *socket_path, void *arg)
+{
+    history_pass_ctx *ctx = arg;
+
+    return ctx->create
+               ? history_create(socket_path, ctx->passphrase)
+               : history_unlock(socket_path, ctx->passphrase);
+}
+
+static void history_pass_done(cui_ctx *ui, dashboard_state *dashboard,
+                              int rc, void *arg, const char *socket_path)
+{
+    history_pass_ctx *ctx = arg;
+    history_state *history = &dashboard->history;
+    int create = ctx->create;
+
+    (void)ui;
     if (rc == 1) {
         history->notice = create ? text.history_created_toast
                                  : text.history_unlocked_toast;
         history->notice_tone = CUI_TONE_SUCCESS;
-        (void)read_history(socket_path, history);
         history->sites_loaded = 0;
+        if (ui_action_async_enabled()) {
+            dashboard->refresh_now = 1;
+        } else {
+            (void)read_history(socket_path, history);
+            history->sites_loaded = 0;
+        }
     } else if (rc < 0) {
         history->notice = create ? text.history_create_failed
                                  : text.history_wrong_passphrase;
@@ -64,6 +92,104 @@ static void history_submit(const char *socket_path, history_state *history,
         history->notice = text.history_unavailable;
         history->notice_tone = CUI_TONE_DANGER;
     }
+}
+
+static int history_lock_worker(const char *socket_path, void *arg)
+{
+    (void)arg;
+    return history_lock(socket_path);
+}
+
+static void history_lock_done(cui_ctx *ui, dashboard_state *dashboard,
+                              int rc, void *arg, const char *socket_path)
+{
+    (void)arg;
+    passphrase_wipe(&dashboard->history);
+    history_result(ui, dashboard, rc, text.history_locked_toast,
+                   CUI_TONE_WARNING, text.history_unavailable, socket_path);
+}
+
+static int history_wipe_worker(const char *socket_path, void *arg)
+{
+    (void)arg;
+    return wipe_history(socket_path);
+}
+
+static void history_wipe_done(cui_ctx *ui, dashboard_state *dashboard,
+                              int rc, void *arg, const char *socket_path)
+{
+    (void)arg;
+    history_result(ui, dashboard, rc, text.history_wiped_toast,
+                   CUI_TONE_SUCCESS, text.action_failed, socket_path);
+}
+
+static int history_forget_worker(const char *socket_path, void *arg)
+{
+    return forget_site(socket_path, (const char *)arg);
+}
+
+static void history_forget_done(cui_ctx *ui, dashboard_state *dashboard,
+                                int rc, void *arg, const char *socket_path)
+{
+    (void)arg;
+    history_result(ui, dashboard, rc, text.history_forgot_toast,
+                   CUI_TONE_SUCCESS, text.action_failed, socket_path);
+}
+
+typedef struct history_site_action_ctx {
+    char site[MW_HISTORY_HOST_MAX];
+    int action;
+} history_site_action_ctx;
+
+static int history_site_action_worker(const char *socket_path, void *arg)
+{
+    history_site_action_ctx *ctx = arg;
+
+    return site_action(socket_path, ctx->site, ctx->action);
+}
+
+static void history_site_action_done(cui_ctx *ui, dashboard_state *dashboard,
+                                     int rc, void *arg,
+                                     const char *socket_path)
+{
+    history_site_action_ctx *ctx = arg;
+    const char *toast;
+    int tone;
+
+    if (ctx->action == 0) {
+        toast = text.mismatch_allowed_toast;
+        tone = CUI_TONE_SUCCESS;
+    } else if (ctx->action == 1) {
+        toast = text.mismatch_remembered_toast;
+        tone = CUI_TONE_SUCCESS;
+    } else {
+        toast = text.mismatch_blocked_toast;
+        tone = CUI_TONE_WARNING;
+    }
+    dashboard->history.mismatch_dialog = false;
+    history_result(ui, dashboard, rc, toast, tone, text.action_failed,
+                   socket_path);
+}
+
+/* Runs the requested unlock/create action outside the CUI block. */
+static void history_submit(cui_ctx *ui, const char *socket_path,
+                           dashboard_state *dashboard, int create)
+{
+    history_state *history = &dashboard->history;
+    history_pass_ctx ctx;
+
+    memset(&ctx, 0, sizeof ctx);
+    (void)snprintf(ctx.passphrase, sizeof ctx.passphrase, "%s",
+                   history->passphrase);
+    ctx.create = create;
+    if (ui_action_submit(ui, dashboard, socket_path, history_pass_worker,
+                         &ctx, sizeof ctx, history_pass_done))
+        passphrase_wipe(history);
+    else {
+        history->notice = text.history_unavailable;
+        history->notice_tone = CUI_TONE_DANGER;
+    }
+    mw_memzero(&ctx, sizeof ctx);
 }
 
 /* One row of the site list. Returns 1 when its Forget button was clicked. */
@@ -215,25 +341,38 @@ void draw_history(cui_ctx *ui, const char *socket_path,
         }
     }
     if (wipe_confirm) {
-        wipe_open = false;
-        action_done(socket_path, history, wipe_history(socket_path),
-                    text.history_wiped_toast, CUI_TONE_SUCCESS,
-                    text.action_failed);
+        if (ui_action_submit(ui, dashboard, socket_path,
+                             history_wipe_worker, NULL, 0,
+                             history_wipe_done))
+            wipe_open = false;
+        else {
+            history->notice = text.action_failed;
+            history->notice_tone = CUI_TONE_DANGER;
+        }
     }
     if (lock) {
-        action_done(socket_path, history, history_lock(socket_path),
-                    text.history_locked_toast, CUI_TONE_WARNING,
-                    text.history_unavailable);
-        passphrase_wipe(history);
+        if (ui_action_submit(ui, dashboard, socket_path, history_lock_worker,
+                             NULL, 0, history_lock_done))
+            passphrase_wipe(history);
+        else {
+            history->notice = text.history_unavailable;
+            history->notice_tone = CUI_TONE_DANGER;
+        }
     }
     if (forget_at >= 0) {
-        action_done(socket_path, history,
-                    forget_site(socket_path, history->sites[forget_at].host),
-                    text.history_forgot_toast, CUI_TONE_SUCCESS,
-                    text.action_failed);
+        char host[MW_HISTORY_HOST_MAX];
+
+        (void)snprintf(host, sizeof host, "%s",
+                       history->sites[forget_at].host);
+        if (!ui_action_submit(ui, dashboard, socket_path,
+                              history_forget_worker, host,
+                              strlen(host) + 1, history_forget_done)) {
+            history->notice = text.action_failed;
+            history->notice_tone = CUI_TONE_DANGER;
+        }
     }
     if (submit)
-        history_submit(socket_path, history, submit == 2);
+        history_submit(ui, socket_path, dashboard, submit == 2);
 }
 
 void draw_mismatch_dialog(cui_ctx *ui, const char *socket_path,
@@ -283,21 +422,16 @@ void draw_mismatch_dialog(cui_ctx *ui, const char *socket_path,
         }
     }
     if (action >= 0) {
-        const char *toast;
-        int tone;
-        int rc = site_action(socket_path, m->site, action);
+        history_site_action_ctx ctx;
 
-        if (action == 0) {
-            toast = text.mismatch_allowed_toast;
-            tone = CUI_TONE_SUCCESS;
-        } else if (action == 1) {
-            toast = text.mismatch_remembered_toast;
-            tone = CUI_TONE_SUCCESS;
-        } else {
-            toast = text.mismatch_blocked_toast;
-            tone = CUI_TONE_WARNING;
+        memset(&ctx, 0, sizeof ctx);
+        (void)snprintf(ctx.site, sizeof ctx.site, "%s", m->site);
+        ctx.action = action;
+        if (!ui_action_submit(ui, dashboard, socket_path,
+                              history_site_action_worker, &ctx, sizeof ctx,
+                              history_site_action_done)) {
+            history->notice = text.action_failed;
+            history->notice_tone = CUI_TONE_DANGER;
         }
-        history->mismatch_dialog = false;
-        action_done(socket_path, history, rc, toast, tone, text.action_failed);
     }
 }
