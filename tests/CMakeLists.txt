@@ -328,6 +328,9 @@ endif()
 # Packaging generation (Batch B): generated unit text, DEB metadata and
 # the maintainer script, checked against the build tree.
 if(MW_PYTHON3_EXECUTABLE)
+    add_test(NAME soak_analyze
+        COMMAND ${MW_PYTHON3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/lab/soak_analyze.py --self-check)
     add_test(NAME packaging
         COMMAND ${MW_PYTHON3_EXECUTABLE}
                 ${CMAKE_CURRENT_SOURCE_DIR}/test_packaging.py

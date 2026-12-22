@@ -173,7 +173,7 @@ Defined by `TestPhase.md` (process authority for this phase). Reports go to `bug
 | C3   | IPC abuse tests                                                         | confirmed |
 | C4   | Kill switch lab matrix                                                  | confirmed      |
 | C5   | Chaos run                                                               | confirmed   |
-| C6   | Soak test                                                               | pending     |
+| C6   | Soak test                                                               | confirmed   |
 | C7   | UI tests                                                                | pending     |
 | C8   | Browser and extension tests                                             | confirmed   |
 | C9   | Resource and performance                                                | pending     |
