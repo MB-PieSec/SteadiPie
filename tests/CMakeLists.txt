@@ -369,6 +369,11 @@ if(MW_PYTHON3_EXECUTABLE)
     add_test(NAME soak_analyze
         COMMAND ${MW_PYTHON3_EXECUTABLE}
                 ${CMAKE_CURRENT_SOURCE_DIR}/lab/soak_analyze.py --self-check)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        add_test(NAME perf_selfcheck
+            COMMAND ${MW_PYTHON3_EXECUTABLE}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/lab/perf_run.py --self-check)
+    endif()
     add_test(NAME packaging
         COMMAND ${MW_PYTHON3_EXECUTABLE}
                 ${CMAKE_CURRENT_SOURCE_DIR}/test_packaging.py

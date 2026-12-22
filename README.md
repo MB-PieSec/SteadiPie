@@ -134,6 +134,7 @@ purge. See [docs/SHUTDOWN.md](docs/SHUTDOWN.md) and
 | [IP reputation](docs/REPUTATION.md) | Optional, off-by-default IP reputation check |
 | [Per-app launcher](docs/LAUNCHER.md) | Tier 2: run apps under a profile (`steadipie-run`) |
 | [Global panic shortcut](docs/HOTKEY.md) | Super+Shift+P panic helper |
+| [Performance](docs/PERFORMANCE.md) | C9 measurements: CPU, wake-ups, memory, startup, DNS/IPC latency, large history |
 
 ### Browser
 
