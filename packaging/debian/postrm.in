@@ -1,0 +1,25 @@
+#!/bin/sh
+# @MW_PRODUCT_NAME@ postrm: reload systemd after unit removal and delete state
+# only on purge. On plain remove, settings/history/logs are kept (conffiles
+# stay until purge by dpkg).
+set -u
+
+root=${DPKG_ROOT:-}
+root=${root%/}
+slug=@MW_PRODUCT_SLUG@
+
+case "${1:-}" in
+    remove|purge)
+        if command -v systemctl >/dev/null 2>&1; then
+            systemctl daemon-reload >/dev/null 2>&1 || true
+        fi
+        ;;
+esac
+
+if [ "${1:-}" = "purge" ]; then
+    rm -rf "$root/var/lib/$slug" "$root/var/log/$slug" "$root/run/$slug"
+    rm -f "$root/etc/$slug/users.conf"
+    rmdir "$root/etc/$slug" 2>/dev/null || true
+fi
+
+exit 0

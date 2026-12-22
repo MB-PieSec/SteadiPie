@@ -381,12 +381,14 @@ int main(void)
         if (fd.pid > 0) {
             CHECK(ui_fake_load_all(&loaded, fd.path));
             CHECK(loaded.settings.ok && loaded.settings.interval == 30);
+            CHECK(loaded.settings.endpoint_count == 1);
             CHECK(strcmp(loaded.settings.endpoints[0],
                          "https://ip.example/check") == 0);
             CHECK(strcmp(loaded.settings.interfaces,
                          "eth0 0\nwg0 1\n") == 0);
             CHECK(loaded.kill_switch.ok &&
                   loaded.kill_switch.enabled == 1 &&
+                  loaded.kill_switch.arm_at_startup == 0 &&
                   loaded.kill_switch.pin_count == 1 &&
                   loaded.kill_switch.exempt_count == 1 &&
                   strcmp(loaded.kill_switch.exempt[0], "wg0") == 0);

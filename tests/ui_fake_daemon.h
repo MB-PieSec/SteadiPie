@@ -49,8 +49,8 @@ static const ui_fake_reply ui_fake_defaults[] = {
       "\"endpoint0\":\"https://ip.example/check\","
       "\"interfaces\":\"eth0 0\\nwg0 1\\n\"" },
     { "kill-switch-settings",
-      "\"ok\":1,\"enabled\":1,\"allow_lan\":1,\"allow_ipv6_tunnel\":0,"
-      "\"block_on_stop\":1,"
+      "\"ok\":1,\"enabled\":1,\"arm_at_startup\":0,\"allow_lan\":1,"
+      "\"allow_ipv6_tunnel\":0,\"block_on_stop\":1,"
       "\"pin_count\":1,\"pin0\":\"203.0.113.5:51820\","
       "\"exempt_count\":1,\"exempt0\":\"wg0\",\"auto_resume\":30,"
       "\"expected\":\"203.0.113.7\"" },

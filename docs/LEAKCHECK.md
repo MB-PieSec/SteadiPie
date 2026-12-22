@@ -13,8 +13,8 @@ steadipiectl selftest --drill  # also prove a simulated drop blocks
 The command exits `0` when no check failed (warnings do not fail) and `1` when
 a check failed or the daemon is unreachable, so scripts can use it.
 
-The package installs the systemd unit but does not enable it. For a throwaway
-check that never touches your real firewall, run the daemon from the build
+The package installs and starts the systemd service disarmed by default (D7).
+For a throwaway check that never touches your real firewall, run the daemon from the build
 directory on a private socket with the mock firewall backend -- safe to
 copy-paste:
 

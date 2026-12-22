@@ -7,6 +7,7 @@
 
 #include <mw/branding.h>
 #include <mw/dnsquery.h>
+#include <mw/heartbeat.h>
 #include <mw/http.h>
 #include <mw/nft_rules.h>
 #include <mw/tls.h>
@@ -202,6 +203,7 @@ static size_t on_body(char *ptr, size_t size, size_t nmemb, void *userdata)
     struct sink *sink = userdata;
     size_t n;
 
+    mw_hb_tick();
     if (nmemb != 0 && size > (size_t)-1 / nmemb)
         return 0;
     n = size * nmemb;
@@ -213,6 +215,21 @@ static size_t on_body(char *ptr, size_t size, size_t nmemb, void *userdata)
     sink->len += n;
     sink->data[sink->len] = '\0';
     return n;
+}
+
+/* libcurl calls this periodically (about once a second) during a transfer,
+ * including connect/TLS stalls, so the watchdog heartbeat stays fresh while
+ * a slow but bounded endpoint is being checked. Returning 0 never aborts. */
+static int on_progress(void *clientp, curl_off_t dltotal, curl_off_t dlnow,
+                       curl_off_t ultotal, curl_off_t ulnow)
+{
+    (void)clientp;
+    (void)dltotal;
+    (void)dlnow;
+    (void)ultotal;
+    (void)ulnow;
+    mw_hb_tick();
+    return 0;
 }
 
 mw_err mw_http_get(const char *url, char *buf, size_t cap, size_t *len)
@@ -229,6 +246,7 @@ mw_err mw_http_get(const char *url, char *buf, size_t cap, size_t *len)
 
     if (!url || !buf || cap == 0 || !len)
         return MW_ERR_INVALID;
+    mw_hb_tick();
     *len = 0;
     buf[0] = '\0';
     if (strncmp(url, "https://", 8) != 0)
@@ -273,6 +291,9 @@ mw_err mw_http_get(const char *url, char *buf, size_t cap, size_t *len)
 #endif
     MW_HTTP_SETOPT(curl, CURLOPT_FOLLOWLOCATION, 0L);
     MW_HTTP_SETOPT(curl, CURLOPT_NOSIGNAL, 1L);
+    MW_HTTP_SETOPT(curl, CURLOPT_NOPROGRESS, 0L);
+    MW_HTTP_SETOPT(curl, CURLOPT_XFERINFOFUNCTION, on_progress);
+    MW_HTTP_SETOPT(curl, CURLOPT_XFERINFODATA, NULL);
     /* Ignore http_proxy/https_proxy: a proxy would add a party the user did
      * not choose and could rewrite the answer. */
     MW_HTTP_SETOPT(curl, CURLOPT_PROXY, "");
@@ -305,6 +326,7 @@ setopt_fail:
 
 perform:
     cres = curl_easy_perform(curl);
+    mw_hb_tick();
     if (ca_fd >= 0)
         (void)close(ca_fd);
     if (cres == CURLE_WRITE_ERROR || sink.overflow)
@@ -349,6 +371,7 @@ mw_err mw_http_post(const char *url, const char *content_type,
     if (!url || !content_type || !body || body_len == 0 || !buf || cap == 0 ||
         !len)
         return MW_ERR_INVALID;
+    mw_hb_tick();
     *len = 0;
     if (strncmp(url, "https://", 8) != 0)
         return MW_ERR_INVALID;
@@ -415,6 +438,9 @@ mw_err mw_http_post(const char *url, const char *content_type,
     MW_HTTP_SETOPT(curl, CURLOPT_POSTFIELDSIZE, (long)body_len);
     MW_HTTP_SETOPT(curl, CURLOPT_FOLLOWLOCATION, 0L);
     MW_HTTP_SETOPT(curl, CURLOPT_NOSIGNAL, 1L);
+    MW_HTTP_SETOPT(curl, CURLOPT_NOPROGRESS, 0L);
+    MW_HTTP_SETOPT(curl, CURLOPT_XFERINFOFUNCTION, on_progress);
+    MW_HTTP_SETOPT(curl, CURLOPT_XFERINFODATA, NULL);
     MW_HTTP_SETOPT(curl, CURLOPT_PROXY, "");
 #ifdef SO_MARK
     MW_HTTP_SETOPT(curl, CURLOPT_SOCKOPTFUNCTION, on_sockopt);
@@ -447,6 +473,7 @@ setopt_fail:
 
 perform:
     cres = curl_easy_perform(curl);
+    mw_hb_tick();
     if (ca_fd >= 0)
         (void)close(ca_fd);
     if (cres == CURLE_WRITE_ERROR || sink.overflow)

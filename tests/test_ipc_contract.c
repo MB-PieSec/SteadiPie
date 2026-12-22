@@ -187,7 +187,7 @@ static void check_table_covers_header(void)
     MW_CHECK(MW_IPC_FRAME_VERSION == 1);
     MW_CHECK(MW_IPC_PROTO_VERSION == 1);
     MW_CHECK(MW_IPC_MAX_BODY == 64u * 1024u);
-    MW_CHECK(MW_IPC_MAX_MEMBERS == 30);
+    MW_CHECK(MW_IPC_MAX_MEMBERS == 31);
     MW_CHECK(MW_IPC_MAX_KEY == 32);
     MW_CHECK(MW_IPC_MAX_STRING == 16385);
     MW_CHECK(MW_IPC_MAX_CMD == 24);

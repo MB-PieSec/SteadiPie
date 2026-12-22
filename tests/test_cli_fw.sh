@@ -164,5 +164,42 @@ rc=$?
 grep -Fq "cannot read firewall state" "$tmp/status_err.err" ||
     fail "probe-failure status omitted error message"
 
+# D7: tz-restore is a local recovery command for prerm; it restores the saved
+# original zone via timedatectl argv and clears tz_applied. No host clock or
+# timezone is touched because timedatectl is faked on PATH.
+cat > "$tmp/bin/timedatectl" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$*" >> "${MW_FAKE_TIMEDATECTL_LOG:?}"
+exit "${MW_FAKE_TIMEDATECTL_EXIT:-0}"
+EOF
+chmod 0755 "$tmp/bin/timedatectl"
+export MW_FAKE_TIMEDATECTL_LOG="$tmp/timedatectl.log"
+cat > "$tmp/tz-settings.conf" <<'EOF'
+tz_original = UTC
+tz_applied = Europe/Berlin
+EOF
+chmod 0600 "$tmp/tz-settings.conf"
+rm -f "$MW_FAKE_TIMEDATECTL_LOG"
+timeout 15 "$ctl" tz-restore --config "$tmp/tz-settings.conf" \
+    >"$tmp/tz.out" 2>"$tmp/tz.err"
+rc=$?
+[ "$rc" -eq 0 ] || fail "tz-restore exited $rc: $(cat "$tmp/tz.err")"
+grep -Fq "timezone restored to UTC" "$tmp/tz.out" ||
+    fail "tz-restore did not report restored zone"
+grep -Fxq -- "--no-ask-password set-timezone UTC" "$MW_FAKE_TIMEDATECTL_LOG" ||
+    fail "tz-restore did not call timedatectl with saved original"
+grep -Fq "tz_applied = " "$tmp/tz-settings.conf" ||
+    fail "tz-restore did not clear tz_applied"
+timeout 15 "$ctl" tz-restore --config "$tmp/tz-settings.conf" \
+    >"$tmp/tz2.out" 2>"$tmp/tz2.err" || fail "second tz-restore failed"
+grep -Fq "timezone unchanged" "$tmp/tz2.out" ||
+    fail "second tz-restore was not a no-op"
+[ "$(wc -l < "$MW_FAKE_TIMEDATECTL_LOG")" -eq 1 ] ||
+    fail "second tz-restore called timedatectl again"
+timeout 15 "$ctl" tz-restore --help >"$tmp/tzhelp.out" 2>&1 ||
+    fail "tz-restore --help failed"
+grep -Fq "tz-restore" "$tmp/tzhelp.out" ||
+    fail "tz-restore --help omitted command name"
+
 echo "test_cli_fw: all checks passed"
 exit 0

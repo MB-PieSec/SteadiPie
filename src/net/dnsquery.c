@@ -9,6 +9,7 @@
 #define _POSIX_C_SOURCE 200809L
 #define _DEFAULT_SOURCE /* SO_MARK and getrandom are behind __USE_MISC */
 
+#include <mw/heartbeat.h>
 #include <mw/dnsquery.h>
 #include <mw/nft_rules.h>
 #include <arpa/inet.h>
@@ -71,6 +72,7 @@ static mw_err wait_fd(int fd, short events, int timeout_ms, uint64_t deadline)
         if (timeout_ms < rem)
             rem = timeout_ms;
         pfd.revents = 0;
+        mw_hb_tick();
         r = poll(&pfd, 1, rem);
         if (r < 0 && errno == EINTR)
             continue;
@@ -78,6 +80,7 @@ static mw_err wait_fd(int fd, short events, int timeout_ms, uint64_t deadline)
             return MW_ERR_IO;
         if (r == 0)
             return MW_ERR_TIMEOUT;
+        mw_hb_tick();
         return MW_OK;
     }
 }
@@ -429,6 +432,7 @@ mw_err mw_dns_query(const char *host, char addrs[][MW_DNS_ADDR_MAX],
     nns = resolv_servers(ns, lens, MW_DNS_NS_MAX);
     if (nns == 0)
         return MW_ERR_IO;
+    mw_hb_tick();
     id = random_id();
     deadline = mono_ms() + MW_DNS_QUERY_BUDGET_MS;
 

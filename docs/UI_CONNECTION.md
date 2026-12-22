@@ -13,7 +13,7 @@ when disconnected, the dashboard hero:
 |---|---|---|---|
 | `UI_LINK_CHECKING` / `CONNECTING` | before the first answer | `Connecting…` | loading skeleton |
 | `UI_LINK_CONNECTED` | hello + status succeeded | `Connected` | live kill-switch state |
-| `UI_LINK_NOT_RUNNING` | socket missing / `ECONNREFUSED` | `Daemon not running` | `DAEMON NOT RUNNING` |
+| `UI_LINK_NOT_RUNNING` | socket missing / `ECONNREFUSED` | `Daemon not running` | `DAEMON NOT RUNNING` with exact `systemctl start <slug>.service` command and copy button |
 | `UI_LINK_PERMISSION_DENIED` | socket `EACCES`/`EPERM` | `Permission denied` | `PERMISSION DENIED` |
 | `UI_LINK_UNRESPONSIVE` | connect or reply timed out | `Daemon not responding` | `DAEMON NOT RESPONDING` |
 | `UI_LINK_VERSION_MISMATCH` | hello protocol/product differs | `Version mismatch` | `VERSIONS DIFFER` |
@@ -68,13 +68,22 @@ The sidebar also says `Retrying automatically` while disconnected.
   line. It becomes a warning badge when data is at least 3 s old
   (`MW_UI_STALE_AFTER_SEC`).
 
+## First-run screen (D7)
+
+Until at least one IP-check endpoint is configured, the Dashboard tab shows a
+first-run screen explaining that nothing is contacted yet and providing a
+direct **Open Settings -> Network** action. The Screen is not modal and never
+blocks the sidebar: every other tab stays reachable, and the screen disappears
+as soon as a saved endpoint exists.
+
 ## Event push versus polling (TD7)
 
 The existing one-second refresh was kept; no protocol change was made. The
 measured cost against a loopback fake daemon in `tests/test_ui_connection.c`
 is:
 
-- Dashboard: 6 IPC requests per refresh (~3–4 ms in the sanitizer Debug test).
+- Dashboard: 7 IPC requests per refresh (~3–4 ms in the sanitizer Debug test;
+  the extra non-form `settings` read feeds the first-run endpoint check).
 - Settings open: 13 IPC requests per refresh (~2–3 ms).
 - At 1 Hz that is 6–13 small request/response round trips per second, each on
   a fresh local Unix socket connection, with response sizes bounded by the IPC

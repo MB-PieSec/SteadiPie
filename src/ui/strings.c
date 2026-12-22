@@ -449,5 +449,12 @@ const ui_strings text = {
     "Diagnostics copied to clipboard (IP addresses removed).",
     "Diagnostics copied to clipboard (IP addresses included).",
     "Could not build diagnostics. Check that the daemon is reachable and try again.",
-    "Run the checks to see installation health."
+    "Run the checks to see installation health.",
+    "Arm the kill switch at startup",
+    "Off by default. When on, the service arms the kill switch when it starts, using the expected IP and pins on this tab; a wrong expected IP leaves the machine blocked until you resume or run the disarm command.",
+    "Set up IP checks",
+    "No IP-check endpoint is configured yet, so SteadiPie cannot see your public IP or know what to align. Nothing is contacted until you choose an endpoint.",
+    "Open Settings -> Network",
+    "Other tabs stay available from the sidebar at any time. Add your own HTTPS endpoint or fill the suggested list in Settings -> Network.",
+    "systemctl start " MW_PRODUCT_SLUG ".service"
 };

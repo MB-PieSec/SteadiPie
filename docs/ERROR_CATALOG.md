@@ -101,6 +101,7 @@ Every literal `reply_error()` message in `src/daemon/main.c` is mapped here. `sr
 | `invalid reputation source` | A reputation service address is invalid. | Use an https:// address containing {ip}, one per line. |
 | `invalid site action` | The site action is invalid. | Refresh the warning and choose Allow once, Remember or Block. |
 | `invalid stop setting` | The block-on-stop setting is invalid. | Toggle block-on-stop again and save. |
+| `invalid startup setting` | The arm-at-startup setting is invalid. | Toggle arm-at-startup again and save. |
 | `invalid timezone setting` | The timezone setting was rejected. | Check the timezone options and retry. |
 | `kill switch action failed` | The kill switch action failed. | Check the event log and kill-switch state, then retry. |
 | `kill switch is not enabled` | The kill switch is not armed. | Arm the kill switch in Settings before using pause/resume. |

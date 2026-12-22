@@ -1,0 +1,44 @@
+#!/bin/sh
+# @MW_PRODUCT_NAME@ prerm: stop the daemon, remove its firewall table and
+# restore any DNS/timezone takeover left behind. remove/purge also disable the
+# unit so no dangling enable symlink remains; upgrade keeps it enabled.
+# Every step is idempotent and best-effort so package upgrade/removal never
+# hangs or fails on a missing service or already-clean system.
+set -u
+
+root=${DPKG_ROOT:-}
+root=${root%/}
+slug=@MW_PRODUCT_SLUG@
+unit="$slug.service"
+ctl_bin="$root@CMAKE_INSTALL_FULL_BINDIR@/${slug}ctl"
+
+run_ctl() {
+    if [ -x "$ctl_bin" ]; then
+        "$ctl_bin" "$@" >/dev/null 2>&1 || true
+    elif command -v "${slug}ctl" >/dev/null 2>&1; then
+        "${slug}ctl" "$@" >/dev/null 2>&1 || true
+    fi
+}
+
+stop_and_cleanup() {
+    if command -v systemctl >/dev/null 2>&1; then
+        systemctl stop "$unit" >/dev/null 2>&1 || true
+    fi
+    run_ctl disarm
+    run_ctl dns-restore
+    run_ctl tz-restore
+}
+
+case "${1:-}" in
+    remove|purge)
+        stop_and_cleanup
+        if command -v systemctl >/dev/null 2>&1; then
+            systemctl disable "$unit" >/dev/null 2>&1 || true
+        fi
+        ;;
+    upgrade|deconfigure)
+        stop_and_cleanup
+        ;;
+esac
+
+exit 0

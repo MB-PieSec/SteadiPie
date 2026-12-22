@@ -82,6 +82,9 @@ int read_kill_switch_settings(const char *socket_path,
                               int load_form);
 int write_kill_switch_settings(const char *socket_path,
                                const kill_switch_settings_state *settings);
+/* First-run screen: true while the connected daemon has no IP-check endpoint
+ * configured. Other tabs stay reachable. */
+int first_run_needed(const dashboard_state *d);
 /* Reconnect command (M11.3). read loads the form once per visit; write
  * returns 1 saved, -1 rejected, 0 unreachable. run returns 1 when the command
  * exited 0, 0 when it ran and failed, -1 when the daemon refused or was not

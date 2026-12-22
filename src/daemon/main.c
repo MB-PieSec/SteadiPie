@@ -14,6 +14,7 @@
 #include <mw/geo.h>
 #include <mw/geodb.h>
 #include <mw/gwmon.h>
+#include <mw/heartbeat.h>
 #include <mw/history.h>
 #include <mw/ipcheck.h>
 #include <mw/ipmon.h>
@@ -42,6 +43,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <poll.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdint.h>
@@ -99,9 +101,6 @@ struct unsafe_period {
 struct daemon;
 static void log_line(struct daemon *d, mw_log_level level, const char *fmt, ...);
 
-/* Tells systemd that the ruleset is installed, so network-pre.target (and with
- * it the network) only starts once traffic is filtered. Implemented directly
- * instead of linking libsystemd for one datagram. */
 static void send_reply(struct daemon *d, mw_ipc_conn *conn,
                        const void *body, size_t len)
 {
@@ -113,30 +112,62 @@ static void send_reply(struct daemon *d, mw_ipc_conn *conn,
                  mw_strerror(rc));
 }
 
-static void notify_ready(void)
+/* Tells systemd readiness/watchdog state directly; implemented without
+ * linking libsystemd for two small datagrams. */
+static void notify_state(const char *state, size_t len)
 {
     struct sockaddr_un sa;
     const char *path = getenv("NOTIFY_SOCKET");
-    size_t len;
+    size_t plen;
     int fd;
 
     if (!path || (path[0] != '/' && path[0] != '@'))
         return;
-    len = strlen(path);
-    if (len >= sizeof sa.sun_path)
+    plen = strlen(path);
+    if (plen >= sizeof sa.sun_path)
         return;
     memset(&sa, 0, sizeof sa);
     sa.sun_family = AF_UNIX;
-    memcpy(sa.sun_path, path, len + 1);
+    memcpy(sa.sun_path, path, plen + 1);
     if (path[0] == '@')
         sa.sun_path[0] = '\0';
-    fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
     if (fd < 0)
         return;
-    (void)sendto(fd, "READY=1", 7, MSG_NOSIGNAL, (struct sockaddr *)&sa,
-                 sizeof sa);
+    (void)sendto(fd, state, len, MSG_NOSIGNAL | MSG_DONTWAIT,
+                 (struct sockaddr *)&sa, sizeof sa);
     close(fd);
 }
+
+static void notify_ready(void)
+{
+    notify_state("READY=1", 7);
+}
+
+static void notify_watchdog(void)
+{
+    notify_state("WATCHDOG=1", 10);
+}
+
+static int notify_configured(void)
+{
+    const char *path = getenv("NOTIFY_SOCKET");
+
+    return path && (path[0] == '/' || path[0] == '@');
+}
+
+/* Send WATCHDOG=1 well inside systemd's WatchdogSec only while the main
+ * thread/network helpers keep ticking the heartbeat; a genuinely hung daemon
+ * stops being confirmed and systemd restarts it. */
+struct watchdog_thread {
+    pthread_t tid;
+    pthread_mutex_t lock;
+    int stop;
+    int started;
+    int64_t interval_ms;
+    int64_t threshold_ms;
+    int64_t poll_cap_ms;
+};
 
 #define MW_IPC_PENDING 32
 #define MW_IPC_PENDING_PER_UID 16 /* fairness cap: one uid cannot fill all slots */
@@ -174,9 +205,15 @@ struct daemon {
     int ks_enabled;
     int ks_flag; /* --kill-switch passed: allows KS settings/arming */
     int ks_config_dirty; /* set-kill-switch changed persisted KS fields */
+    /* TD4: "Arm at startup" persisted setting (default off). The packaged
+     * service starts disarmed unless this is on; --kill-switch remains an
+     * explicit CLI startup-arm override. */
+    int arm_at_startup;
     char ks_expected_text[MW_IPC_EXPECTED_IP_MAX]; /* persisted expected IP */
     unsigned flag_overrides; /* MW_OVR_* flags given on the command line */
     int config_present; /* settings file exists (even if empty/bad, BUG-152) */
+    int config_error;   /* existing settings file failed to load */
+    int ks_adopted;     /* surviving product table adopted before READY */
     mw_ksctl ksctl;
     mw_nft_config nft_cfg;
     unsigned auto_resume;
@@ -486,6 +523,110 @@ static int64_t mono_ms(void)
     if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
         return 0;
     return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+static void watchdog_timing(int64_t *interval_ms, int64_t *threshold_ms)
+{
+    unsigned long long usec = 60000000ULL; /* 60 s WatchdogSec default */
+    const char *u = getenv("WATCHDOG_USEC");
+    char *end = NULL;
+    unsigned long long interval, threshold;
+
+    if (u && u[0]) {
+        errno = 0;
+        usec = strtoull(u, &end, 10);
+        if (errno != 0 || end == u || *end != '\0' || usec == 0)
+            usec = 60000000ULL;
+    }
+    if (usec > 3600000000ULL)
+        usec = 3600000000ULL; /* cap at 1 h */
+    interval = usec / 3000; /* send about three times per WatchdogSec */
+    if (interval < 100)
+        interval = 100;
+    if (interval > 600000)
+        interval = 600000;
+    threshold = usec * 3 / 4000; /* 75% of WatchdogSec */
+    if (threshold <= interval)
+        threshold = interval * 2;
+    *interval_ms = (int64_t)interval;
+    *threshold_ms = (int64_t)threshold;
+}
+
+static void *watchdog_thread_main(void *arg)
+{
+    struct watchdog_thread *w = arg;
+    int64_t last_send = mono_ms();
+
+    for (;;) {
+        int stop;
+        int64_t now, age;
+        struct timespec delay;
+
+        pthread_mutex_lock(&w->lock);
+        stop = w->stop;
+        pthread_mutex_unlock(&w->lock);
+        if (stop)
+            break;
+        now = mono_ms();
+        age = mw_hb_age_ms();
+        if (age >= 0 && age < w->threshold_ms &&
+            now - last_send >= w->interval_ms) {
+            notify_watchdog();
+            last_send = now;
+        }
+        {
+            int64_t sleep_ms = w->interval_ms / 4;
+
+            if (sleep_ms > 100)
+                sleep_ms = 100;
+            if (sleep_ms < 10)
+                sleep_ms = 10;
+            delay.tv_sec = (time_t)(sleep_ms / 1000);
+            delay.tv_nsec = (long)((sleep_ms % 1000) * 1000000L);
+        }
+        while (nanosleep(&delay, &delay) != 0 && errno == EINTR)
+            ;
+    }
+    return NULL;
+}
+
+/* Returns 0 only when the thread was required and could not be created. */
+static int watchdog_start(struct watchdog_thread *w)
+{
+    int64_t interval = 0, threshold = 0, cap;
+
+    memset(w, 0, sizeof *w);
+    if (!notify_configured())
+        return 1; /* no systemd notification socket: nothing to keep alive */
+    watchdog_timing(&interval, &threshold);
+    w->interval_ms = interval;
+    w->threshold_ms = threshold;
+    cap = threshold / 3;
+    if (cap > 10000)
+        cap = 10000;
+    if (cap < 100)
+        cap = 100;
+    w->poll_cap_ms = cap;
+    if (pthread_mutex_init(&w->lock, NULL) != 0)
+        return 0;
+    if (pthread_create(&w->tid, NULL, watchdog_thread_main, w) != 0) {
+        pthread_mutex_destroy(&w->lock);
+        return 0;
+    }
+    w->started = 1;
+    return 1;
+}
+
+static void watchdog_stop(struct watchdog_thread *w)
+{
+    if (!w->started)
+        return;
+    pthread_mutex_lock(&w->lock);
+    w->stop = 1;
+    pthread_mutex_unlock(&w->lock);
+    (void)pthread_join(w->tid, NULL);
+    pthread_mutex_destroy(&w->lock);
+    w->started = 0;
 }
 
 /* Wall-clock seconds for the unsafe timeline: periods must line up with the
@@ -872,9 +1013,10 @@ static void reply_kill_switch_settings(struct daemon *d, mw_ipc_conn *conn,
 
     n = snprintf(buf, sizeof buf,
                  "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK "\":1,\"" MW_IPC_F_ENABLED "\":%d,"
-                 "\"" MW_IPC_F_AUTO_RESUME "\":%u,\"" MW_IPC_F_BLOCK_ON_STOP "\":%d",
-                 (unsigned long long)id, d->ks_enabled, d->auto_resume,
-                 d->block_on_stop);
+                 "\"" MW_IPC_F_ARM_AT_STARTUP "\":%d,\"" MW_IPC_F_AUTO_RESUME "\":%u,"
+                 "\"" MW_IPC_F_BLOCK_ON_STOP "\":%d",
+                 (unsigned long long)id, d->ks_enabled, d->arm_at_startup,
+                 d->auto_resume, d->block_on_stop);
     if (n < 0 || (size_t)n >= sizeof buf) {
         reply_error(d, conn, id, "settings reply too large");
         return;
@@ -1452,6 +1594,7 @@ static void handle_kill_switch_settings(struct daemon *d, mw_ipc_conn *conn,
     mw_nft_config cfg;
     uint64_t enabled, count, i, auto_resume;
     uint64_t block_on_stop = (uint64_t)d->block_on_stop;
+    uint64_t arm_at_startup = (uint64_t)d->arm_at_startup;
     const char *expected_text;
     int have_expected = 0;
     mw_err rc;
@@ -1464,6 +1607,10 @@ static void handle_kill_switch_settings(struct daemon *d, mw_ipc_conn *conn,
         (mw_json_uint(req, MW_IPC_F_BLOCK_ON_STOP, &block_on_stop) &&
          block_on_stop > 1))
         { reply_error(d, conn, id, "invalid stop setting"); return; }
+    if (mw_json_str(req, MW_IPC_F_ARM_AT_STARTUP) != NULL ||
+        (mw_json_uint(req, MW_IPC_F_ARM_AT_STARTUP, &arm_at_startup) &&
+         arm_at_startup > 1))
+        { reply_error(d, conn, id, "invalid startup setting"); return; }
 
     expected_text = mw_json_str(req, MW_IPC_F_EXPECTED);
     if (expected_text && expected_text[0] != '\0') {
@@ -1585,15 +1732,17 @@ static void handle_kill_switch_settings(struct daemon *d, mw_ipc_conn *conn,
     d->nft_cfg = cfg;
     d->auto_resume = (unsigned)auto_resume;
     d->block_on_stop = (int)block_on_stop;
+    d->arm_at_startup = (int)arm_at_startup;
     if (have_expected)
         (void)snprintf(d->ks_expected_text, sizeof d->ks_expected_text,
                        "%s", expected.address);
     d->ks_config_dirty = 1;
     log_line(d, MW_LOG_INFO,
-             "kill switch settings changed over ipc: enabled=%llu, pins=%zu,"
-             " exempt=%zu, block_on_stop=%d",
-             (unsigned long long)enabled, cfg.pin_count, cfg.exempt_count,
-             d->block_on_stop);
+             "kill switch settings changed over ipc: enabled=%llu,"
+             " arm_at_startup=%llu, pins=%zu, exempt=%zu, block_on_stop=%d",
+             (unsigned long long)enabled,
+             (unsigned long long)arm_at_startup, cfg.pin_count,
+             cfg.exempt_count, d->block_on_stop);
     if (!persist_config_reply(d, conn, id))
         return;
     reply_ok(d, conn, id);
@@ -4396,9 +4545,25 @@ static void load_config(struct daemon *d, int flags_interval,
         return;
     d->config_present = 1;
     if (rc != MW_OK) {
+        d->config_error = 1;
         log_line(d, MW_LOG_ERROR, "cannot load settings from %s: %s",
                  d->config_path, mw_strerror(rc));
         return;
+    }
+    {
+        struct stat st;
+
+        /* An existing zero-byte file parses as an empty config; treat it as
+         * unreadable/corrupt so a no-gate service still starts fail-closed
+         * (BUG-152 / DURABILITY empty settings contract). */
+        if (stat(d->config_path, &st) == 0 && st.st_size == 0) {
+            d->config_error = 1;
+            log_line(d, MW_LOG_ERROR,
+                     "settings file %s is empty; treating it as unreadable",
+                     d->config_path);
+            mw_config_free(cfg);
+            return;
+        }
     }
 
     if (!flags_interval && (value = mw_config_get(cfg, "interval")) != NULL) {
@@ -4585,6 +4750,9 @@ static void load_config(struct daemon *d, int flags_interval,
         if (d->ks_flag && value &&
             (strcmp(value, "0") == 0 || strcmp(value, "1") == 0))
             d->ks_enabled = strcmp(value, "1") == 0;
+        value = mw_config_get(cfg, "ks_arm_at_startup");
+        if (value && (strcmp(value, "0") == 0 || strcmp(value, "1") == 0))
+            d->arm_at_startup = strcmp(value, "1") == 0;
         value = mw_config_get(cfg, "ks_expected");
         if (!*expected_set && value &&
             mw_ip_parse(value, strlen(value), expected) == MW_OK) {
@@ -4787,6 +4955,8 @@ static mw_err save_config(struct daemon *d)
             (void)mw_config_set(cfg, "ks_allow_ipv6_tunnel", nbuf);
             (void)snprintf(nbuf, sizeof nbuf, "%d", d->block_on_stop);
             (void)mw_config_set(cfg, "ks_block_on_stop", nbuf);
+            (void)snprintf(nbuf, sizeof nbuf, "%d", d->arm_at_startup);
+            (void)mw_config_set(cfg, "ks_arm_at_startup", nbuf);
             (void)snprintf(nbuf, sizeof nbuf, "%zu", d->nft_cfg.pin_count);
             (void)mw_config_set(cfg, "ks_pin_count", nbuf);
             for (i = 0; i < d->nft_cfg.pin_count; i++) {
@@ -6123,8 +6293,11 @@ int main(int argc, char **argv)
     int exit_code = EXIT_SUCCESS;
     int stop_requested = 0;
     int netmon_index = -1;
+    struct watchdog_thread watchdog;
     int i;
     mw_err rc;
+
+    memset(&watchdog, 0, sizeof watchdog);
 
     memset(&d, 0, sizeof d);
     d.runtime_dir_fd = -1;
@@ -6360,6 +6533,15 @@ int main(int argc, char **argv)
     load_config(&d, flags_interval, flags_auto_resume, flags_allow_lan,
                 flags_allow_ipv6, flags_pin, flags_block_on_stop, &expected,
                 &expected_set);
+    if (!d.ks_flag) {
+        /* TD4: a fresh/missing config starts disarmed. An existing config
+         * with arm_at_startup on arms; an unreadable existing config stays
+         * fail-closed rather than silently dropping protection. */
+        if (d.arm_at_startup || d.config_error)
+            d.ks_enabled = 1;
+        else
+            d.ks_enabled = 0;
+    }
     if (d.ks_enabled && !expected_set) {
         if (!d.config_present) {
             fprintf(stderr, "%s-daemon: --kill-switch needs --expect-ip\n",
@@ -6371,9 +6553,16 @@ int main(int argc, char **argv)
          * coming up. With no expected IP available, INIT still installs the
          * blocking ruleset and the daemon stays fail-closed until the user
          * supplies an expected IP (over IPC) or --expect-ip. */
-        fprintf(stderr,
-                "%s-daemon: settings unreadable or empty; starting kill switch "
-                "fail-closed without an expected IP\n", MW_PRODUCT_SLUG);
+        if (d.ks_flag)
+            fprintf(stderr,
+                    "%s-daemon: settings unreadable or empty; starting kill"
+                    " switch fail-closed without an expected IP\n",
+                    MW_PRODUCT_SLUG);
+        else
+            fprintf(stderr,
+                    "%s-daemon: arm at startup is on but no valid expected IP"
+                    " is stored; starting kill switch fail-closed without an"
+                    " expected IP\n", MW_PRODUCT_SLUG);
     }
     if (!d.ks_flag &&
         (d.flag_overrides & (MW_OVR_EXPECT_IP | MW_OVR_PIN |
@@ -6664,8 +6853,46 @@ int main(int argc, char **argv)
             startup_cleanup(&d, lock_fd, signal_fd, 0);
             return EXIT_FAILURE;
         }
-        /* Backend is opened even while persisted ks_enabled=0 so a later
+        /* Backend is opened even while ks_enabled=0 so a later
          * set-kill-switch enabled=1 can arm without a daemon restart. */
+        if (!d.ks_enabled) {
+            int stale = 0;
+            int armed = 0;
+            mw_err probe_rc = mw_fw_is_armed(d.fw, &armed);
+
+            if (probe_rc == MW_OK && armed) {
+                stale = 1;
+            } else {
+                char *live = malloc(65536);
+
+                if (live) {
+                    mw_err live_rc = mw_fw_read_live(d.fw, live, 65536);
+
+                    if (live_rc == MW_OK && live[0] != '\0')
+                        stale = 1;
+                    free(live);
+                }
+            }
+            if (stale) {
+                /* A crash/watchdog kill can leave the product table while
+                 * arm_at_startup is off (interactive arming). Never report
+                 * disarmed while that table filters: adopt it before READY. */
+                d.ks_enabled = 1;
+                d.ks_adopted = 1;
+            } else if (probe_rc != MW_OK) {
+                log_line(&d, MW_LOG_ERROR,
+                         "kill switch: cannot check for surviving firewall"
+                         " rules: %s", mw_strerror(probe_rc));
+                if (geteuid() == 0) {
+                    fprintf(stderr,
+                            "%s-daemon: cannot verify surviving firewall"
+                            " rules: %s\n", MW_PRODUCT_SLUG,
+                            mw_strerror(probe_rc));
+                    startup_cleanup(&d, lock_fd, signal_fd, 0);
+                    return EXIT_FAILURE;
+                }
+            }
+        }
         if (d.ks_enabled) {
             if (strcmp(d.fw_backend, "nft") == 0 && geteuid() != 0) {
                 fprintf(stderr,
@@ -6705,6 +6932,10 @@ int main(int argc, char **argv)
     log_line(&d, MW_LOG_INFO,
              "privileges: no_new_privs set; capability reduction requested"
              " (net_admin, net_bind_service, chown)");
+    if (d.ks_adopted)
+        log_line(&d, MW_LOG_WARN,
+                 "kill switch: adopting surviving firewall rules from a"
+                 " previous run before READY");
 
     if (!profiles_path) {
         if (snprintf(default_profiles, sizeof default_profiles,
@@ -6935,10 +7166,17 @@ int main(int argc, char **argv)
     }
 
     /* The ruleset is in place (or deliberately off): let the boot continue. */
+    mw_hb_tick();
     notify_ready();
+    notify_watchdog();
+    if (!watchdog_start(&watchdog))
+        log_line(&d, MW_LOG_WARN,
+                 "watchdog: cannot start keepalive thread");
 
     if (d.endpoint_count > 0) {
+        mw_hb_tick();
         check_ip(&d, "startup");
+        mw_hb_tick();
         d.next_check = mono_ms() + d.check_interval_ms;
     }
 
@@ -6958,6 +7196,7 @@ int main(int argc, char **argv)
          * recorded at the time it happened, not when the next event wakes
          * the loop. Also records the startup state on the first pass. */
         track_unsafe(&d);
+        mw_hb_tick();
         /* Deadlines are wall-clock, not event-driven: expire them on every
          * pass, including poll timeouts. */
         reap_pending(&d);
@@ -7047,6 +7286,9 @@ int main(int argc, char **argv)
             if (timeout < 0 || retry_timeout < timeout)
                 timeout = retry_timeout;
         }
+        if (watchdog.started && watchdog.poll_cap_ms > 0 &&
+            (timeout < 0 || timeout > (int)watchdog.poll_cap_ms))
+            timeout = (int)watchdog.poll_cap_ms;
 
         rc = poll(fds, nfds, timeout);
         if (rc < 0) {
@@ -7234,6 +7476,7 @@ int main(int argc, char **argv)
         }
     }
 
+    watchdog_stop(&watchdog);
     for (i = 0; i < MW_IPC_PENDING; i++) {
         if (d.pending[i].conn)
             mw_ipc_conn_close(d.pending[i].conn);

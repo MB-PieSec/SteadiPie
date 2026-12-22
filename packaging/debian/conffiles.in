@@ -1,0 +1,4 @@
+/etc/@MW_PRODUCT_SLUG@/users.conf.example
+/etc/logrotate.d/@MW_PRODUCT_SLUG@
+/etc/opt/chrome/native-messaging-hosts/@MW_PRODUCT_SLUG@_native_host.json
+/etc/chromium/native-messaging-hosts/@MW_PRODUCT_SLUG@_native_host.json

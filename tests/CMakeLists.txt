@@ -213,6 +213,23 @@ target_compile_definitions(test_ipc_contract PRIVATE
 add_dependencies(test_ipc_contract ${MW_PRODUCT_SLUG}-daemon)
 add_test(NAME ipc_contract COMMAND test_ipc_contract)
 
+add_executable(test_daemon_install_defaults test_daemon_install_defaults.c)
+target_link_libraries(test_daemon_install_defaults PRIVATE mw_common mw_hardening)
+target_compile_definitions(test_daemon_install_defaults PRIVATE
+    MW_DAEMON_PATH="$<TARGET_FILE:${MW_PRODUCT_SLUG}-daemon>"
+    MW_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+add_dependencies(test_daemon_install_defaults ${MW_PRODUCT_SLUG}-daemon)
+add_test(NAME daemon_install_defaults
+    COMMAND test_daemon_install_defaults)
+
+add_executable(test_daemon_watchdog test_daemon_watchdog.c)
+target_link_libraries(test_daemon_watchdog PRIVATE mw_common mw_hardening)
+target_compile_definitions(test_daemon_watchdog PRIVATE
+    MW_DAEMON_PATH="$<TARGET_FILE:${MW_PRODUCT_SLUG}-daemon>"
+    MW_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+add_dependencies(test_daemon_watchdog ${MW_PRODUCT_SLUG}-daemon)
+add_test(NAME daemon_watchdog COMMAND test_daemon_watchdog)
+
 add_executable(test_daemon_controls test_daemon_controls.c)
 target_link_libraries(test_daemon_controls PRIVATE mw_common mw_hardening)
 target_compile_definitions(test_daemon_controls PRIVATE
@@ -355,6 +372,10 @@ if(MW_PYTHON3_EXECUTABLE)
     add_test(NAME packaging
         COMMAND ${MW_PYTHON3_EXECUTABLE}
                 ${CMAKE_CURRENT_SOURCE_DIR}/test_packaging.py
+                ${CMAKE_BINARY_DIR})
+    add_test(NAME packaging_scripts
+        COMMAND ${MW_PYTHON3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/test_maintainer_scripts.py
                 ${CMAKE_BINARY_DIR})
     add_test(NAME error_catalog
         COMMAND ${MW_PYTHON3_EXECUTABLE}

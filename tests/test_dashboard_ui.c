@@ -249,6 +249,81 @@ int main(void)
         CHECK(look.gradient == 0);
     }
 
+    /* D7: first-run gating is pure and exact. */
+    {
+        dashboard_state fr;
+
+        memset(&fr, 0, sizeof fr);
+        CHECK(first_run_needed(&fr) == 0);
+        fr.connected = 1;
+        fr.settings.ok = 1;
+        fr.settings.endpoint_count = 0;
+        CHECK(first_run_needed(&fr) == 1);
+        fr.settings.endpoint_count = 1;
+        CHECK(first_run_needed(&fr) == 0);
+        fr.settings.ok = 0;
+        fr.settings.endpoint_count = 0;
+        CHECK(first_run_needed(&fr) == 0);
+        CHECK(text.first_run_title && text.first_run_body &&
+              text.first_run_action && text.first_run_hint);
+        CHECK(text.service_start_command &&
+              strstr(text.service_start_command, "systemctl start ") != NULL);
+    }
+
+    /* D7: the first-run screen draws on the dashboard and its action opens
+     * Settings -> Network without blocking the sidebar; checkpoint the state
+     * transition by clicking the real button. */
+    {
+        cui_sw_renderer *sw = cui_sw_create();
+        cui_ctx *ui = cui_create(&(cui_ctx_desc){
+            .renderer = cui_sw_iface(sw) });
+        dashboard_state fr;
+
+        CHECK(sw != NULL && ui != NULL);
+        if (ui) {
+            memset(&fr, 0, sizeof fr);
+            fr.connected = 1;
+            fr.status_checked = 1;
+            fr.settings.ok = 1;
+            fr.settings_checked = 1;
+            fr.settings.endpoint_count = 0;
+            fr.tab = MW_PAGE_DASHBOARD;
+            cui_set_viewport(ui, 1100, 720, 1);
+            cui_set_reduced_motion(ui, true);
+            cui_begin_frame(ui, 1.0f / 60.0f);
+            draw_dashboard(ui, "/tmp/no-such-socket", &fr);
+            cui_end_frame(ui);
+            CHECK(ui_draw_nonempty(ui));
+            {
+                cui_rect r = cui_get_rect(
+                    ui, cui_make_id(ui, text.first_run_action));
+
+                CHECK(r.w > 0 && r.h > 0);
+                if (r.w > 0 && r.h > 0) {
+                    cui_input_mouse_move(ui, r.x + r.w / 2,
+                                         r.y + r.h / 2);
+                    cui_begin_frame(ui, 1.0f / 60.0f);
+                    draw_dashboard(ui, "/tmp/no-such-socket", &fr);
+                    cui_end_frame(ui);
+                    cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+                    cui_begin_frame(ui, 1.0f / 60.0f);
+                    draw_dashboard(ui, "/tmp/no-such-socket", &fr);
+                    cui_end_frame(ui);
+                    cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+                    cui_begin_frame(ui, 1.0f / 60.0f);
+                    draw_dashboard(ui, "/tmp/no-such-socket", &fr);
+                    cui_end_frame(ui);
+                    CHECK(fr.tab == MW_PAGE_SETTINGS);
+                    CHECK(fr.settings.section == 2);
+                }
+            }
+        }
+        if (ui)
+            cui_destroy(ui);
+        if (sw)
+            cui_sw_destroy(sw);
+    }
+
     /* BUG-090: draw the real dashboard with state loaded from a fake daemon. */
     {
         cui_sw_renderer *sw = cui_sw_create();

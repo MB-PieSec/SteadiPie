@@ -2,12 +2,14 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include <mw/branding.h>
+#include <mw/config.h>
 #include <mw/diagnostics.h>
 #include <mw/fw.h>
 #include <mw/ipc.h>
 #include <mw/json.h>
 #include <mw/nft_rules.h>
 #include <mw/resolvconf.h>
+#include <mw/tz.h>
 #include <errno.h>
 #include <poll.h>
 #include <signal.h>
@@ -43,11 +45,12 @@ static void usage(void)
             "       %sctl fw status\n"
             "       %sctl disarm\n"
             "       %sctl dns-restore [PATH]\n"
+            "       %sctl tz-restore [--config PATH]\n"
             "  -h, --help  show this usage and exit.\n",
             MW_PRODUCT_SLUG, MW_PRODUCT_SLUG, MW_PRODUCT_SLUG,
             MW_PRODUCT_SLUG, MW_PRODUCT_SLUG, MW_PRODUCT_SLUG,
             MW_PRODUCT_SLUG, MW_PRODUCT_SLUG, MW_PRODUCT_SLUG,
-            MW_PRODUCT_SLUG);
+            MW_PRODUCT_SLUG, MW_PRODUCT_SLUG);
 }
 
 static int require_root(void)
@@ -379,6 +382,76 @@ static int dns_restore_cmd(int argc, char **argv)
     return 0;
 }
 
+/* Restores the original timezone stored in settings.conf without the daemon
+ * (package prerm, or recovery after an interrupted run). Uses the validated
+ * Linux backend/timedatectl argv path; never a shell. */
+static int tz_restore_cmd(int argc, char **argv)
+{
+    const char *cfg_path = "/var/lib/" MW_PRODUCT_SLUG "/settings.conf";
+    mw_config *cfg = NULL;
+    const char *original, *applied;
+    mw_err rc;
+    int i;
+
+    if (argc == 1 && is_help(argv[0])) {
+        usage();
+        return 0;
+    }
+    for (i = 0; i < argc; i++) {
+        if (strcmp(argv[i], "--config") == 0 && i + 1 < argc) {
+            cfg_path = argv[++i];
+        } else {
+            usage();
+            return 2;
+        }
+    }
+    if (require_root())
+        return 1;
+    rc = mw_config_load(cfg_path, &cfg);
+    if (rc == MW_ERR_NOTFOUND) {
+        printf("timezone unchanged (no saved settings)\n");
+        return 0;
+    }
+    if (rc != MW_OK) {
+        fprintf(stderr, "%sctl: cannot read settings %s: %s\n",
+                MW_PRODUCT_SLUG, cfg_path, mw_strerror(rc));
+        return 1;
+    }
+    original = mw_config_get(cfg, "tz_original");
+    applied = mw_config_get(cfg, "tz_applied");
+    if (!original || !original[0] || !applied || !applied[0]) {
+        printf("timezone unchanged (no applied zone)\n");
+        mw_config_free(cfg);
+        return 0;
+    }
+    if (strcmp(original, applied) == 0) {
+        printf("timezone unchanged (%s)\n", original);
+        mw_config_free(cfg);
+        return 0;
+    }
+    rc = mw_tz_validate(original);
+    if (rc != MW_OK) {
+        fprintf(stderr, "%sctl: saved original zone '%s' is not valid: %s\n",
+                MW_PRODUCT_SLUG, original, mw_strerror(rc));
+        mw_config_free(cfg);
+        return 1;
+    }
+    rc = mw_tz_backend_linux.set(original);
+    if (rc != MW_OK) {
+        fprintf(stderr, "%sctl: cannot restore timezone %s: %s\n",
+                MW_PRODUCT_SLUG, original, mw_strerror(rc));
+        mw_config_free(cfg);
+        return 1;
+    }
+    if (mw_config_set(cfg, "tz_applied", "") == MW_OK &&
+        mw_config_save(cfg_path, cfg) != MW_OK)
+        fprintf(stderr, "%sctl: timezone restored but cannot update %s\n",
+                MW_PRODUCT_SLUG, cfg_path);
+    printf("timezone restored to %s\n", original);
+    mw_config_free(cfg);
+    return 0;
+}
+
 /* Writes the daemon's whole event log to FILE (default ./<slug>-events.log
  * in the current directory), paging over IPC. Atomic and 0600; a failure
  * leaves no partial file behind. The socket comes from the global --socket
@@ -687,6 +760,8 @@ int main(int argc, char **argv)
         return disarm_cmd(argc - 2, argv + 2);
     if (argc >= 2 && strcmp(argv[1], "dns-restore") == 0)
         return dns_restore_cmd(argc - 2, argv + 2);
+    if (argc >= 2 && strcmp(argv[1], "tz-restore") == 0)
+        return tz_restore_cmd(argc - 2, argv + 2);
 
     {
         const char *extra = NULL;

@@ -1,10 +1,11 @@
 # Firewall (nftables)
 
 Status: the backend, the manual commands, the daemon's kill switch, and a
-systemd unit ordered before the network exist. The package installs the
-generated unit (and the native-messaging manifests and hotkey binary) but
-does not enable it; nothing is loaded at boot until you create
-`/etc/steadipie/daemon.conf` and enable the service.
+systemd unit ordered before the network exist. The package installs the unit
+(and the native-messaging manifests and hotkey binary), then postinst enables
+and starts the service. The daemon starts **disarmed** by default (TD4); the
+persisted Settings -> Kill switch -> "Arm the kill switch at startup"
+setting arms it at boot when you choose.
 
 ## What it touches
 
@@ -83,14 +84,23 @@ dead or was never started. It is the emergency recovery command.
 
 ## Kill switch in the daemon (M3.4, fail-closed in M3.5)
 
-With `--kill-switch` the daemon owns the table. It needs an explicit
-`--expect-ip` (nothing is adopted silently) and, with the nft backend, root:
+The daemon always opens the firewall backend so the UI can arm/disarm live.
+At startup it is armed only when `ks_arm_at_startup=1` (persisted "Arm the
+kill switch at startup", default off) or when the explicit CLI startup-arm
+override is given; a fresh service with no config runs disarmed. With
+`--kill-switch` the daemon uses the explicit CLI path and requires an
+`--expect-ip` (nothing is adopted silently); with the nft backend it needs
+root:
 
 ```
-steadipie-daemon --kill-switch --expect-ip 203.0.113.9 \
+steadipie-daemon --expect-ip 203.0.113.9 \
     --pin 203.0.113.9:51820 [--allow-lan] [--auto-resume SEC] \
     [--fw-backend nft|mock] ...
 ```
+
+(`--kill-switch` is still accepted for an explicit CLI startup arm and is
+required by the CLI kill-switch value flags; the packaged service does not
+pass it.)
 
 - **Startup is fail-closed.** The blocking ruleset is installed before the first
   check, with the current pins, so a restart while a block was left behind
@@ -118,8 +128,9 @@ steadipie-daemon --kill-switch --expect-ip 203.0.113.9 \
   product table. Resume and pause expiry restore the previous armed baseline or
   blocked rules.
 - A failed IP check is logged but does **not** block: it cannot be told apart
-  from a broken endpoint. User controls are available in the UI when the daemon
-  started with `--kill-switch`.
+  from a broken endpoint. User controls are available in the UI whenever the
+  daemon is running; the backend is always open and the UI can arm/disarm
+  without restarting the service.
 - Checks keep working while blocked: the daemon resolves its endpoint hostnames
   through its own marked DNS client (the system nameservers over TCP, preferring
   systemd-resolved's upstream list) and its HTTPS sockets carry the same mark. A
@@ -140,7 +151,8 @@ steadipie-daemon --kill-switch --expect-ip 203.0.113.9 \
 
 ## Dashboard controls (M5.2)
 
-When the daemon starts with `--kill-switch`, the UI can request actions over IPC:
+With the daemon running, the UI can request actions over IPC (arming is
+available even when the service started disarmed):
 
 - **Pause for 5 minutes** requires confirmation. The daemon temporarily removes
   the product table, logs the pause, and restores the previous armed baseline
@@ -155,37 +167,50 @@ The UI does not alter the firewall itself; the daemon validates every command.
 A pause intentionally allows traffic without the kill switch, so avoid pausing
 when you need continuous protection.
 
-## Boot ordering (M3.5)
+## Boot ordering (M3.5, D7)
 
 `packaging/systemd/service.in` becomes `<slug>.service` in the build directory
 and is installed as `/usr/lib/systemd/system/<slug>.service` by the package.
-It is **installed but not enabled**. When enabled it starts before the network:
+`postinst` enables and starts it; the daemon starts **disarmed** unless
+`ks_arm_at_startup` is on (default off, TD4). The unit starts before the
+network:
 
 - `DefaultDependencies=no`, `Before=network-pre.target`, `Wants=network-pre.target`
   and `Conflicts=shutdown.target`.
-- `Type=notify`: the daemon sends `READY=1` only after the blocking ruleset is
-  installed, so `network-pre.target` waits for filtering instead of racing it.
-  The datagram is sent directly; libsystemd is not linked.
-- Create a root-owned `/etc/<slug>/daemon.conf` before enabling; it supplies
-  `MW_DAEMON_ARGS` (`--endpoint ... --expect-ip ... --pin ...`). The unit's
-  `ExecStart` always passes `--kill-switch`. Without the file the daemon exits
-  and systemd retries (see the README Install section for the file contents).
-- Hardening: `CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE
-  CAP_CHOWN`, `ProtectSystem=full` (/usr read-only; /etc stays writable
-  because DNS takeover edits `resolv.conf` and the NetworkManager drop-in,
-  BUG-074), `ProtectHome=yes`, `PrivateTmp=yes` (the atomic nft ruleset file
-  goes to the private `/tmp`), `NoNewPrivileges=yes`. The daemon also
-  applies its own capability drop and `PR_SET_NO_NEW_PRIVS` at startup; see
-  `docs/PRIVILEGES.md` for the capability ledger and helper proposals.
+- `Type=notify`: the daemon sends `READY=1` after the blocking ruleset is
+  installed when armed, or immediately when disarmed, so `network-pre.target`
+  waits for filtering whenever protection is armed. It also sends periodic
+  `WATCHDOG=1` keepalives (`WatchdogSec=60`); a hung daemon is restarted
+  (`Restart=on-failure`) while installed rules persist. No libsystemd is
+  linked.
+- Restart/directory defaults: `RuntimeDirectory`=0755, `StateDirectory`=0700,
+  `ConfigurationDirectory`=0755, `LogsDirectory`=0750. The optional root-owned
+  `/etc/<slug>/daemon.conf` can still supply `MW_DAEMON_ARGS` for extra flags
+  (for example `--endpoint ...`); it is not required for a fresh start.
+  Expected IP, pins and "Arm at startup" live in the persisted settings
+  (Settings -> Kill switch or `settings.conf`).
+- Hardening keeps nft, `resolv.conf`/NetworkManager drop-in writes and
+  timezone changes working: `ProtectSystem=full` (/usr read-only, /etc
+  writable), `ProtectHome=yes`, `PrivateTmp=yes` (atomic nft temp file uses
+  the private `/tmp`), `NoNewPrivileges=yes`, `ProtectKernelTunables=yes`,
+  `ProtectKernelModules=yes`, `ProtectKernelLogs=yes`, `ProtectClock=yes`,
+  `RestrictRealtime=yes`, `LockPersonality=yes`, `MemoryDenyWriteExecute=yes`,
+  `SystemCallArchitectures=native`, `RestrictAddressFamilies=AF_UNIX AF_INET
+  AF_INET6 AF_NETLINK`, and `CapabilityBoundingSet=CAP_NET_ADMIN
+  CAP_NET_BIND_SERVICE CAP_CHOWN`. Deliberately skipped: `ProtectSystem=strict`
+  (blocks `/etc` DNS-takeover writes), `ProtectControlGroups=yes` (daemon
+  creates cgroup directories), `PrivateNetwork=yes` (nft/netlink/DNS need the
+  network), and `DynamicUser`/`User`/`Group` (root-owned `/etc` writes and
+  root/Polkit helpers). See `docs/INSTALL_TEST.md` for the per-directive
+  compatibility table. The daemon also applies its own capability drop and
+  `PR_SET_NO_NEW_PRIVS` at startup; see `docs/PRIVILEGES.md`.
 
-Enabling it today is a deliberate decision: with no VPN integration the first
-check can only succeed if the expected IP is already the real one. If it is not,
-the machine is offline until you run `steadipiectl disarm`. A reboot only
-leaves the table unloaded when the unit is disabled; an enabled service starts
-before `network-pre.target` and re-installs the blocking ruleset, so a wrong
-expected IP keeps the machine offline after reboot until you stop/disable the
+Enabling "Arm at startup" is a deliberate decision: with no VPN integration
+the first check can only succeed if the expected IP is already the real one.
+If it is not, the machine is offline until you run `steadipiectl disarm`. A
+wrong expected IP keeps the machine offline after reboot until you stop the
 service, disarm and fix the configuration. That failure mode is the point of a
-kill switch, but it is sharp; do not enable it on a machine you cannot get a
+kill switch, but it is sharp; do not turn it on for a machine you cannot get a
 console on.
 
 ## Testing policy
@@ -240,9 +265,9 @@ namespace against an existing path).
 
 ## Known limits
 
-- The package installs the systemd unit but does not enable it: until you
-  create `/etc/steadipie/daemon.conf` and enable the service, nothing loads the
-  table at boot and a reboot clears it.
+- On a fresh install the service is enabled and started disarmed: nothing
+  loads the firewall table at boot until you turn on "Arm the kill switch at
+  startup" (or pass `--kill-switch` explicitly in `daemon.conf`).
 - The marked DNS client is intentionally minimal: no cache, no `/etc/hosts`, no
   NSS, TCP only, and it ignores search domains. With systemd-resolved it uses
   `/run/systemd/resolve/resolv.conf` because the 127.0.0.53 stub forwards over

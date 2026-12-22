@@ -34,11 +34,13 @@ systemctl disable steadipie.service   # until your config is fixed
 A clean `systemctl stop` already disarms unless "block on stop" is enabled;
 running `disarm` afterwards is always safe and also covers a crashed daemon.
 
-The daemon refuses `--kill-switch` without `--expect-ip`; create or check
-`/etc/steadipie/daemon.conf` (`MW_DAEMON_ARGS`, see the README Install section)
-for a stale expected IP,
-pinned endpoint or endpoint URL, fix it, then re-enable. Full logs:
-`journalctl -u steadipie.service` and `/var/log/steadipie/events.log`.
+The packaged service starts disarmed unless "Arm the kill switch at startup"
+is on, so a stale setting normally only matters when that setting is enabled.
+The explicit CLI `--kill-switch` still refuses to start without `--expect-ip`;
+check `settings.conf` or `/etc/steadipie/daemon.conf` (`MW_DAEMON_ARGS`) for a
+stale expected IP, pinned endpoint or endpoint URL, fix it, then re-enable.
+Full logs: `journalctl -u steadipie.service` and
+`/var/log/steadipie/events.log`.
 
 ## 2. DNS stopped working after DNS takeover
 
@@ -98,8 +100,16 @@ wins — but prefer `dns-restore` so the daemon's saved state stays consistent.
 
 The app only changes the reported zone, never the clock or NTP. Restore
 the original zone from the window's Timezone screen (“Restore original”),
-or with the OS tool — the original zone is shown in the UI and in
-`timedatectl` history is *not* kept, so copy it from the window first:
+or with the local recovery command (also run by package `prerm`):
+
+```
+steadipiectl tz-restore [--config PATH]
+```
+
+It reads the saved `tz_original` from `/var/lib/steadipie/settings.conf` and
+restores it with `timedatectl`; with no saved applied zone it is a safe no-op.
+The original zone is shown in the UI and in `timedatectl` history is *not*
+kept, so as a last resort copy it from the window first:
 
 ```
 timedatectl set-timezone <original-zone-from-the-UI>
@@ -161,7 +171,9 @@ steadipiectl dns-restore
 rm -rf /var/lib/steadipie /var/log/steadipie /etc/steadipie /run/steadipie
 ```
 
-Then remove the package (`dpkg -r steadipie`) or the files your install
-prefix holds. The encrypted site history lives under the state directory
-above; deleting it is irreversible — use the UI's export first if you need
-it.
+Then remove the package (`sudo apt remove steadipie` / `dpkg -r steadipie`);
+its `prerm` stops the service, disarms, restores DNS and timezone, and keeps
+state on remove. Use `sudo apt purge steadipie` (`dpkg --purge steadipie`) to
+delete `/var/lib/steadipie`, `/var/log/steadipie` and generated `users.conf`
+as well. The encrypted site history lives under the state directory above;
+deleting it is irreversible — use the UI's export first if you need it.

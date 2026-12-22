@@ -49,13 +49,15 @@ ctest --test-dir build --output-on-failure
 ./build/steadipie
 ```
 
-> The daemon refuses `--kill-switch` without `--expect-ip`. Starting it without
-> `--kill-switch` means no firewall backend is opened, so kill-switch actions
-> cannot arm until you restart it with the flag once you know the IP.
-> `--pin` entries are optional and recommended for VPN reconnect. Pick your own
-> IP-check endpoints in **Settings → Network** on first run
-> ([why](docs/IP_ENDPOINTS.md)) — by default the app contacts nothing; the UI
-> exposes the same settings.
+> The daemon refuses `--kill-switch` without `--expect-ip` on the explicit CLI
+> path. Without `--kill-switch` it starts disarmed but still opens the firewall
+> backend, so the UI can arm it live; the packaged service starts disarmed by
+> default and uses the persisted **Arm the kill switch at startup** setting
+> (Settings → Kill switch, off by default, TD4). `--pin` entries are optional
+> and recommended for VPN reconnect. Pick your own IP-check endpoints in
+> **Settings → Network** on first run ([why](docs/IP_ENDPOINTS.md)) — by
+> default the app contacts nothing; the UI shows a first-run screen with a
+> direct path to those settings.
 
 ## Install
 
@@ -66,41 +68,45 @@ sudo cmake --install build-pkg        # or: (cd build-pkg && cpack -G DEB)
 ```
 
 Installs the binaries to `/usr/bin` (native host in `/usr/libexec`), the
-systemd unit to `/usr/lib/systemd/system` (**not enabled for you** — enable
-it deliberately), browser-extension manifests for Firefox, Google Chrome
-and Chromium (Brave users copy the Chromium manifest per-user; see the
-[recovery guide](docs/RECOVERY.md)), the unpacked extension under
-`/usr/share/steadipie/extension/`, a desktop menu entry and icon under
+systemd unit to `/usr/lib/systemd/system`, browser-extension manifests for
+Firefox, Google Chrome and Chromium (Brave users copy the Chromium manifest
+per-user; see the [recovery guide](docs/RECOVERY.md)), the unpacked extension
+under `/usr/share/steadipie/extension/`, a desktop menu entry and icon under
 `/usr/share/applications` and `/usr/share/icons/hicolor/scalable/apps`, a
 logrotate snippet in `/etc/logrotate.d/steadipie`, and the docs under
 `/usr/share/doc/steadipie/`. No AppImage yet.
 
-Before enabling the service, authorize your user for the daemon socket:
-copy `/etc/steadipie/users.conf.example` to `/etc/steadipie/users.conf`,
-add your uid (`id -u`), keep the file root-owned and not group/world-
-writable. No socket group membership is needed: the daemon socket is
-reachable by any local user and the uid allow-list is checked on every
-connection before parsing. Restart the service after changing `users.conf`
-— it is read once at startup.
+The package's `postinst` adds the installing user (`SUDO_USER`, or
+`PKEXEC_UID` under pkexec; otherwise it prints the exact commands) to
+`/etc/steadipie/users.conf` as a root-owned file that is not group/world
+writable, then reloads systemd, enables the service and starts it. The
+daemon starts **disarmed** by default (TD4): a fresh install has no firewall
+rules loaded and does not exit for missing configuration. No socket group
+membership is needed: the socket is reachable by any local user and the uid
+allow-list is checked on every connection before parsing. After editing
+`users.conf` manually, restart the service — it is read once at startup.
 
-The unit always passes `--kill-switch` and reads `MW_DAEMON_ARGS` from
-`/etc/steadipie/daemon.conf`. Create that file (root-owned) before enabling,
-using your real expected IP and VPN endpoint — a wrong expected IP leaves the
-machine offline until `steadipiectl disarm`:
+Open **SteadiPie** from the desktop menu: it connects with no flags and shows
+the **first-run screen** until you configure at least one IP-check endpoint
+(Settings -> Network; other tabs stay available). Add HTTPS endpoints or use
+the suggested list, and set your expected IP/pins in Settings -> Kill switch.
+Turn on **Arm the kill switch at startup** only when you want the service to
+arm and block at boot (a wrong expected IP leaves the machine offline until
+`steadipiectl disarm`). If you need extra static daemon flags, an optional
+root-owned `/etc/steadipie/daemon.conf` supplies `MW_DAEMON_ARGS`:
 
 ```
-MW_DAEMON_ARGS=--endpoint https://your-ip-echo.example/ --expect-ip 203.0.113.10 --pin 203.0.113.10:51820
+MW_DAEMON_ARGS=--endpoint https://your-ip-echo.example/
 ```
 
-Then enable and start it deliberately:
-
-```bash
-sudo systemctl enable --now steadipie.service
-```
-
-A clean `systemctl stop` removes the firewall rules unless "block on stop" is
-enabled (CLI `--block-on-stop`, or Settings -> Kill switch); `systemctl
-restart` and a crash keep them. See [docs/SHUTDOWN.md](docs/SHUTDOWN.md).
+The UI never elevates privileges; if the service is not running the
+dashboard shows the exact start command (`systemctl start steadipie.service`)
+with a copy button. A clean `systemctl stop` removes the firewall rules
+unless "block on stop" is enabled (CLI `--block-on-stop`, or Settings ->
+Kill switch); `systemctl restart` and a crash keep them. `prerm` stops the
+service, disarms, and restores DNS/timezone; `postrm` removes state only on
+purge. See [docs/SHUTDOWN.md](docs/SHUTDOWN.md) and
+[docs/INSTALL_TEST.md](docs/INSTALL_TEST.md).
 
 ---
 

@@ -186,7 +186,7 @@ Defined by `TestPhase.md` (process authority for this phase). Reports go to `bug
 | D4   | Settings matrix                                                         | confirmed   |
 | D5   | Truth check                                                             | confirmed   |
 | D6   | Error propagation                                                       | confirmed   |
-| D7   | Install wiring (`.deb`)                                                 | pending     |
+| D7   | Install wiring (`.deb`)                                                 | confirmed   |
 | D8   | Shutdown and crash semantics                                            | confirmed   |
 | D9   | Diagnostics (`doctor`, Health panel)                                    | confirmed   |
 | D10  | Final acceptance run                                                    | pending     |

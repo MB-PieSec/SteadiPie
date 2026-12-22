@@ -132,6 +132,13 @@ static void fake_child(const char *path, const fake_opts *opts,
                          "{\"id\":%llu,\"ok\":1,\"theme\":1,\"accent\":2,"
                          "\"reduce_motion\":0}",
                          (unsigned long long)id);
+        } else if (cmd && strcmp(cmd, "settings") == 0) {
+            n = snprintf(reply, sizeof reply,
+                         "{\"id\":%llu,\"ok\":1,\"interval\":30,"
+                         "\"endpoint_count\":1,"
+                         "\"endpoint0\":\"https://ip.example/check\","
+                         "\"interfaces\":\"\"}",
+                         (unsigned long long)id);
         } else if (cmd && strcmp(cmd, "history-status") == 0) {
             if (opts->fail_history)
                 n = snprintf(reply, sizeof reply,
@@ -478,7 +485,8 @@ int main(void)
     CHECK(d.daemon_pid == 3333 && near(d.last_updated, 13.0));
     CHECK(strcmp(mw_json_str(&d.status, MW_IPC_F_KILLSWITCH), "armed-ok") == 0);
     CHECK(strstr(d.events, "event-three") != NULL);
-    CHECK(d.settings.ok == 0 && d.settings.loaded == 0 &&
+    CHECK(d.settings.ok == 1 && d.settings.endpoint_count == 1 &&
+          d.settings.loaded == 0 &&
           d.reconnect.ok == 0 && d.reconnect.loaded == 0);
     stop_fake(&fake);
 

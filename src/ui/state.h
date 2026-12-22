@@ -24,6 +24,7 @@
 typedef struct settings_state {
     char endpoints[MW_ENDPOINT_MAX][MW_ENDPOINT_URL_MAX];
     double interval;
+    int endpoint_count; /* daemon's configured count (first-run screen) */
     int section; /* selected Settings tab: 0 kill switch, 1 DNS, 2 Network,
                   * 3 Appearance, 4 Timezone, 5 Reconnect */
     char interfaces[MW_JSON_STR_MAX];
@@ -55,6 +56,7 @@ typedef struct kill_switch_settings_state {
     int ok;
     int loaded;
     int enabled;
+    int arm_at_startup;
     int block_on_stop;
     char expected[MW_IPC_EXPECTED_IP_MAX];
     char pins[MW_NFT_MAX_PINS][MW_IPC_PIN_TEXT_MAX];

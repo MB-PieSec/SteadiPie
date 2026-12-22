@@ -221,6 +221,9 @@ static const msg_fix message_fixes[] = {
     { "invalid stop setting",
       "The block-on-stop setting is invalid.",
       "Toggle block-on-stop again and save." },
+    { "invalid startup setting",
+      "The arm-at-startup setting is invalid.",
+      "Toggle arm-at-startup again and save." },
     { "invalid kill switch settings",
       "The kill-switch settings are invalid.",
       "Recheck the expected IP, pins, limits and save again." },
@@ -1162,14 +1165,16 @@ int read_settings(const char *socket_path, settings_state *settings,
     tmp = *settings;
     if (!copy_text(tmp.interfaces, sizeof tmp.interfaces, value))
         return 0;
+    if (!mw_json_uint(&parsed, MW_IPC_F_ENDPOINT_COUNT, &count) ||
+        count > MW_ENDPOINT_MAX)
+        return 0;
+    tmp.endpoint_count = (int)count;
     if (!load_form) {
         *settings = tmp;
         return 1;
     }
     if (!mw_json_uint(&parsed, MW_IPC_F_INTERVAL, &interval) ||
-        interval < MW_POLL_MIN_S || interval > MW_POLL_MAX_S ||
-        !mw_json_uint(&parsed, MW_IPC_F_ENDPOINT_COUNT, &count) ||
-        count > MW_ENDPOINT_MAX)
+        interval < MW_POLL_MIN_S || interval > MW_POLL_MAX_S)
         return 0;
     tmp.interval = (double)interval;
     for (i = 0; i < MW_ENDPOINT_MAX; i++) {
@@ -1237,6 +1242,12 @@ int save_settings(const char *socket_path,
     return send_control(socket_path, request, 40);
 }
 
+int first_run_needed(const dashboard_state *d)
+{
+    return d && d->connected && d->settings.ok &&
+           d->settings.endpoint_count == 0;
+}
+
 int exempted(const kill_switch_settings_state *settings,
              const char *name)
 {
@@ -1281,7 +1292,7 @@ int read_kill_switch_settings(const char *socket_path,
     mw_json_obj parsed;
     kill_switch_settings_state tmp;
     uint64_t enabled, allow_lan, allow_ipv6, count, auto_resume, i;
-    uint64_t exempt_count, block_on_stop;
+    uint64_t exempt_count, block_on_stop, arm_at_startup;
     const char *value;
 
     if (!settings)
@@ -1304,6 +1315,12 @@ int read_kill_switch_settings(const char *socket_path,
         block_on_stop = 0;
     if (block_on_stop > 1)
         return 0;
+    if (mw_json_str(&parsed, MW_IPC_F_ARM_AT_STARTUP) != NULL)
+        return 0;
+    if (!mw_json_uint(&parsed, MW_IPC_F_ARM_AT_STARTUP, &arm_at_startup))
+        arm_at_startup = 0;
+    if (arm_at_startup > 1)
+        return 0;
     if (!load_form) {
         settings->ok = 1;
         return 1;
@@ -1311,6 +1328,7 @@ int read_kill_switch_settings(const char *socket_path,
     tmp = *settings;
     tmp.ok = 1;
     tmp.enabled = (int)enabled;
+    tmp.arm_at_startup = (int)arm_at_startup;
     tmp.block_on_stop = (int)block_on_stop;
     tmp.allow_lan = (int)allow_lan;
     tmp.allow_ipv6_tunnel = (int)allow_ipv6;
@@ -1375,10 +1393,12 @@ int write_kill_switch_settings(const char *socket_path,
     n = snprintf(request, sizeof request,
                  "{\"" MW_IPC_F_ID "\":41,\"" MW_IPC_F_CMD "\":\"" MW_IPC_CMD_SET_KILL_SWITCH "\","
                  "\"" MW_IPC_F_ENABLED "\":%d,\"" MW_IPC_F_EXPECTED "\":\"%s\","
+                 "\"" MW_IPC_F_ARM_AT_STARTUP "\":%d,"
                  "\"" MW_IPC_F_ALLOW_LAN "\":%d,\"" MW_IPC_F_ALLOW_IPV6_TUNNEL "\":%d,"
                  "\"" MW_IPC_F_BLOCK_ON_STOP "\":%d,"
                  "\"" MW_IPC_F_PIN_COUNT "\":%zu,\"" MW_IPC_F_EXEMPT_COUNT "\":%zu,\"" MW_IPC_F_AUTO_RESUME "\":%d",
                  settings->enabled, settings->expected,
+                 settings->arm_at_startup ? 1 : 0,
                  settings->allow_lan, settings->allow_ipv6_tunnel,
                  settings->block_on_stop ? 1 : 0,
                  settings->pin_count, settings->exempt_count,

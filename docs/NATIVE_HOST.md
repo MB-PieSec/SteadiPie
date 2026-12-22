@@ -60,11 +60,27 @@ installed binary:
 - Brave: `~/.config/BraveSoftware/Brave-Browser/NativeMessagingHosts/<slug>_native_host.json`
 - Firefox: `~/.mozilla/native-messaging-hosts/<slug>_native_host.json`
 
-The Chromium extension manifest carries a fixed public `key`; the extension
-ID is derived from that key's SHA-256 and the same ID is placed in the
-Chromium native manifest's `allowed_origins` (BUG-076). The Firefox id is
-the fixed `<slug>@example.invalid` gecko id. A mismatch fails closed: the
-browser refuses the connection rather than talking to the wrong host.
+The Chromium extension manifest carries a fixed public `key` (base64 DER
+subjectPublicKeyInfo, CMake variable `MW_CHROMIUM_EXTENSION_KEY`); the
+extension ID is derived from it and the same ID is placed in the Chromium
+native manifest's `allowed_origins` (BUG-076):
+
+1. base64-decode the manifest `key`;
+2. compute SHA-256 of those DER bytes;
+3. take the first 16 digest bytes;
+4. map each nibble (0–15) to the letter `a`–`p` (two letters per byte), giving
+   the 32-character extension id.
+
+The fixed key in this tree yields
+`jfbgmpoggldmpjceelikdnagcblcinhj` (CMake `MW_CHROMIUM_EXTENSION_ID`).
+`tests/test_packaging.py` recomputes the id independently from the generated
+manifest's `key` and verifies both the build-tree and packaged Chrome/Chromium
+manifests, and verifies every manifest's `path` resolves to the installed
+executable helper (`/usr/libexec/<slug>-native-host` for the `/usr` package
+build). Changing the key requires updating the derived id and manifest in the
+same change. The Firefox id is the fixed `<slug>@example.invalid` gecko id.
+A mismatch fails closed: the browser refuses the connection rather than
+talking to the wrong host.
 
 ## Limits (honest)
 

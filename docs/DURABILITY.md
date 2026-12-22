@@ -73,11 +73,13 @@ unterminated newest line.
 
 ## Known limits
 
-- An **existing** corrupt/unreadable/empty `settings.conf` with no `--expect-ip`
-  now starts fail-closed in INIT with blocking rules and an empty expected IP
-  (BUG-152). A **missing** settings file and no `--expect-ip` still exits with
-  `--kill-switch needs --expect-ip`; the packaged unit supplies the expected
-  IP via `/etc/<slug>/daemon.conf` `MW_DAEMON_ARGS` (D7).
+- An **existing** corrupt/unreadable/empty `settings.conf` with no
+  `--expect-ip` now starts fail-closed in INIT with blocking rules and an empty
+  expected IP (BUG-152). A **missing** settings file and no `--expect-ip`
+  starts disarmed in the packaged service (TD4); the explicit CLI
+  `--kill-switch` without `--expect-ip` still exits with
+  `--kill-switch needs --expect-ip`. An existing corrupt config also starts
+  fail-closed without `--kill-switch` (D7).
 - Stale `.tmp.<nonce>` files left by `SIGKILL` are ignored but not swept.
   Atomic temp names are random without a PID, so automatic sweeping would risk
   deleting a concurrent writer's temp file.

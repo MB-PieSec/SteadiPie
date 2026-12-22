@@ -1,4 +1,5 @@
 #include "fw_internal.h"
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -95,9 +96,34 @@ static mw_err mock_clear(void *ctx)
 static mw_err mock_armed(const void *ctx, int *out)
 {
     const struct mock_ctx *m = ctx;
+    const char *state_path = getenv("MW_FW_MOCK_STATE_FILE");
 
     if (mock_fail_requested())
         return MW_ERR_IO;
+    /* D7 crash-restart tests use the state dump as the surviving installed
+     * ruleset across processes: nonempty content means a product table is
+     * still present (empty/missing means cleared/none). */
+    if (state_path && state_path[0] != '\0') {
+        FILE *fp = fopen(state_path, "r");
+        int c;
+
+        if (!fp) {
+            if (errno == ENOENT) {
+                *out = m->armed;
+                return MW_OK;
+            }
+            return MW_ERR_IO;
+        }
+        c = fgetc(fp);
+        if (ferror(fp)) {
+            (void)fclose(fp);
+            return MW_ERR_IO;
+        }
+        if (fclose(fp) != 0)
+            return MW_ERR_IO;
+        *out = c != EOF ? 1 : 0;
+        return MW_OK;
+    }
     *out = m->armed;
     return MW_OK;
 }

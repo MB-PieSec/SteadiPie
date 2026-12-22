@@ -46,31 +46,60 @@ def main():
     check(unit_path.exists(), f"generated unit missing: {unit_path}")
     unit = unit_path.read_text() if unit_path.exists() else ""
 
-    # BUG-073: MW_DAEMON_ARGS must survive configure_file (@ONLY) and use
-    # the unbraced systemd form so it word-splits into separate argv words.
-    check(re.search(r"^ExecStart=.*--kill-switch \$MW_DAEMON_ARGS$",
+    # BUG-073/D7: MW_DAEMON_ARGS must survive configure_file (@ONLY), use the
+    # unbraced systemd form so it word-splits into argv words, and the unit
+    # must NOT hardcode --kill-switch: fresh service starts are disarmed by
+    # default (TD4); arm-at-startup is the persisted ks_arm_at_startup setting.
+    check(re.search(r"^ExecStart=.*daemon \$MW_DAEMON_ARGS$",
                     unit, re.M) is not None,
           "unit ExecStart must retain unbraced $MW_DAEMON_ARGS")
-    check("--kill-switch ${" not in unit,
+    check("--kill-switch" not in re.search(r"^ExecStart=.*$", unit, re.M).group(0)
+          if re.search(r"^ExecStart=.*$", unit, re.M) else False,
+          "unit ExecStart must not hardcode --kill-switch (default disarmed)")
+    check("${" not in re.search(r"^ExecStart=.*$", unit, re.M).group(0)
+          if re.search(r"^ExecStart=.*$", unit, re.M) else False,
           "unit ExecStart must not contain braced ${MW_DAEMON_ARGS}")
     check("ExecStart=" in unit and "--kill-switch \n" not in unit
-          and not unit.rstrip().endswith("--kill-switch"),
-          "unit ExecStart must not end at bare --kill-switch")
+          and not unit.rstrip().endswith("daemon"),
+          "unit ExecStart must not end at the daemon path")
 
-    # BUG-074: the daemon must be able to write its state directory and
-    # the /etc files DNS takeover edits under the sandbox. Directive-line
-    # regexes, so a comment mentioning the value cannot satisfy them.
-    check(re.search(r"^StateDirectory=steadipie$", unit, re.M) is not None,
-          "unit must declare StateDirectory=steadipie")
-    check(re.search(r"^ProtectSystem=full$", unit, re.M) is not None,
-          "unit must declare ProtectSystem=full (approved tradeoff)")
-    check(re.search(r"^NoNewPrivileges=yes$", unit, re.M) is not None,
-          "unit must declare NoNewPrivileges=yes")
+    # BUG-074/D7: sandbox + directory provisioning and watchdog/restart policy.
+    for line in ("StateDirectory=steadipie", "StateDirectoryMode=0700",
+                 "RuntimeDirectory=steadipie", "RuntimeDirectoryMode=0755",
+                 "ConfigurationDirectory=steadipie",
+                 "ConfigurationDirectoryMode=0755",
+                 "ProtectSystem=full", "ProtectHome=yes", "PrivateTmp=yes",
+                 "NoNewPrivileges=yes"):
+        check(re.search(r"^" + re.escape(line) + r"$", unit, re.M) is not None,
+              f"unit must declare {line}")
+    check(re.search(r"^ProtectControlGroups=yes$", unit, re.M) is None,
+          "unit must not set ProtectControlGroups=yes (cgroup tree)")
+    check(re.search(r"^Restart=on-failure$", unit, re.M) is not None,
+          "unit must declare Restart=on-failure")
+    check(re.search(r"^WatchdogSec=[0-9]+$", unit, re.M) is not None,
+          "unit must declare WatchdogSec for hung daemon restarts")
+    check(re.search(r"^NotifyAccess=main$", unit, re.M) is not None and
+          re.search(r"^Type=notify$", unit, re.M) is not None,
+          "unit must use Type=notify with NotifyAccess=main")
+    for line in ("ProtectKernelTunables=yes", "ProtectKernelModules=yes",
+                 "ProtectKernelLogs=yes", "ProtectClock=yes",
+                 "RestrictRealtime=yes", "LockPersonality=yes",
+                 "MemoryDenyWriteExecute=yes"):
+        check(re.search(r"^" + re.escape(line) + r"$", unit, re.M) is not None,
+              f"unit must declare {line}")
+    check(re.search(r"^ProtectSystem=strict$", unit, re.M) is None,
+          "unit must not use ProtectSystem=strict (/etc writable)")
+    check(re.search(r"^PrivateNetwork=yes$", unit, re.M) is None,
+          "unit must not isolate network (nft/DNS/netlink)")
     m = re.search(r"^CapabilityBoundingSet=(.*)$", unit, re.M)
     caps = sorted(m.group(1).split()) if m else []
     check(caps == ["CAP_CHOWN", "CAP_NET_ADMIN", "CAP_NET_BIND_SERVICE"],
           "unit CapabilityBoundingSet must be exactly CAP_NET_ADMIN,"
           " CAP_NET_BIND_SERVICE and CAP_CHOWN, got " + repr(caps))
+    m = re.search(r"^RestrictAddressFamilies=(.*)$", unit, re.M)
+    afs = sorted(m.group(1).split()) if m else []
+    check(afs == ["AF_INET", "AF_INET6", "AF_NETLINK", "AF_UNIX"],
+          "unit RestrictAddressFamilies must allow UNIX/INET/INET6/NETLINK")
 
     # BUG-109 (supersedes the BUG-021 group gate): any local user may reach
     # the socket; SO_PEERCRED + users.conf is the sole authorization gate.
@@ -79,20 +108,29 @@ def main():
     check("RuntimeDirectoryMode=0755" in unit,
           "unit RuntimeDirectoryMode must be 0755 (reachable, not writable)")
 
-    # BUG-075: DEB metadata must declare runtime dependencies.
+    # BUG-075/D7: DEB metadata must declare runtime dependencies derived from
+    # the linked libraries plus nftables and systemd, sensible Recommends,
+    # and the config files must be conffiles.
     cpack_path = build / "CPackConfig.cmake"
     check(cpack_path.exists(), f"CPackConfig missing: {cpack_path}")
     cpack = cpack_path.read_text() if cpack_path.exists() else ""
     for lib in ("libcurl4", "libssl3", "libsodium23", "libmaxminddb0",
-                "libx11-6"):
-        check(f"CPACK_DEBIAN_PACKAGE_DEPENDS" in cpack and lib in cpack,
+                "libx11-6", "nftables", "systemd"):
+        check("CPACK_DEBIAN_PACKAGE_DEPENDS" in cpack and lib in cpack,
               f"CPack DEB Depends must include {lib}")
+    check("CPACK_DEBIAN_PACKAGE_RECOMMENDS" in cpack and
+          "ca-certificates" in cpack and "logrotate" in cpack,
+          "CPack DEB Recommends must include ca-certificates and logrotate")
     check('CPACK_DEBIAN_PACKAGE_SECTION "net"' in cpack,
           "CPack DEB Section must be net")
+    check("prerm" in cpack.split("CPACK_DEBIAN_PACKAGE_CONTROL_EXTRA", 1)[-1]
+          and "postrm" in cpack.split("CPACK_DEBIAN_PACKAGE_CONTROL_EXTRA", 1)[-1]
+          and "conffiles" in cpack.split("CPACK_DEBIAN_PACKAGE_CONTROL_EXTRA", 1)[-1],
+          "CPack control archive must include postinst/prerm/postrm/conffiles")
 
-    # BUG-106 (Batch B half): postinst restarts an already-running service; it
-    # must never enable/start a fresh install (installing the package must not
-    # arm anything). BUG-109: no socket group/sysusers step remains.
+    # D7: postinst adds the installing user safely, enables and starts the
+    # service (safe because the daemon starts disarmed), retaining upgrade
+    # reload-before-try-restart. BUG-109: no socket group/sysusers step.
     postinst_path = build / "postinst"
     check(postinst_path.exists(), f"generated postinst missing: {postinst_path}")
     postinst = postinst_path.read_text() if postinst_path.exists() else ""
@@ -100,12 +138,35 @@ def main():
           "postinst must not create a socket group (BUG-109)")
     check(cmd_order(postinst),
           "postinst must daemon-reload before try-restart (upgrade path)")
-    check("systemctl enable" not in postinst
-          and "systemctl start" not in postinst,
-          "postinst must not enable/start the service on install")
-    if postinst_path.exists():
-        mode = postinst_path.stat().st_mode
-        check(mode & 0o111, "generated postinst must be executable")
+    check(re.search(r"^\s*systemctl enable ", postinst, re.M) is not None,
+          "postinst must enable the service")
+    check(re.search(r"^\s*systemctl start ", postinst, re.M) is not None,
+          "postinst must start the service")
+    check("PKEXEC_UID" in postinst and "SUDO_USER" in postinst and
+          "users.conf" in postinst,
+          "postinst must add SUDO_USER/PKEXEC_UID to users.conf safely")
+    for script_name in ("postinst", "prerm", "postrm"):
+        spath = build / script_name
+        check(spath.exists(), f"generated {script_name} missing: {spath}")
+        if spath.exists():
+            mode = spath.stat().st_mode
+            check(mode & 0o111,
+                  f"generated {script_name} must be executable")
+    prerm = (build / "prerm").read_text() if (build / "prerm").exists() else ""
+    postrm = (build / "postrm").read_text() if (build / "postrm").exists() else ""
+    for action in ("disarm", "dns-restore", "tz-restore"):
+        check(action in prerm, f"prerm must invoke {action}")
+    check("systemctl stop" in prerm, "prerm must stop the service")
+    check("systemctl disable" in prerm,
+          "prerm must disable the unit on remove/purge")
+    check('"purge"' in postrm or "purge)" in postrm,
+          "postrm must handle purge")
+    conffiles = (build / "conffiles").read_text() if (build / "conffiles").exists() else ""
+    for path in ("/etc/steadipie/users.conf.example",
+                 "/etc/logrotate.d/steadipie",
+                 "/etc/opt/chrome/native-messaging-hosts/steadipie_native_host.json",
+                 "/etc/chromium/native-messaging-hosts/steadipie_native_host.json"):
+        check(path in conffiles, f"conffiles must list {path}")
 
     repo = pathlib.Path(__file__).resolve().parents[1]
     cmake_text = (repo / "CMakeLists.txt").read_text()
@@ -180,6 +241,7 @@ def main():
                  "--allow-ipv6-tunnel"),
                 ("steadipiectl", ["disarm", flag], "disarm"),
                 ("steadipiectl", ["dns-restore", flag], "dns-restore"),
+                ("steadipiectl", ["tz-restore", flag], "tz-restore"),
                 ("steadipie-run", [flag], "--browser"),
                 ("steadipie-hotkey", [flag], "--combo"),
                 ("steadipie-native-host", [flag], "--socket"),
@@ -237,15 +299,36 @@ def main():
     check(native_chromium_path.exists(),
           f"generated Chromium native manifest missing: "
           f"{native_chromium_path}")
-    if native_chromium_path.exists() and derived_chromium_id:
-        try:
-            nm = json.loads(native_chromium_path.read_text())
-            expected = f"chrome-extension://{derived_chromium_id}/"
-            check(nm.get("allowed_origins") == [expected],
-                  "Chromium native manifest origin must match key-derived id "
-                  f"({nm.get('allowed_origins')} != [{expected}])")
-        except Exception as exc:  # noqa: BLE001
-            check(False, f"Chromium native manifest invalid JSON: {exc}")
+    native_firefox_path = (build / "steadipie-native-host.firefox.json")
+    check(native_firefox_path.exists(),
+          f"generated Firefox native manifest missing: "
+          f"{native_firefox_path}")
+    native_helper = build / "steadipie-native-host"
+    for label, npath in (("Chromium", native_chromium_path),
+                         ("Firefox", native_firefox_path)):
+        if npath.exists():
+            try:
+                nm = json.loads(npath.read_text())
+                path_val = nm.get("path", "")
+                check(path_val.endswith("/libexec/steadipie-native-host") or
+                      path_val.endswith("/lib/steadipie-native-host") or
+                      path_val.endswith("/steadipie-native-host"),
+                      f"{label} native manifest path must name the helper: "
+                      f"{path_val!r}")
+                if native_helper.exists() and path_val:
+                    # The build tree's configured path may use a prefix
+                    # other than this build dir; the packaged deb check
+                    # below validates against the extracted install tree.
+                    check(path_val.startswith("/"),
+                          f"{label} native manifest path must be absolute")
+                if label == "Chromium" and derived_chromium_id:
+                    expected = f"chrome-extension://{derived_chromium_id}/"
+                    check(nm.get("allowed_origins") == [expected],
+                          "Chromium native manifest origin must match "
+                          "key-derived id "
+                          f"({nm.get('allowed_origins')} != [{expected}])")
+            except Exception as exc:  # noqa: BLE001
+                check(False, f"{label} native manifest invalid JSON: {exc}")
 
     # BUG-077: desktop entry and icon.
     desktop_path = build / "steadipie.desktop"
@@ -302,8 +385,17 @@ def main():
               f"dpkg-deb -f must succeed (rc={out.returncode})")
         check("Depends:" in out.stdout and "libcurl4" in out.stdout
               and "libsodium23" in out.stdout
-              and "libmaxminddb0" in out.stdout,
-              "deb Depends must declare the runtime libraries")
+              and "libmaxminddb0" in out.stdout
+              and "libssl3" in out.stdout
+              and "libx11-6" in out.stdout
+              and "nftables" in out.stdout
+              and "systemd" in out.stdout,
+              "deb Depends must declare runtime libraries, nftables, systemd")
+        check(re.search(r"^Recommends: .*ca-certificates", out.stdout, re.M)
+              is not None and
+              re.search(r"^Recommends: .*logrotate", out.stdout, re.M)
+              is not None,
+              "deb Recommends must include ca-certificates and logrotate")
         check(re.search(r"^Section: net$", out.stdout, re.M) is not None,
               "deb Section must be net")
         check(re.search(r"^Maintainer: .+ <[^>]+>$", out.stdout, re.M)
@@ -315,20 +407,36 @@ def main():
                                  capture_output=True, text=True)
             check(ext.returncode == 0,
                   f"dpkg-deb -e must succeed (rc={ext.returncode})")
-            packaged = ctl / "postinst"
-            check(packaged.exists(),
-                  "deb control archive must contain postinst")
-            if packaged.exists():
-                check(packaged.stat().st_mode & 0o111,
-                      "packaged postinst must be executable")
+            for name in ("postinst", "prerm", "postrm"):
+                packaged = ctl / name
+                check(packaged.exists(),
+                      f"deb control archive must contain {name}")
+                if packaged.exists():
+                    check(packaged.stat().st_mode & 0o111,
+                          f"packaged {name} must be executable")
+                    check(packaged.read_text() ==
+                          (build / name).read_text(),
+                          f"packaged {name} must match generated {name}")
+            pkg_postinst = ctl / "postinst"
+            if pkg_postinst.exists():
                 # BUG-117: the shipped script itself, not just the
                 # generated copy in the build tree, must carry the
                 # ordered upgrade commands.
-                pkg_text = packaged.read_text()
+                pkg_text = pkg_postinst.read_text()
                 check(cmd_order(pkg_text),
                       "packaged postinst must daemon-reload before try-restart")
-                check(pkg_text == postinst,
-                      "packaged postinst must match generated postinst")
+            pkg_conffiles = ctl / "conffiles"
+            check(pkg_conffiles.exists(),
+                  "deb control archive must contain conffiles")
+            if pkg_conffiles.exists():
+                ct = pkg_conffiles.read_text()
+                for path in ("/etc/steadipie/users.conf.example",
+                             "/etc/logrotate.d/steadipie",
+                             "/etc/opt/chrome/native-messaging-hosts/"
+                             "steadipie_native_host.json",
+                             "/etc/chromium/native-messaging-hosts/"
+                             "steadipie_native_host.json"):
+                    check(path in ct, f"conffiles must list {path}")
         listing = subprocess.run(["dpkg-deb", "-c", deb], capture_output=True,
                                  text=True)
         check(listing.returncode == 0,
@@ -359,13 +467,21 @@ def main():
             check(chrome is not None and chromium is not None and
                   firefox is not None,
                   "deb must contain Chrome, Chromium and Firefox native manifests")
-            for label, path in (("Chrome", chrome), ("Chromium", chromium)):
-                if path is not None and derived_chromium_id:
+            for label, path in (("Chrome", chrome), ("Chromium", chromium),
+                                ("Firefox", firefox)):
+                if path is not None:
                     try:
                         data = json.loads(path.read_text())
-                        expected = f"chrome-extension://{derived_chromium_id}/"
-                        check(data.get("allowed_origins") == [expected],
-                              f"packaged {label} native manifest origin mismatch")
+                        helper_path = root / str(data.get("path", "")).lstrip("/")
+                        check(helper_path.is_file() and
+                              os.access(helper_path, os.X_OK),
+                              f"packaged {label} native manifest path must "
+                              f"point at installed executable helper "
+                              f"({data.get('path')!r})")
+                        if label in ("Chrome", "Chromium") and derived_chromium_id:
+                            expected = f"chrome-extension://{derived_chromium_id}/"
+                            check(data.get("allowed_origins") == [expected],
+                                  f"packaged {label} native manifest origin mismatch")
                     except Exception as exc:  # noqa: BLE001
                         check(False, f"packaged {label} manifest invalid: {exc}")
             dlist = list(root.rglob("steadipie.desktop"))

@@ -73,6 +73,7 @@ static void fill_settings(dashboard_state *d)
     d->settings.ok = 1;
     d->settings.loaded = 1;
     d->settings.interval = 30;
+    d->settings.endpoint_count = 1;
     (void)snprintf(d->settings.endpoints[0], sizeof d->settings.endpoints[0],
                    "%s", "https://check.example.org/ip/{ip}");
     (void)snprintf(d->settings.interfaces, sizeof d->settings.interfaces,

@@ -17,6 +17,7 @@ set(CMAKE_C_EXTENSIONS OFF)
 if(NOT WIN32)
     find_package(CURL REQUIRED)
     find_package(OpenSSL 3.0 REQUIRED COMPONENTS SSL)
+    find_package(Threads REQUIRED)
 endif()
 
 # Offline geo reads a MaxMind DB file the user supplies. libmaxminddb
@@ -98,6 +99,7 @@ add_library(mw_common STATIC
     src/common/json.c
     src/common/eventlog.c
     src/common/http.c
+    src/common/heartbeat.c
     src/common/tls.c
     src/daemon/ipc_linux.c
     src/net/netmon_linux.c
@@ -139,8 +141,8 @@ target_include_directories(mw_common
         ${MW_MAXMINDDB_INCLUDE}
         ${MW_SODIUM_INCLUDE}
 )
-target_link_libraries(mw_common PRIVATE mw_hardening CURL::libcurl
-    OpenSSL::SSL OpenSSL::Crypto ${MW_MAXMINDDB_LIBRARY}
+target_link_libraries(mw_common PRIVATE mw_hardening Threads::Threads
+    CURL::libcurl OpenSSL::SSL OpenSSL::Crypto ${MW_MAXMINDDB_LIBRARY}
     ${MW_SODIUM_LIBRARY})
 
 endif()
@@ -327,6 +329,18 @@ configure_file(
     ${CMAKE_BINARY_DIR}/postinst
     @ONLY)
 configure_file(
+    packaging/debian/prerm.in
+    ${CMAKE_BINARY_DIR}/prerm
+    @ONLY)
+configure_file(
+    packaging/debian/postrm.in
+    ${CMAKE_BINARY_DIR}/postrm
+    @ONLY)
+configure_file(
+    packaging/debian/conffiles.in
+    ${CMAKE_BINARY_DIR}/conffiles
+    @ONLY)
+configure_file(
     packaging/desktop/application.desktop.in
     ${CMAKE_BINARY_DIR}/${MW_PRODUCT_SLUG}.desktop
     @ONLY)
@@ -335,11 +349,13 @@ configure_file(
     ${CMAKE_BINARY_DIR}/${MW_PRODUCT_SLUG}.logrotate
     @ONLY)
 # Maintainer scripts must be executable in the control archive.
-execute_process(COMMAND chmod 0755 ${CMAKE_BINARY_DIR}/postinst
-                RESULT_VARIABLE MW_POSTINST_CHMOD)
-if(NOT MW_POSTINST_CHMOD EQUAL 0)
-    message(FATAL_ERROR "cannot chmod generated postinst")
-endif()
+foreach(_mw_script postinst prerm postrm)
+    execute_process(COMMAND chmod 0755 ${CMAKE_BINARY_DIR}/${_mw_script}
+                    RESULT_VARIABLE MW_POSTINST_CHMOD)
+    if(NOT MW_POSTINST_CHMOD EQUAL 0)
+        message(FATAL_ERROR "cannot chmod generated ${_mw_script}")
+    endif()
+endforeach()
 
 # Browser extension (Tier 3, M10+): templates are configured with @ONLY so
 # branding placeholders and JS template literals survive into per-browser
@@ -498,7 +514,7 @@ install(DIRECTORY ${CMAKE_BINARY_DIR}/extension/chromium/
         DESTINATION ${CMAKE_INSTALL_DATADIR}/${MW_PRODUCT_SLUG}/extension/chromium)
 install(DIRECTORY ${CMAKE_BINARY_DIR}/extension/firefox/
         DESTINATION ${CMAKE_INSTALL_DATADIR}/${MW_PRODUCT_SLUG}/extension/firefox)
-install(FILES README.md docs/RECOVERY.md docs/SHUTDOWN.md docs/THREAT_MODEL.md docs/WINDOWS.md
+install(FILES README.md docs/RECOVERY.md docs/SHUTDOWN.md docs/INSTALL_TEST.md docs/THREAT_MODEL.md docs/WINDOWS.md
         DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/${MW_PRODUCT_SLUG})
 
 # CPack: `cpack -G DEB` (Debian installer) from a build configured with
@@ -510,13 +526,97 @@ set(CPACK_PACKAGE_DESCRIPTION_SUMMARY
     "Keeps network identity consistent and leak-free around the current public IP")
 set(CPACK_DEBIAN_PACKAGE_MAINTAINER "${MW_PRODUCT_NAME} contributors <MB-PieSec@gmail.com>")
 set(CPACK_COMPONENTS_ALL Runtime)
+# Keep package file locations consistent with the configure prefix; the
+# documented packaging build uses -DCMAKE_INSTALL_PREFIX=/usr (so paths are
+# /usr/bin, /usr/libexec and /etc as usual).
+set(CPACK_PACKAGING_INSTALL_PREFIX "${CMAKE_INSTALL_PREFIX}")
 set(CPACK_DEB_COMPONENT_INSTALL ON)
 set(CPACK_DEBIAN_RUNTIME_PACKAGE_NAME ${MW_PRODUCT_SLUG})
 set(CPACK_DEBIAN_RUNTIME_PACKAGE_MAINTAINER "${MW_PRODUCT_NAME} contributors <MB-PieSec@gmail.com>")
-set(CPACK_DEBIAN_PACKAGE_DEPENDS
-    "libc6, libcurl4, libssl3, libsodium23, libmaxminddb0, libx11-6")
+
+# Runtime Depends are derived from the libraries CMake actually found for the
+# linked targets, plus the OS tools the packaged service invokes (nftables,
+# systemd). No packaging-time tool dependency; extend this mapping when a new
+# linked library is added.
+function(_mw_deb_pkg_for_lib lib out)
+    if(NOT lib)
+        return()
+    endif()
+    get_filename_component(_name "${lib}" NAME)
+    if(_name MATCHES "^libcurl")
+        set(_pkg "libcurl4")
+    elseif(_name MATCHES "^libssl" OR _name MATCHES "^libcrypto")
+        set(_pkg "libssl3")
+    elseif(_name MATCHES "^libsodium")
+        set(_pkg "libsodium23")
+    elseif(_name MATCHES "^libmaxminddb")
+        set(_pkg "libmaxminddb0")
+    elseif(_name MATCHES "^libX11")
+        set(_pkg "libx11-6")
+    else()
+        message(FATAL_ERROR
+            "no Debian package mapping for linked library ${_name}; "
+            "update _mw_deb_pkg_for_lib in CMakeLists.txt")
+    endif()
+    set(${out} "${_pkg}" PARENT_SCOPE)
+endfunction()
+
+function(_mw_target_lib_location target out)
+    foreach(_prop IMPORTED_LOCATION IMPORTED_LOCATION_RELEASE
+                  IMPORTED_LOCATION_NOCONFIG IMPORTED_LOCATION_DEBUG)
+        get_target_property(_loc ${target} ${_prop})
+        if(_loc AND NOT _loc MATCHES "-NOTFOUND$")
+            set(${out} "${_loc}" PARENT_SCOPE)
+            return()
+        endif()
+    endforeach()
+    set(${out} "" PARENT_SCOPE)
+endfunction()
+
+_mw_target_lib_location(CURL::libcurl MW_DEB_CURL_LIB)
+if(NOT MW_DEB_CURL_LIB AND CURL_LIBRARIES)
+    set(MW_DEB_CURL_LIB "${CURL_LIBRARIES}")
+endif()
+_mw_target_lib_location(OpenSSL::SSL MW_DEB_SSL_LIB)
+_mw_target_lib_location(OpenSSL::Crypto MW_DEB_CRYPTO_LIB)
+if(NOT MW_DEB_SSL_LIB AND OPENSSL_SSL_LIBRARY)
+    set(MW_DEB_SSL_LIB "${OPENSSL_SSL_LIBRARY}")
+endif()
+if(NOT MW_DEB_CRYPTO_LIB AND OPENSSL_CRYPTO_LIBRARY)
+    set(MW_DEB_CRYPTO_LIB "${OPENSSL_CRYPTO_LIBRARY}")
+endif()
+
+set(MW_DEB_LINKED_LIBS
+    "${MW_DEB_CURL_LIB}"
+    "${MW_DEB_SSL_LIB}"
+    "${MW_DEB_CRYPTO_LIB}"
+    "${MW_SODIUM_LIBRARY}"
+    "${MW_MAXMINDDB_LIBRARY}"
+    "${MW_X11_LIBRARY}")
+set(MW_DEB_RUNTIME_PACKAGES "libc6")
+foreach(_lib IN LISTS MW_DEB_LINKED_LIBS)
+    if(_lib)
+        # CURL_LIBRARIES may carry a list; map every path-like entry.
+        set(_entries "${_lib}")
+        foreach(_entry IN LISTS _entries)
+            if(_entry MATCHES "^-" OR _entry MATCHES "^(optimized|debug|general|RELEASE|DEBUG)$")
+                continue()
+            endif()
+            _mw_deb_pkg_for_lib("${_entry}" _pkg)
+            list(APPEND MW_DEB_RUNTIME_PACKAGES "${_pkg}")
+        endforeach()
+    endif()
+endforeach()
+list(REMOVE_DUPLICATES MW_DEB_RUNTIME_PACKAGES)
+list(SORT MW_DEB_RUNTIME_PACKAGES)
+list(APPEND MW_DEB_RUNTIME_PACKAGES nftables systemd)
+string(REPLACE ";" ", " MW_DEB_DEPENDS "${MW_DEB_RUNTIME_PACKAGES}")
+set(CPACK_DEBIAN_PACKAGE_DEPENDS "${MW_DEB_DEPENDS}")
+set(CPACK_DEBIAN_PACKAGE_RECOMMENDS
+    "ca-certificates, logrotate, systemd-resolved | network-manager")
 set(CPACK_DEBIAN_PACKAGE_SECTION "net")
-set(CPACK_DEBIAN_PACKAGE_CONTROL_EXTRA "${CMAKE_BINARY_DIR}/postinst")
+set(CPACK_DEBIAN_PACKAGE_CONTROL_EXTRA
+    "${CMAKE_BINARY_DIR}/postinst;${CMAKE_BINARY_DIR}/prerm;${CMAKE_BINARY_DIR}/postrm;${CMAKE_BINARY_DIR}/conffiles")
 set(CPACK_DEBIAN_FILE_NAME "DEB-DEFAULT")
 set(CPACK_GENERATOR "DEB")
 include(CPack)

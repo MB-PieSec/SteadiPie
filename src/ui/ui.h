@@ -487,6 +487,13 @@ typedef struct ui_strings {
     const char *health_copied_ips;
     const char *health_copy_failed;
     const char *health_no_checks;
+    const char *ks_arm_at_startup;
+    const char *ks_arm_at_startup_hint;
+    const char *first_run_title;
+    const char *first_run_body;
+    const char *first_run_action;
+    const char *first_run_hint;
+    const char *service_start_command;
 } ui_strings;
 
 extern const ui_strings text;

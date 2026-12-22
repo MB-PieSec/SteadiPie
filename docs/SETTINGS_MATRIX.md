@@ -19,16 +19,20 @@ defined in `include/mw/*.h` and enforced in `src/daemon/main.c`.
 - Kill-switch value flags (`--expect-ip`, `--auto-resume`, `--allow-lan`,
   `--allow-ipv6-tunnel`, `--block-on-stop`, `--pin`) beat their matching
   persisted `ks_*` keys; config-only exemptions still load. `--kill-switch`
-  is the required startup gate: without it the kill switch stays off at
-  startup, but persisted `ks_*` values are still loaded for display/save and a
-  save preserves every existing `ks_*` key (including `ks_enabled`). With the
-  gate, persisted `ks_enabled` decides the arm state (absent key defaults to
-  armed). The firewall backend opens whenever the gate is present, even while
-  `ks_enabled=0`, so a later IPC enable can arm without restarting.
+  is an explicit CLI startup-arm override and the required gate for those
+  value flags. With `--kill-switch` given, persisted `ks_enabled` decides the
+  startup arm state (absent key defaults to armed for fail-closed CLI use).
+  Without `--kill-switch`, startup arming is controlled by the persisted
+  **Arm at startup** setting `ks_arm_at_startup` (default off, TD4): a
+  missing/fresh config starts disarmed, `ks_arm_at_startup=1` starts armed
+  (or fail-closed in INIT if it has no valid expected IP), and an existing
+  corrupt/unreadable config starts fail-closed rather than silently dropping
+  protection. The firewall backend is opened even without `--kill-switch` so
+  the UI can arm/disarm live; `ks_enabled` persists the live arm state.
 - Kill-switch form values (`expected`, pins, exemptions, allow flags,
-  auto-resume, block-on-stop) are stored independently of the arm state;
-  `kill-switch-settings` returns them even while disabled, and disabling or
-  saving unrelated settings never clears them.
+  auto-resume, block-on-stop, arm-at-startup) are stored independently of the
+  arm state; `kill-switch-settings` returns them even while disabled, and
+  disabling or saving unrelated settings never clears them.
 - Changes saved over IPC are live immediately and become the next startup
   value for settings not overridden by a flag.
 - `status` returns `flag_overrides` (comma-separated CLI flags) and the UI
@@ -55,7 +59,8 @@ defined in `include/mw/*.h` and enforced in `src/daemon/main.c`.
 | DNS takeover | Settings -> DNS -> Take over system DNS | `dns-settings` / `set-dns`: `takeover`, `requested_takeover` | `dns_takeover`, `nft_cfg.dns_takeover` | `dns_takeover` | `--dns-takeover` | 0 off | 0/1; requires listener and upstream | live transactional; restart | `docs/DNS.md`, `docs/FIREWALL.md` |
 | Reconnect enabled | Settings -> Reconnect -> Enable | `reconnect-settings` / `set-reconnect`: `enabled` | `reconnect.enabled` | `reconnect_enabled` | none | 0 off | 0/1; enabled requires >=1 arg | live; restart | `docs/FIREWALL.md` |
 | Reconnect command | Settings -> Reconnect -> Command (one arg per line) | `reconnect-settings` / `set-reconnect`: `argc`, `argN` | `reconnect.argc/argv[]` | `reconnect_argc`, `reconnect_argN` | none | empty | 0..8 args, each non-empty printable ASCII without quote/backslash, <128 | live; restart | `docs/FIREWALL.md` |
-| Kill switch enabled | Settings -> Kill switch -> Arm kill switch | `kill-switch-settings` / `set-kill-switch`: `enabled` | `ks_enabled`, `ksctl` | `ks_enabled` (read only with `--kill-switch`) | `--kill-switch` startup gate | 0 without `--kill-switch`; 1 when gated and key absent | 0/1; enabling requires valid expected IP and mock/nft backend | live reconfigure; restart | `docs/FIREWALL.md`, `docs/SHUTDOWN.md` |
+| Kill switch enabled | Settings -> Kill switch -> Arm kill switch | `kill-switch-settings` / `set-kill-switch`: `enabled` | `ks_enabled`, `ksctl` | `ks_enabled` (read as startup state only with `--kill-switch`) | `--kill-switch` explicit startup override | 0 disarmed (fresh service/no config); with `--kill-switch` absent key defaults armed | 0/1; enabling requires valid expected IP and mock/nft backend | live reconfigure; restart | `docs/FIREWALL.md`, `docs/SHUTDOWN.md` |
+| Arm kill switch at startup | Settings -> Kill switch -> Arm the kill switch at startup | `kill-switch-settings` / `set-kill-switch`: `arm_at_startup` | `arm_at_startup` | `ks_arm_at_startup` | none (`--kill-switch` overrides startup arming) | 0 off (TD4) | 0/1 | restart (next service start; missing config starts disarmed, corrupt config fails closed) | `docs/SHUTDOWN.md`, `docs/FIREWALL.md` |
 | Kill switch expected IP | Settings -> Kill switch -> Expected IP | `kill-switch-settings` / `set-kill-switch`: `expected` | `ksctl` expected | `ks_expected` | `--expect-ip` | none (required when armed) | IPv4/IPv6 literal | live reconfigure; restart | `docs/FIREWALL.md` |
 | Kill switch auto-resume | Settings -> Kill switch -> Auto-resume seconds | `kill-switch-settings` / `set-kill-switch`: `auto_resume` | `auto_resume` | `ks_auto_resume` | `--auto-resume` | 0 (off) | 0..86400 seconds | live; restart | `docs/FIREWALL.md` |
 | Kill switch allow LAN | Settings -> Kill switch -> Allow LAN traffic | `kill-switch-settings` / `set-kill-switch`: `allow_lan` | `nft_cfg.allow_lan` | `ks_allow_lan` | `--allow-lan` | 0 off | 0/1 | live; restart | `docs/FIREWALL.md` |
@@ -117,16 +122,23 @@ in `settings.conf` and have no UI control by design.
   `flag_overridden()`.
 - **Defaults/validation checked:** theme default 1, interval 5 s, browser mode
   3, timezone revert default 1, follow-profile default 0, all others off/empty;
+  `ks_arm_at_startup` defaults off so a fresh service starts disarmed (TD4);
   every range matches its shared `MW_*` limit.
 - **Test:** `tests/test_settings_matrix.c` (CTest `settings_matrix`) sets every
-  persisted setting through IPC (including timezone apply and encrypted history
-  creation), verifies the config/data files, restarts the daemon without value
-  flags, reads each setting and data list back over IPC (including timezone
-  restore and history unlock), checks disabled kill-switch/DNS persistence and
-  form-value preservation across an unrelated save, re-enables the kill switch
-  after a disabled restart, checks CLI-over-file precedence plus
-  `flag_overrides`, verifies a partial DNS flag set fails startup loudly, and
-  checks a no-gate save preserves the persisted `ks_*` block.
+  persisted setting through IPC (including `arm_at_startup`, timezone apply and
+  encrypted history creation), verifies the config/data files, restarts the
+  daemon without value flags, reads each setting and data list back over IPC
+  (including timezone restore and history unlock), checks disabled
+  kill-switch/DNS persistence and form-value preservation across an unrelated
+  save, re-enables the kill switch after a disabled restart, checks CLI-over-file
+  precedence plus `flag_overrides`, verifies a partial DNS flag set fails
+  startup loudly, and checks a no-gate save preserves the persisted `ks_*`
+  block. `tests/test_daemon_install_defaults.c` (CTest
+  `daemon_install_defaults`) covers fresh no-config disarmed start, READY and
+  WATCHDOG notifications, persisted `arm_at_startup=1` arming, fail-closed INIT
+  without an expected IP, and corrupt-config fail-closed startup.
   `tests/test_ui_readers.c` checks the exact-token override lookup used by the
-  UI notes, and `tests/test_settings_ui.c` captures rendered text to assert
-  the exact override note on each affected tab and silence on unaffected tabs.
+  UI notes, `tests/test_dashboard_ui.c` covers the first-run screen and
+  Settings -> Network action, and `tests/test_settings_ui.c` captures rendered
+  text to assert the exact override note on each affected tab and silence on
+  unaffected tabs.

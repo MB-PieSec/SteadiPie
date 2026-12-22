@@ -1,9 +1,10 @@
 [Unit]
 Description=@MW_PRODUCT_NAME@ daemon and kill switch
 Documentation=file:/usr/share/doc/@MW_PRODUCT_SLUG@
-# Load the blocking ruleset before any network is configured. The daemon does
-# that itself, so it must run before network-pre.target; local-fs gives /run
-# and /etc. Shutdown must not race a restart into the firewall teardown.
+# Load the blocking ruleset before any network is configured when the kill
+# switch is armed at startup. The daemon does that itself, so it must run
+# before network-pre.target; local-fs gives /run and /etc. Shutdown must not
+# race a restart into the firewall teardown.
 DefaultDependencies=no
 After=local-fs.target
 Before=network-pre.target shutdown.target
@@ -12,36 +13,57 @@ Conflicts=shutdown.target
 
 [Service]
 # Type=notify: the daemon sends READY=1 after the blocking ruleset is
-# installed, so Before=network-pre.target actually means "filtered first".
+# installed (or immediately when disarmed), so Before=network-pre.target
+# means "filtered first" whenever protection is armed. It also sends periodic
+# WATCHDOG=1 keepalives; a hung daemon is killed and restarted by systemd
+# while the installed firewall rules persist.
 Type=notify
 NotifyAccess=main
-# Required before enabling: create this file with at least
-#   MW_DAEMON_ARGS=--endpoint https://... --expect-ip <ipv4-or-ipv6> --pin <ip:port>
-# Without it the daemon exits (it refuses to run a kill switch with no expected
-# IP) and systemd keeps retrying.
-EnvironmentFile=-/etc/@MW_PRODUCT_SLUG@/daemon.conf
-ExecStart=@CMAKE_INSTALL_FULL_BINDIR@/@MW_PRODUCT_SLUG@-daemon --kill-switch $MW_DAEMON_ARGS
-Restart=always
-RestartSec=1
+WatchdogSec=60
+Restart=on-failure
+RestartSec=2
 
-# Directories match the daemon defaults: /run/<slug>/daemon.sock,
-# /var/lib/<slug> state (StateDirectory creates it) and /var/log/<slug>.
-# ProtectSystem=full keeps /usr read-only while leaving /etc writable:
-# DNS takeover must edit /etc/resolv.conf and the NetworkManager drop-in
-# (BUG-074). nft only needs netlink and the private /tmp for its atomic
-# ruleset file.
+# The daemon starts DISARMED by default (TD4). "Arm at startup" is an
+# explicit persisted UI setting (ks_arm_at_startup in settings.conf, off by
+# default); the service does not pass --kill-switch. Optional operator flags
+# (for example --endpoint ...) belong in MW_DAEMON_ARGS in this root-owned
+# optional file; --kill-switch --expect-ip remains a deliberate CLI override.
+EnvironmentFile=-/etc/@MW_PRODUCT_SLUG@/daemon.conf
+ExecStart=@CMAKE_INSTALL_FULL_BINDIR@/@MW_PRODUCT_SLUG@-daemon $MW_DAEMON_ARGS
+
+# Directories are created by systemd with explicit owner/mode: runtime is
+# traversable but not writable (0755, socket 0666 with SO_PEERCRED uid gating),
+# state/history/settings are root-only (0700), the /etc/<slug> container is
+# root-owned 0755, and logs are root-only (0750).
 RuntimeDirectory=@MW_PRODUCT_SLUG@
 RuntimeDirectoryMode=0755
-LogsDirectory=@MW_PRODUCT_SLUG@
 StateDirectory=@MW_PRODUCT_SLUG@
-# Socket access (TD2/BUG-109): /run/<slug> is 0755 and daemon.sock is 0666,
-# so any local client can connect; SO_PEERCRED + --users authorization is the
-# sole gate and rejects unauthorized uids before parsing any message. No
-# socket group is needed.
+StateDirectoryMode=0700
+ConfigurationDirectory=@MW_PRODUCT_SLUG@
+ConfigurationDirectoryMode=0755
+LogsDirectory=@MW_PRODUCT_SLUG@
+LogsDirectoryMode=0750
+
+# Hardening that keeps nft (netlink), resolv.conf/NetworkManager drop-in
+# writes under /etc, and timedatectl timezone changes working. ProtectSystem
+# stays full (not strict) so /etc remains writable for the DNS takeover and
+# its backup sibling. Deliberately skipped: ProtectControlGroups=yes (the
+# daemon creates/chowns cgroup v2 directories), PrivateNetwork=yes (netlink,
+# nft and DNS listeners need the network), ProtectSystem=strict (blocks /etc
+# writes), and DynamicUser/User/Group (root owns /etc files and uses
+# root/Polkit helpers).
+NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=full
 ProtectHome=yes
-NoNewPrivileges=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
 CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE CAP_CHOWN
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 

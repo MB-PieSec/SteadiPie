@@ -20,7 +20,7 @@
 #define MW_IPC_MAX_VERSION  32  /* bytes including NUL */
 
 /* Flat JSON parser limits for one IPC message. */
-#define MW_IPC_MAX_MEMBERS 30
+#define MW_IPC_MAX_MEMBERS 31
 #define MW_IPC_MAX_KEY     32
 #define MW_IPC_MAX_STRING  16385 /* includes trailing NUL */
 
@@ -205,6 +205,7 @@
 #define MW_IPC_F_ARGC                        "argc"
 #define MW_IPC_F_AT                          "at"
 #define MW_IPC_F_ATTEMPTS                    "attempts"
+#define MW_IPC_F_ARM_AT_STARTUP               "arm_at_startup"
 #define MW_IPC_F_AUTO_RESUME                 "auto_resume"
 #define MW_IPC_F_BLOCK_ON_STOP               "block_on_stop"
 #define MW_IPC_F_BLOCKED                     "blocked"

@@ -258,6 +258,7 @@ static void check_after_restart(void)
         "tz_revert_on_exit = 0", "tz_follow_profile = 1",
         "browser_mode = 2",
         "ks_enabled = 1", "ks_expected = 203.0.113.7",
+        "ks_arm_at_startup = 1",
         "ks_auto_resume = 17", "ks_allow_lan = 1",
         "ks_allow_ipv6_tunnel = 1", "ks_block_on_stop = 1",
         "ks_pin_count = 2", "ks_pin0 = 198.51.100.1:51820",
@@ -312,6 +313,7 @@ static void check_after_restart(void)
         get_str(dns, "dot", "", "dns");
         get_uint_eq(dns, "requested_takeover", 1, "dns");
         get_uint_eq(ks, "enabled", 1, "kill switch");
+        get_uint_eq(ks, "arm_at_startup", 1, "kill switch");
         get_str(ks, "expected", "203.0.113.7", "kill switch");
         get_uint_eq(ks, "auto_resume", 17, "kill switch");
         get_uint_eq(ks, "allow_lan", 1, "kill switch");
@@ -491,6 +493,7 @@ int main(int argc, char **argv)
               "{\"id\":41,\"cmd\":\"set-kill-switch\",\"enabled\":1,"
               "\"expected\":\"203.0.113.7\",\"allow_lan\":1,"
               "\"allow_ipv6_tunnel\":1,\"block_on_stop\":1,"
+              "\"arm_at_startup\":1,"
               "\"pin_count\":2,\"pin0\":\"198.51.100.1:51820\","
               "\"pin1\":\"[2001:db8::5]:443\",\"exempt_count\":2,"
               "\"exempt0\":\"eth9\",\"exempt1\":\"wg9\","
@@ -585,6 +588,7 @@ int main(int argc, char **argv)
               "{\"id\":41,\"cmd\":\"set-kill-switch\",\"enabled\":0,"
               "\"expected\":\"203.0.113.7\",\"allow_lan\":1,"
               "\"allow_ipv6_tunnel\":1,\"block_on_stop\":1,"
+              "\"arm_at_startup\":1,"
               "\"pin_count\":2,\"pin0\":\"198.51.100.1:51820\","
               "\"pin1\":\"[2001:db8::5]:443\",\"exempt_count\":2,"
               "\"exempt0\":\"eth9\",\"exempt1\":\"wg9\","
@@ -594,6 +598,7 @@ int main(int argc, char **argv)
               "\"takeover\":0,\"listen\":\"\",\"upstream\":\"\","
               "\"doh\":\"\",\"dot\":\"\"}");
     MW_CHECK(file_has(g_cfg, "ks_enabled = 0"));
+    MW_CHECK(file_has(g_cfg, "ks_arm_at_startup = 1"));
     MW_CHECK(file_has(g_cfg, "ks_expected = 203.0.113.7"));
     MW_CHECK(file_has(g_cfg, "ks_pin_count = 2"));
     MW_CHECK(file_has(g_cfg, "ks_auto_resume = 17"));
@@ -622,6 +627,8 @@ int main(int argc, char **argv)
     }
     get_uint_eq("{\"id\":6,\"cmd\":\"kill-switch-settings\"}", "enabled", 0,
                 "disabled kill switch");
+    get_uint_eq("{\"id\":6,\"cmd\":\"kill-switch-settings\"}",
+                "arm_at_startup", 1, "disabled kill switch");
     get_str("{\"id\":6,\"cmd\":\"kill-switch-settings\"}", "expected",
             "203.0.113.7", "disabled kill switch");
     get_uint_eq("{\"id\":6,\"cmd\":\"kill-switch-settings\"}",
@@ -641,11 +648,14 @@ int main(int argc, char **argv)
               "{\"id\":41,\"cmd\":\"set-kill-switch\",\"enabled\":1,"
               "\"expected\":\"203.0.113.7\",\"allow_lan\":0,"
               "\"allow_ipv6_tunnel\":0,\"block_on_stop\":0,"
+              "\"arm_at_startup\":0,"
               "\"pin_count\":1,\"pin0\":\"198.51.100.9:51820\","
               "\"exempt_count\":1,\"exempt0\":\"eth9\","
               "\"auto_resume\":9}");
     get_uint_eq("{\"id\":6,\"cmd\":\"kill-switch-settings\"}", "enabled", 1,
                 "re-enabled kill switch");
+    get_uint_eq("{\"id\":6,\"cmd\":\"kill-switch-settings\"}",
+                "arm_at_startup", 0, "re-enabled kill switch");
     get_str("{\"id\":6,\"cmd\":\"kill-switch-settings\"}", "expected",
             "203.0.113.7", "re-enabled kill switch");
     get_uint_eq("{\"id\":6,\"cmd\":\"kill-switch-settings\"}",

@@ -227,6 +227,11 @@ void dashboard_refresh(const char *socket_path, dashboard_state *d, double now)
             all_ok = 0;
         d->settings_checked = 1;
     } else {
+        /* The dashboard first-run screen needs the endpoint count without
+         * loading the edit form; read the non-form view cheaply each cycle. */
+        d->settings.ok = read_settings(socket_path, &d->settings, 0);
+        if (!d->settings.ok)
+            all_ok = 0;
         d->settings.loaded = 0;
         d->kill_switch.loaded = 0;
         d->reconnect.loaded = 0;

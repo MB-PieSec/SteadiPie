@@ -8,6 +8,7 @@
 #include "daemon_client.h"
 #include "palette.h"
 #include "refresh.h"
+#include "shell.h"
 #include "ui.h"
 
 /* The five states of DESIGN.md §5.1, taken only from the status reply. */
@@ -498,6 +499,36 @@ static void draw_loading(cui_ctx *ui)
     }
 }
 
+/* First run (D7): on the dashboard until at least one IP-check endpoint is
+ * configured. The sidebar remains usable, and the action jumps straight to
+ * Settings -> Network with the endpoint fields. */
+static void draw_first_run(cui_ctx *ui, dashboard_state *dashboard)
+{
+    cui_column(ui, .pad = MW_UI_SPACE_5, .gap = MW_UI_SPACE_3,
+               .width = CUI_FILL) {
+        cui_card(ui, .id = "first-run", .pad = MW_UI_SPACE_5,
+                 .gap = MW_UI_SPACE_3, .width = CUI_FILL) {
+            cui_row(ui, .gap = MW_UI_SPACE_3, .align = CUI_ALIGN_CENTER) {
+                cui_icon(ui, CUI_ICON_GLOBE, 28,
+                         cui_color_of(ui, CUI_COLOR_ACCENT));
+                cui_heading(ui, text.first_run_title, 2);
+            }
+            cui_secondary(ui, text.first_run_body);
+            cui_row(ui, .gap = MW_UI_SPACE_2) {
+                if (cui_button(ui, text.first_run_action,
+                               .variant = CUI_BUTTON_PRIMARY)) {
+                    dashboard->tab = MW_PAGE_SETTINGS;
+                    dashboard->settings.section = 2;
+                    dashboard->settings_checked = 0;
+                    dashboard->settings.loaded = 0;
+                    dashboard->refresh_now = 1;
+                }
+            }
+            cui_secondary(ui, text.first_run_hint);
+        }
+    }
+}
+
 void draw_dashboard(cui_ctx *ui, const char *socket_path,
                     dashboard_state *dashboard)
 {
@@ -527,6 +558,10 @@ void draw_dashboard(cui_ctx *ui, const char *socket_path,
 
     if (!dashboard->status_checked) {
         draw_loading(ui);
+        return;
+    }
+    if (first_run_needed(dashboard)) {
+        draw_first_run(ui, dashboard);
         return;
     }
 
@@ -592,6 +627,15 @@ void draw_dashboard(cui_ctx *ui, const char *socket_path,
                 }
             }
             cui_secondary(ui, why);
+            if (state == HERO_NOT_RUNNING) {
+                /* D7: exact start command, never elevated by the UI. */
+                cui_row(ui, .gap = MW_UI_SPACE_2,
+                        .align = CUI_ALIGN_CENTER) {
+                    cui_code(ui, text.service_start_command);
+                    cui_copy_button(ui, "copy-start-command",
+                                    text.service_start_command);
+                }
+            }
 
             if (dashboard->connected && killswitch && killswitch[0]) {
                 can_resume = strncmp(killswitch, "blocked-", 8) == 0 ||

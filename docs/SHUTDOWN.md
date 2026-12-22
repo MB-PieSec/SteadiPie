@@ -1,17 +1,17 @@
 # Shutdown and crash semantics (D8 / decision TD3)
 
 Owner decision TD3 accepts the defaults below. The daemon implements the
-runtime rows; the package/maintainer rows and the persisted "Arm at startup"
-setting belong to task D7 (`TestPhase.md` §7 D7).
+runtime rows; the package maintainer scripts and persisted "Arm at startup"
+setting are delivered by D7 (`TestPhase.md` §7 D7).
 
 | Event | Kill switch rules | DNS and timezone |
 |---|---|---|
 | Daemon crash (`kill -9`) | **stay** (fail closed) | left as is; restored on the next start or by recovery |
 | `systemctl restart` (also `try-restart` / `reload-or-restart`) | **stay** (no gap) | restored on the stop half, then re-applied on the next start |
 | `systemctl stop` (clean SIGTERM/SIGINT) | **disarmed** by default; stays if "block on stop" is enabled | restored |
-| Boot | rules installed before `READY=1` when started with `--kill-switch`; otherwise no product table | nothing restored unless a previous run left DNS/timezone state; then the normal startup recovery applies |
-| Package removal | disarmed by `prerm` (delivered by D7) | restored by `prerm` (delivered by D7) |
-| Package purge | disarmed, state deleted (delivered by D7) | restored (delivered by D7) |
+| Boot | rules installed before `READY=1` when `ks_arm_at_startup=1` (or explicit `--kill-switch`); otherwise disarmed with no product table | nothing restored unless a previous run left DNS/timezone state; then the normal startup recovery applies |
+| Package removal | disarmed by `prerm` | restored by `prerm` |
+| Package purge | disarmed, state deleted by `postrm` | restored by `prerm` |
 
 ## Runtime behavior
 
@@ -33,20 +33,41 @@ setting belong to task D7 (`TestPhase.md` §7 D7).
   takeover and timezone state stay as they were. The next daemon start
   recovers leftovers: stale timezone restore is retried before capturing the
   original, DNS takeover is recovered/re-applied, and the kill switch starts
-  fail-closed (blocking rules are installed before `READY=1`).
-- **Boot:** the packaged unit currently always passes `--kill-switch`
-  (`packaging/systemd/service.in`). Starting the daemon with `--kill-switch`
-  installs blocking rules before `notify_ready()`; without it no firewall
-  backend is opened. The persisted "Arm at startup" setting (default off) and
-  package `prerm`/`postrm` scripts are delivered by D7.
+  fail-closed (blocking rules are installed before `READY=1`). If a product
+  firewall table survives a crash/restart while `ks_arm_at_startup=0` (an
+  interactively armed daemon), the daemon adopts/re-arms it before `READY=1`
+  instead of reporting disarmed while traffic is still filtered; if it cannot
+  verify surviving rules as root it refuses to start rather than claim
+  disarmed.
+- **Watchdog:** the daemon sends `READY=1` and `WATCHDOG=1` on
+  `NOTIFY_SOCKET`. A keepalive thread sends `WATCHDOG=1` only while the main
+  loop/network-progress heartbeat is fresh, so slow bounded endpoint checks
+  do not kill a healthy daemon but a genuine hang still stops keepalives and
+  systemd restarts it after `WatchdogSec=60`; installed rules persist.
+- **Boot:** the packaged unit does not pass `--kill-switch`
+  (`packaging/systemd/service.in`). A fresh service start with no config opens
+  the firewall backend and starts **disarmed** (TD4). `ks_arm_at_startup`
+  ("Arm the kill switch at startup", default off) arms the kill switch at
+  boot and installs blocking rules before `READY=1`; an explicit CLI
+  `--kill-switch` still overrides it, and an existing corrupt/unreadable
+  config starts fail-closed in INIT rather than silently dropping protection.
+- **Package scripts:** `prerm` stops the service, runs `<slug>ctl disarm`,
+  `dns-restore` and `tz-restore` (idempotent and best-effort); `postrm` deletes
+  `/var/lib/<slug>`, `/var/log/<slug>`, `/run/<slug>` and the generated
+  `users.conf` only on purge. `postinst` adds the installing user
+  (`SUDO_USER`/`PKEXEC_UID`) to `/etc/<slug>/users.conf` safely, reloads
+  systemd, enables and starts the service (disarmed by default).
 
 ## Settings
 
-- Config key: `ks_block_on_stop` (`0` default, `1` keeps rules on a clean stop).
-- CLI: `--block-on-stop` (only with `--kill-switch`).
-- IPC: `set-kill-switch` accepts optional `block_on_stop` (`0`/`1`);
-  `kill-switch-settings` reports it.
-- UI: Settings -> Kill switch -> "Block traffic after a clean stop".
+- Config keys: `ks_block_on_stop` (`0` default, `1` keeps rules on a clean
+  stop) and `ks_arm_at_startup` (`0` default, `1` arms at service start).
+- CLI: `--block-on-stop` (only with `--kill-switch`); `--kill-switch` is the
+  explicit startup-arm override and CLI gate for value flags.
+- IPC: `set-kill-switch` accepts optional `block_on_stop` and
+  `arm_at_startup` (`0`/`1`); `kill-switch-settings` reports both.
+- UI: Settings -> Kill switch -> "Block traffic after a clean stop" and
+  "Arm the kill switch at startup".
 
 ## Tests
 
@@ -54,6 +75,18 @@ setting belong to task D7 (`TestPhase.md` §7 D7).
   firewall/timezone daemon tests for boot with/without `--kill-switch`, clean
   stop disarm + timezone restore, systemd restart-job rules kept, CLI and
   IPC-persisted `block_on_stop`, and `kill -9` persistence plus re-arm.
+- `tests/test_daemon_install_defaults.c` (CTest `daemon_install_defaults`):
+  fresh no-config service start disarmed, READY/WATCHDOG keepalive, persisted
+  `arm_at_startup` fail-closed arming, corrupt/zero-byte config fail-closed
+  startup, and adopting surviving firewall rules before READY after a crash.
+- `tests/test_daemon_watchdog.c` (CTest `daemon_watchdog`): a stalled endpoint
+  blocks the main check while the keepalive thread still sends `WATCHDOG=1`.
+- `tests/test_packaging.py` / `tests/test_maintainer_scripts.py`: generated
+  unit hardening/watchdog checks, maintainer-script staging-root runs with
+  fake `systemctl`/control binaries, idempotent install/upgrade/remove/purge,
+  repair/recreate guidance for bad `users.conf`, prerm disable on remove/purge
+  only, postinst abort-path service restore, and packaged
+  script/conffiles/metadata checks.
 - `tests/lab/killswitch_matrix.sh` group 5: real nftables namespace lab
   `kill -9` persistence and restart reconciliation.
 - `tests/orv/C4-systemd-stop-restart.sh`: owner-run real systemd VM/container

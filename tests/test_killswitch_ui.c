@@ -103,6 +103,18 @@ int main(void)
                 frames(ui, &loaded, fd.path, 2);
                 CHECK(loaded.kill_switch.dirty == 1);
                 CHECK(exempted(&loaded.kill_switch, "eth0"));
+                /* D7: arm-at-startup switch defaults off and toggles. */
+                CHECK(loaded.kill_switch.arm_at_startup == 0);
+                r = cui_get_rect(ui, ui_switch_id(text.ks_arm_at_startup));
+                CHECK(r.w > 0 && r.h > 0);
+                cui_input_mouse_move(ui, r.x + r.w / 2, r.y + r.h / 2);
+                frames(ui, &loaded, fd.path, 1);
+                cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+                frames(ui, &loaded, fd.path, 1);
+                cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+                frames(ui, &loaded, fd.path, 2);
+                CHECK(loaded.kill_switch.arm_at_startup == 1);
+                CHECK(loaded.kill_switch.dirty == 1);
                 /* D8: block-on-stop switch is drawn and toggles its state. */
                 r = cui_get_rect(ui, ui_switch_id(text.ks_block_on_stop));
                 CHECK(r.w > 0 && r.h > 0);

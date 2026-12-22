@@ -16,6 +16,20 @@ Load unpacked → pick `extension/chromium` (or the build-dir copy);
 Firefox: `about:debugging` → This Firefox → Load Temporary Add-on → pick
 `extension/firefox/manifest.json`.
 
+## Native bridge and browser id
+
+The extension talks only to the native messaging host. The installed system
+manifests for Chrome, Chromium and Firefox point `path` at the installed
+helper under your installation prefix's libexec directory and allow the
+extension's id. The Chromium extension manifest carries a fixed public `key`;
+the id is the first 16 bytes of SHA-256 over the base64-decoded DER key, each
+nibble mapped to `a`–`p` (the current key gives
+`jfbgmpoggldmpjceelikdnagcblcinhj`). The same derivation and the manifest
+`path` are checked by `tests/test_packaging.py`; see `docs/NATIVE_HOST.md`.
+For a user-level or Brave install copy the matching generated manifest and
+keep the id unchanged (re-keying or stripping `key` changes the id and the
+browser refuses the bridge).
+
 ## What it asks for, and why
 
 | Permission | Why | Since |
