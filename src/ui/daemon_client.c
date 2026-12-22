@@ -51,6 +51,34 @@ static int copy_text(char *dst, size_t cap, const char *src)
     return n >= 0 && (size_t)n < cap;
 }
 
+/* True when FLAG appears as one comma-separated token in the status reply's
+ * flag_overrides field (D4). Exact token match so --allow does not match
+ * --allow-lan. */
+int flag_overridden(const mw_json_obj *status, const char *flag)
+{
+    const char *list, *p;
+    size_t flen;
+
+    if (!status || !flag || !flag[0])
+        return 0;
+    list = mw_json_str(status, MW_IPC_F_FLAG_OVERRIDES);
+    if (!list)
+        return 0;
+    flen = strlen(flag);
+    p = list;
+    while (*p) {
+        const char *end = strchr(p, ',');
+        size_t n = end ? (size_t)(end - p) : strlen(p);
+
+        if (n == flen && strncmp(p, flag, flen) == 0)
+            return 1;
+        if (!end)
+            break;
+        p = end + 1;
+    }
+    return 0;
+}
+
 /* Version handshake (D1): sends the client's protocol version and compares
  * the daemon's protocol and product version with this build. Returns 1 when
  * compatible, -1 when versions differ, and 0 when the daemon is unreachable
@@ -546,7 +574,7 @@ int write_kill_switch_settings(const char *socket_path,
                  "\"" MW_IPC_F_ALLOW_LAN "\":%d,\"" MW_IPC_F_ALLOW_IPV6_TUNNEL "\":%d,"
                  "\"" MW_IPC_F_BLOCK_ON_STOP "\":%d,"
                  "\"" MW_IPC_F_PIN_COUNT "\":%zu,\"" MW_IPC_F_EXEMPT_COUNT "\":%zu,\"" MW_IPC_F_AUTO_RESUME "\":%d",
-                 settings->enabled, settings->enabled ? settings->expected : "",
+                 settings->enabled, settings->expected,
                  settings->allow_lan, settings->allow_ipv6_tunnel,
                  settings->block_on_stop ? 1 : 0,
                  settings->pin_count, settings->exempt_count,

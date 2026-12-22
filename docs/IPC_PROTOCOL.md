@@ -68,6 +68,14 @@ instead of showing a generic unreachable-daemon message. A daemon that predates
 mismatch. `MW_IPC_FRAME_VERSION` is separate and fixed, so peers on different
 contract versions can still exchange the `hello` reply.
 
+## Settings override visibility (D4)
+
+`status` includes `flag_overrides`: a comma-separated list of CLI flags
+currently overriding persisted settings at startup (for example
+`--interval,--endpoint,--allow-lan`). The UI uses it to warn under the affected
+Settings controls; see `docs/SETTINGS_MATRIX.md` for precedence and the full
+settings table.
+
 ## Contract test
 
 `tests/test_ipc_contract.c` (CTest `ipc_contract`) starts a real daemon with

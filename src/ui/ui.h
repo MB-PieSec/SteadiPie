@@ -452,6 +452,8 @@ typedef struct ui_strings {
     const char *app_rules_truth_metric_label;
     const char *cgroup_dirs_truth_metric_label;
     const char *dns_rules_truth_metric_label;
+    /* D4: warning under a setting whose startup value comes from a CLI flag. */
+    const char *override_note_format;
 } ui_strings;
 
 extern const ui_strings text;

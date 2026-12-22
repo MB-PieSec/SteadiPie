@@ -2945,9 +2945,9 @@ int main(int argc, char **argv)
         (void)unlink(config2);
     }
 
-    /* Junk numerics (BUG-032) and dead persisted keys (BUG-005): a
-     * hand-written config with trailing junk must be ignored, and a
-     * save must not rewrite dns_enabled/ks_enabled. */
+    /* Junk numerics (BUG-032) and persisted keys (BUG-005/D4): a hand-written
+     * config with trailing junk must be ignored; dns_enabled stays absent
+     * (derived from dns_listen) while ks_enabled records the arm state. */
     {
         FILE *cf;
         char savedbuf[8192];
@@ -3008,7 +3008,7 @@ int main(int argc, char **argv)
             got = fread(savedbuf, 1, sizeof savedbuf - 1, cf);
             savedbuf[got] = '\0';
             MW_CHECK(strstr(savedbuf, "dns_enabled") == NULL);
-            MW_CHECK(strstr(savedbuf, "ks_enabled") == NULL);
+            MW_CHECK(strstr(savedbuf, "ks_enabled = 1") != NULL);
             (void)fclose(cf);
         }
     }

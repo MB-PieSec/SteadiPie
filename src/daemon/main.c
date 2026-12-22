@@ -75,6 +75,27 @@ struct unsafe_period {
 #define MW_APPEARANCE_ACCENT_MAX MW_IPC_ACCENT_MAX
 #define MW_APPEARANCE_THEME_MAX  MW_IPC_THEME_MAX
 
+/* Command-line flags that override matching settings.conf keys at startup.
+ * Exposed in status so the UI can show which controls a flag wins over. */
+#define MW_OVR_INTERVAL      (1u << 0)
+#define MW_OVR_ENDPOINT      (1u << 1)
+#define MW_OVR_GEO_URL       (1u << 2)
+#define MW_OVR_GEO_DB        (1u << 3)
+#define MW_OVR_DNS_LISTEN    (1u << 4)
+#define MW_OVR_DNS_UPSTREAM  (1u << 5)
+#define MW_OVR_DNS_DOH       (1u << 6)
+#define MW_OVR_DNS_DOT       (1u << 7)
+#define MW_OVR_DNS_TAKEOVER  (1u << 8)
+#define MW_OVR_EXPECT_IP     (1u << 9)
+#define MW_OVR_PIN           (1u << 10)
+#define MW_OVR_ALLOW_LAN     (1u << 11)
+#define MW_OVR_ALLOW_IPV6    (1u << 12)
+#define MW_OVR_AUTO_RESUME   (1u << 13)
+#define MW_OVR_BLOCK_ON_STOP (1u << 14)
+#define MW_OVR_DNS_MASK (MW_OVR_DNS_LISTEN | MW_OVR_DNS_UPSTREAM | \
+                         MW_OVR_DNS_DOH | MW_OVR_DNS_DOT | \
+                         MW_OVR_DNS_TAKEOVER)
+
 struct daemon;
 static void log_line(struct daemon *d, mw_log_level level, const char *fmt, ...);
 
@@ -151,6 +172,10 @@ struct daemon {
     mw_fw_backend *fw;
     const char *tz_backend;
     int ks_enabled;
+    int ks_flag; /* --kill-switch passed: allows KS settings/arming */
+    int ks_config_dirty; /* set-kill-switch changed persisted KS fields */
+    char ks_expected_text[MW_IPC_EXPECTED_IP_MAX]; /* persisted expected IP */
+    unsigned flag_overrides; /* MW_OVR_* flags given on the command line */
     int config_present; /* settings file exists (even if empty/bad, BUG-152) */
     mw_ksctl ksctl;
     mw_nft_config nft_cfg;
@@ -855,30 +880,19 @@ static void reply_kill_switch_settings(struct daemon *d, mw_ipc_conn *conn,
         return;
     }
     used = (size_t)n;
-    if (d->ks_enabled) {
-        n = snprintf(buf + used, sizeof buf - used,
-                     ",\"" MW_IPC_F_EXPECTED "\":\"%s\",\"" MW_IPC_F_ALLOW_LAN "\":%d,"
-                     "\"" MW_IPC_F_ALLOW_IPV6_TUNNEL "\":%d,\"" MW_IPC_F_PIN_COUNT "\":%zu",
-                     mw_ksctl_expected(&d->ksctl)->address,
-                     d->nft_cfg.allow_lan, d->nft_cfg.ipv6_allow_tunnel,
-                     d->nft_cfg.pin_count);
-        if (n < 0 || (size_t)n >= sizeof buf - used) {
-            reply_error(d, conn, id, "settings reply too large");
-            return;
-        }
-        used += (size_t)n;
-    } else {
-        n = snprintf(buf + used, sizeof buf - used,
-                     ",\"" MW_IPC_F_EXPECTED "\":\"\",\"" MW_IPC_F_ALLOW_LAN "\":%d,"
-                     "\"" MW_IPC_F_ALLOW_IPV6_TUNNEL "\":%d,\"" MW_IPC_F_PIN_COUNT "\":0",
-                     d->nft_cfg.allow_lan, d->nft_cfg.ipv6_allow_tunnel);
-        if (n < 0 || (size_t)n >= sizeof buf - used) {
-            reply_error(d, conn, id, "settings reply too large");
-            return;
-        }
-        used += (size_t)n;
+    /* Persisted kill-switch values are reported even while disabled so a
+     * form save never drops the expected IP or pins. */
+    n = snprintf(buf + used, sizeof buf - used,
+                 ",\"" MW_IPC_F_EXPECTED "\":\"%s\",\"" MW_IPC_F_ALLOW_LAN "\":%d,"
+                 "\"" MW_IPC_F_ALLOW_IPV6_TUNNEL "\":%d,\"" MW_IPC_F_PIN_COUNT "\":%zu",
+                 d->ks_expected_text, d->nft_cfg.allow_lan,
+                 d->nft_cfg.ipv6_allow_tunnel, d->nft_cfg.pin_count);
+    if (n < 0 || (size_t)n >= sizeof buf - used) {
+        reply_error(d, conn, id, "settings reply too large");
+        return;
     }
-    for (i = 0; d->ks_enabled && i < (int)d->nft_cfg.pin_count; i++) {
+    used += (size_t)n;
+    for (i = 0; i < (int)d->nft_cfg.pin_count; i++) {
         const mw_nft_pin *pin = &d->nft_cfg.pins[i];
 
         if (mw_nft_pin_format(pin, pin_text, sizeof pin_text) != MW_OK) {
@@ -1041,7 +1055,7 @@ static void reply_hello(struct daemon *d, mw_ipc_conn *conn,
 
 static void reply_status(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
 {
-    char buf[2048];
+    char buf[4096];
     char loc[MW_GEO_LOC_MAX];
     const mw_geo *geo = d->geo_valid ? &d->geo : NULL;
     size_t used;
@@ -1316,12 +1330,57 @@ static void reply_status(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
         }
     }
 
-    n = snprintf(buf + used, sizeof buf - used, "}");
-    if (n < 0 || (size_t)n >= sizeof buf - used) {
-        reply_error(d, conn, id, "status reply too large");
+    {
+        static const struct {
+            unsigned bit;
+            const char *flag;
+        } overrides[] = {
+            { MW_OVR_INTERVAL,      "--interval" },
+            { MW_OVR_ENDPOINT,      "--endpoint" },
+            { MW_OVR_GEO_URL,       "--geo-url" },
+            { MW_OVR_GEO_DB,        "--geo-db" },
+            { MW_OVR_DNS_LISTEN,    "--dns-listen" },
+            { MW_OVR_DNS_UPSTREAM,  "--dns-upstream" },
+            { MW_OVR_DNS_DOH,       "--dns-doh" },
+            { MW_OVR_DNS_DOT,       "--dns-dot" },
+            { MW_OVR_DNS_TAKEOVER,  "--dns-takeover" },
+            { MW_OVR_EXPECT_IP,     "--expect-ip" },
+            { MW_OVR_PIN,           "--pin" },
+            { MW_OVR_ALLOW_LAN,     "--allow-lan" },
+            { MW_OVR_ALLOW_IPV6,    "--allow-ipv6-tunnel" },
+            { MW_OVR_AUTO_RESUME,   "--auto-resume" },
+            { MW_OVR_BLOCK_ON_STOP, "--block-on-stop" },
+        };
+        size_t oi;
+        int first = 1;
+
+        n = snprintf(buf + used, sizeof buf - used,
+                     ",\"" MW_IPC_F_FLAG_OVERRIDES "\":\"");
+        if (n <= 0 || (size_t)n >= sizeof buf - used) {
+            reply_error(d, conn, id, "status reply too large");
+            return;
+        }
+        used += (size_t)n;
+        for (oi = 0; oi < sizeof overrides / sizeof overrides[0]; oi++) {
+            if ((d->flag_overrides & overrides[oi].bit) == 0)
+                continue;
+            n = snprintf(buf + used, sizeof buf - used, "%s%s",
+                         first ? "" : ",", overrides[oi].flag);
+            if (n <= 0 || (size_t)n >= sizeof buf - used) {
+                reply_error(d, conn, id, "status reply too large");
+                return;
+            }
+            used += (size_t)n;
+            first = 0;
+        }
+        n = snprintf(buf + used, sizeof buf - used, "\"}");
+        if (n <= 0 || (size_t)n >= sizeof buf - used) {
+            reply_error(d, conn, id, "status reply too large");
+            return;
+        }
+        send_reply(d, conn, buf, used + (size_t)n);
         return;
     }
-    send_reply(d, conn, buf, used + (size_t)n);
 }
 
 static void reply_ok(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
@@ -1393,6 +1452,8 @@ static void handle_kill_switch_settings(struct daemon *d, mw_ipc_conn *conn,
     mw_nft_config cfg;
     uint64_t enabled, count, i, auto_resume;
     uint64_t block_on_stop = (uint64_t)d->block_on_stop;
+    const char *expected_text;
+    int have_expected = 0;
     mw_err rc;
 
     if (!mw_json_uint(req, MW_IPC_F_ENABLED, &enabled) || enabled > 1 ||
@@ -1403,6 +1464,19 @@ static void handle_kill_switch_settings(struct daemon *d, mw_ipc_conn *conn,
         (mw_json_uint(req, MW_IPC_F_BLOCK_ON_STOP, &block_on_stop) &&
          block_on_stop > 1))
         { reply_error(d, conn, id, "invalid stop setting"); return; }
+
+    expected_text = mw_json_str(req, MW_IPC_F_EXPECTED);
+    if (expected_text && expected_text[0] != '\0') {
+        if (mw_ip_parse(expected_text, strlen(expected_text), &expected) !=
+            MW_OK) {
+            reply_error(d, conn, id, "invalid expected IP");
+            return;
+        }
+        have_expected = 1;
+    } else if (enabled) {
+        reply_error(d, conn, id, "invalid expected IP");
+        return;
+    }
 
     cfg = d->nft_cfg;
     if (!mw_json_uint(req, MW_IPC_F_ALLOW_LAN, &i) || i > 1)
@@ -1446,11 +1520,6 @@ static void handle_kill_switch_settings(struct daemon *d, mw_ipc_conn *conn,
     }
 
     if (enabled) {
-        const char *expected_text = mw_json_str(req, MW_IPC_F_EXPECTED);
-
-        if (!expected_text || mw_ip_parse(expected_text, strlen(expected_text),
-                                          &expected) != MW_OK)
-            { reply_error(d, conn, id, "invalid expected IP"); return; }
         if (!d->ks_enabled) {
             rc = mw_ksctl_init(&d->ksctl, d->fw, &cfg, &expected,
                                (unsigned)auto_resume);
@@ -1516,6 +1585,10 @@ static void handle_kill_switch_settings(struct daemon *d, mw_ipc_conn *conn,
     d->nft_cfg = cfg;
     d->auto_resume = (unsigned)auto_resume;
     d->block_on_stop = (int)block_on_stop;
+    if (have_expected)
+        (void)snprintf(d->ks_expected_text, sizeof d->ks_expected_text,
+                       "%s", expected.address);
+    d->ks_config_dirty = 1;
     log_line(d, MW_LOG_INFO,
              "kill switch settings changed over ipc: enabled=%llu, pins=%zu,"
              " exempt=%zu, block_on_stop=%d",
@@ -4428,7 +4501,7 @@ static void load_config(struct daemon *d, int flags_interval,
         }
     }
 
-    if (d->dns_listen == NULL &&
+    if ((d->flag_overrides & MW_OVR_DNS_MASK) == 0 &&
         (value = mw_config_get(cfg, "dns_listen")) != NULL &&
         *value != '\0' && strlen(value) < sizeof d->dns_listen_text) {
         const char *upstream = mw_config_get(cfg, "dns_upstream");
@@ -4504,11 +4577,21 @@ static void load_config(struct daemon *d, int flags_interval,
                          d->config_path);
         }
     }
-    if (d->ks_enabled) {
+    {
+        /* Kill-switch settings are loaded even without --kill-switch so a
+         * save never drops them, but the arm state is only applied when the
+         * startup gate flag was passed (BUG-005/D4). */
+        value = mw_config_get(cfg, "ks_enabled");
+        if (d->ks_flag && value &&
+            (strcmp(value, "0") == 0 || strcmp(value, "1") == 0))
+            d->ks_enabled = strcmp(value, "1") == 0;
         value = mw_config_get(cfg, "ks_expected");
         if (!*expected_set && value &&
-            mw_ip_parse(value, strlen(value), expected) == MW_OK)
+            mw_ip_parse(value, strlen(value), expected) == MW_OK) {
             *expected_set = 1;
+            (void)snprintf(d->ks_expected_text, sizeof d->ks_expected_text,
+                           "%s", expected->address);
+        }
         value = mw_config_get(cfg, "ks_auto_resume");
         if (value && !flags_auto_resume) {
             char *end = NULL;
@@ -4677,32 +4760,62 @@ static mw_err save_config(struct daemon *d)
     (void)mw_config_set(cfg, "tz_original", d->tz_saved_original);
     (void)mw_config_set(cfg, "tz_applied", d->tz_saved_applied);
 
-    (void)mw_config_set(cfg, "ks_expected",
-                        mw_ksctl_expected(&d->ksctl)->address);
-    (void)snprintf(nbuf, sizeof nbuf, "%u", d->auto_resume);
-    (void)mw_config_set(cfg, "ks_auto_resume", nbuf);
-    (void)snprintf(nbuf, sizeof nbuf, "%d", d->nft_cfg.allow_lan);
-    (void)mw_config_set(cfg, "ks_allow_lan", nbuf);
-    (void)snprintf(nbuf, sizeof nbuf, "%d", d->nft_cfg.ipv6_allow_tunnel);
-    (void)mw_config_set(cfg, "ks_allow_ipv6_tunnel", nbuf);
-    (void)snprintf(nbuf, sizeof nbuf, "%d", d->block_on_stop);
-    (void)mw_config_set(cfg, "ks_block_on_stop", nbuf);
-    (void)snprintf(nbuf, sizeof nbuf, "%zu", d->nft_cfg.pin_count);
-    (void)mw_config_set(cfg, "ks_pin_count", nbuf);
-    for (i = 0; i < d->nft_cfg.pin_count; i++) {
-        char pin[MW_NFT_ADDR_MAX + 8];
+    {
+        mw_config *old = NULL;
+        mw_err orc = mw_config_load(d->config_path, &old);
+        int write_ks = d->ks_flag || d->ks_config_dirty;
 
-        (void)snprintf(nbuf, sizeof nbuf, "ks_pin%zu", i);
-        /* Addr and port together: the parser needs the port, and saving the
-         * address alone silently dropped every pinned endpoint on restart. */
-        if (mw_nft_pin_format(&d->nft_cfg.pins[i], pin, sizeof pin) == MW_OK)
-            (void)mw_config_set(cfg, nbuf, pin);
-    }
-    (void)snprintf(nbuf, sizeof nbuf, "%zu", d->nft_cfg.exempt_count);
-    (void)mw_config_set(cfg, "ks_exempt_count", nbuf);
-    for (i = 0; i < d->nft_cfg.exempt_count; i++) {
-        (void)snprintf(nbuf, sizeof nbuf, "ks_exempt%zu", i);
-        (void)mw_config_set(cfg, nbuf, d->nft_cfg.exempt[i]);
+        if (write_ks) {
+            if (d->ks_flag) {
+                (void)snprintf(nbuf, sizeof nbuf, "%d", d->ks_enabled);
+                (void)mw_config_set(cfg, "ks_enabled", nbuf);
+            } else if (orc == MW_OK && old) {
+                /* Preserve the persisted arm state while updating values
+                 * without the --kill-switch gate. */
+                const char *en = mw_config_get(old, "ks_enabled");
+
+                if (en)
+                    (void)mw_config_set(cfg, "ks_enabled", en);
+            }
+            (void)mw_config_set(cfg, "ks_expected", d->ks_expected_text);
+            (void)snprintf(nbuf, sizeof nbuf, "%u", d->auto_resume);
+            (void)mw_config_set(cfg, "ks_auto_resume", nbuf);
+            (void)snprintf(nbuf, sizeof nbuf, "%d", d->nft_cfg.allow_lan);
+            (void)mw_config_set(cfg, "ks_allow_lan", nbuf);
+            (void)snprintf(nbuf, sizeof nbuf, "%d",
+                           d->nft_cfg.ipv6_allow_tunnel);
+            (void)mw_config_set(cfg, "ks_allow_ipv6_tunnel", nbuf);
+            (void)snprintf(nbuf, sizeof nbuf, "%d", d->block_on_stop);
+            (void)mw_config_set(cfg, "ks_block_on_stop", nbuf);
+            (void)snprintf(nbuf, sizeof nbuf, "%zu", d->nft_cfg.pin_count);
+            (void)mw_config_set(cfg, "ks_pin_count", nbuf);
+            for (i = 0; i < d->nft_cfg.pin_count; i++) {
+                char pin[MW_NFT_ADDR_MAX + 8];
+
+                (void)snprintf(nbuf, sizeof nbuf, "ks_pin%zu", i);
+                /* Addr and port together: the parser needs the port, and
+                 * saving the address alone silently dropped every pinned
+                 * endpoint on restart. */
+                if (mw_nft_pin_format(&d->nft_cfg.pins[i], pin,
+                                      sizeof pin) == MW_OK)
+                    (void)mw_config_set(cfg, nbuf, pin);
+            }
+            (void)snprintf(nbuf, sizeof nbuf, "%zu", d->nft_cfg.exempt_count);
+            (void)mw_config_set(cfg, "ks_exempt_count", nbuf);
+            for (i = 0; i < d->nft_cfg.exempt_count; i++) {
+                (void)snprintf(nbuf, sizeof nbuf, "ks_exempt%zu", i);
+                (void)mw_config_set(cfg, nbuf, d->nft_cfg.exempt[i]);
+            }
+        } else if (orc == MW_OK && old) {
+            /* No --kill-switch gate: leave every persisted KS key untouched. */
+            (void)mw_config_copy_prefix(cfg, old, "ks_");
+        } else if (orc != MW_ERR_NOTFOUND) {
+            log_line(d, MW_LOG_WARN,
+                     "cannot preserve kill-switch keys from %s: %s",
+                     d->config_path, mw_strerror(orc));
+        }
+        if (old)
+            mw_config_free(old);
     }
 
     (void)snprintf(nbuf, sizeof nbuf, "%d", d->reconnect.enabled);
@@ -4723,6 +4836,8 @@ static mw_err save_config(struct daemon *d)
     else
         log_durability_warning(d, "settings", rc);
     mw_config_free(cfg);
+    if (mw_err_committed(rc))
+        d->ks_config_dirty = 0;
     return rc;
 }
 
@@ -6057,6 +6172,7 @@ int main(int argc, char **argv)
                            "%s", url);
             d.endpoints[d.endpoint_count] = d.endpoint_text[d.endpoint_count];
             d.endpoint_count++;
+            d.flag_overrides |= MW_OVR_ENDPOINT;
         } else if (strcmp(argv[i], "--interval") == 0 && i + 1 < argc) {
             char *end = NULL;
             long secs;
@@ -6072,6 +6188,7 @@ int main(int argc, char **argv)
             }
             d.check_interval_ms = (int64_t)secs * 1000;
             flags_interval = 1;
+            d.flag_overrides |= MW_OVR_INTERVAL;
         } else if (strcmp(argv[i], "--geo-url") == 0 && i + 1 < argc) {
             const char *url = argv[++i];
 
@@ -6088,6 +6205,7 @@ int main(int argc, char **argv)
                 return EXIT_FAILURE;
             }
             d.geo_mode = 1;
+            d.flag_overrides |= MW_OVR_GEO_URL;
             (void)snprintf(d.geo_url_text, sizeof d.geo_url_text, "%s", url);
         } else if (strcmp(argv[i], "--geo-db") == 0 && i + 1 < argc) {
             const char *path = argv[++i];
@@ -6103,10 +6221,12 @@ int main(int argc, char **argv)
                 return EXIT_FAILURE;
             }
             d.geo_mode = 2;
+            d.flag_overrides |= MW_OVR_GEO_DB;
             (void)snprintf(d.geodb_path_text, sizeof d.geodb_path_text, "%s",
                            path);
         } else if (strcmp(argv[i], "--kill-switch") == 0) {
             d.ks_enabled = 1;
+            d.ks_flag = 1;
         } else if (strcmp(argv[i], "--expect-ip") == 0 && i + 1 < argc) {
             const char *val = argv[++i];
 
@@ -6116,6 +6236,9 @@ int main(int argc, char **argv)
                 return EXIT_FAILURE;
             }
             expected_set = 1;
+            d.flag_overrides |= MW_OVR_EXPECT_IP;
+            (void)snprintf(d.ks_expected_text, sizeof d.ks_expected_text,
+                           "%s", expected.address);
         } else if (strcmp(argv[i], "--pin") == 0 && i + 1 < argc) {
             if (d.nft_cfg.pin_count == MW_NFT_MAX_PINS ||
                 mw_nft_pin_parse(argv[++i],
@@ -6128,12 +6251,15 @@ int main(int argc, char **argv)
             }
             d.nft_cfg.pin_count++;
             flags_pin = 1;
+            d.flag_overrides |= MW_OVR_PIN;
         } else if (strcmp(argv[i], "--allow-lan") == 0) {
             d.nft_cfg.allow_lan = 1;
             flags_allow_lan = 1;
+            d.flag_overrides |= MW_OVR_ALLOW_LAN;
         } else if (strcmp(argv[i], "--allow-ipv6-tunnel") == 0) {
             d.nft_cfg.ipv6_allow_tunnel = 1;
             flags_allow_ipv6 = 1;
+            d.flag_overrides |= MW_OVR_ALLOW_IPV6;
         } else if (strcmp(argv[i], "--auto-resume") == 0 && i + 1 < argc) {
             char *end = NULL;
             long secs;
@@ -6149,9 +6275,11 @@ int main(int argc, char **argv)
             }
             d.auto_resume = (unsigned)secs;
             flags_auto_resume = 1;
+            d.flag_overrides |= MW_OVR_AUTO_RESUME;
         } else if (strcmp(argv[i], "--block-on-stop") == 0) {
             d.block_on_stop = 1;
             flags_block_on_stop = 1;
+            d.flag_overrides |= MW_OVR_BLOCK_ON_STOP;
         } else if (strcmp(argv[i], "--fw-backend") == 0 && i + 1 < argc) {
             d.fw_backend = argv[++i];
         } else if (strcmp(argv[i], "--tz-backend") == 0 && i + 1 < argc) {
@@ -6165,15 +6293,20 @@ int main(int argc, char **argv)
             (void)snprintf(d.cgroup_root, sizeof d.cgroup_root, "%s", argv[i]);
         } else if (strcmp(argv[i], "--dns-listen") == 0 && i + 1 < argc) {
             d.dns_listen = argv[++i];
+            d.flag_overrides |= MW_OVR_DNS_LISTEN;
         } else if (strcmp(argv[i], "--dns-upstream") == 0 && i + 1 < argc) {
             d.dns_upstream = argv[++i];
+            d.flag_overrides |= MW_OVR_DNS_UPSTREAM;
         } else if (strcmp(argv[i], "--dns-doh") == 0 && i + 1 < argc) {
             d.dns_doh = argv[++i];
+            d.flag_overrides |= MW_OVR_DNS_DOH;
         } else if (strcmp(argv[i], "--dns-dot") == 0 && i + 1 < argc) {
             d.dns_dot = argv[++i];
+            d.flag_overrides |= MW_OVR_DNS_DOT;
         } else if (strcmp(argv[i], "--dns-takeover") == 0) {
             d.dns_takeover = 1;
             d.nft_cfg.dns_takeover = 1;
+            d.flag_overrides |= MW_OVR_DNS_TAKEOVER;
         } else if (strcmp(argv[i], "--resolvconf") == 0 && i + 1 < argc) {
             d.resolvconf_path = argv[++i];
         } else if (strcmp(argv[i], "--nm-conf") == 0 && i + 1 < argc) {
@@ -6242,9 +6375,10 @@ int main(int argc, char **argv)
                 "%s-daemon: settings unreadable or empty; starting kill switch "
                 "fail-closed without an expected IP\n", MW_PRODUCT_SLUG);
     }
-    if (!d.ks_enabled && (expected_set || d.nft_cfg.pin_count > 0 ||
-                          d.nft_cfg.allow_lan || d.nft_cfg.ipv6_allow_tunnel ||
-                          flags_auto_resume || flags_block_on_stop)) {
+    if (!d.ks_flag &&
+        (d.flag_overrides & (MW_OVR_EXPECT_IP | MW_OVR_PIN |
+                             MW_OVR_ALLOW_LAN | MW_OVR_ALLOW_IPV6 |
+                             MW_OVR_AUTO_RESUME | MW_OVR_BLOCK_ON_STOP)) != 0) {
         fprintf(stderr,
                 "%s-daemon: --expect-ip, --pin, --allow-lan,"
                 " --allow-ipv6-tunnel, --block-on-stop and --auto-resume "
@@ -6530,20 +6664,26 @@ int main(int argc, char **argv)
             startup_cleanup(&d, lock_fd, signal_fd, 0);
             return EXIT_FAILURE;
         }
-        if (strcmp(d.fw_backend, "nft") == 0 && geteuid() != 0) {
-            fprintf(stderr,
-                    "%s-daemon: the nft kill switch needs root (use"
-                    " --fw-backend mock for a dry run)\n", MW_PRODUCT_SLUG);
-            startup_cleanup(&d, lock_fd, signal_fd, 0);
-            return EXIT_FAILURE;
-        }
-        fw_rc = mw_ksctl_init(&d.ksctl, d.fw, &d.nft_cfg, &expected,
-                              d.auto_resume);
-        if (fw_rc != MW_OK) {
-            fprintf(stderr, "%s-daemon: cannot set up the kill switch: %s\n",
-                    MW_PRODUCT_SLUG, mw_strerror(fw_rc));
-            startup_cleanup(&d, lock_fd, signal_fd, 0);
-            return EXIT_FAILURE;
+        /* Backend is opened even while persisted ks_enabled=0 so a later
+         * set-kill-switch enabled=1 can arm without a daemon restart. */
+        if (d.ks_enabled) {
+            if (strcmp(d.fw_backend, "nft") == 0 && geteuid() != 0) {
+                fprintf(stderr,
+                        "%s-daemon: the nft kill switch needs root (use"
+                        " --fw-backend mock for a dry run)\n",
+                        MW_PRODUCT_SLUG);
+                startup_cleanup(&d, lock_fd, signal_fd, 0);
+                return EXIT_FAILURE;
+            }
+            fw_rc = mw_ksctl_init(&d.ksctl, d.fw, &d.nft_cfg, &expected,
+                                  d.auto_resume);
+            if (fw_rc != MW_OK) {
+                fprintf(stderr,
+                        "%s-daemon: cannot set up the kill switch: %s\n",
+                        MW_PRODUCT_SLUG, mw_strerror(fw_rc));
+                startup_cleanup(&d, lock_fd, signal_fd, 0);
+                return EXIT_FAILURE;
+            }
         }
     }
 

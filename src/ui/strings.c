@@ -418,5 +418,6 @@ const ui_strings text = {
     "Firewall Rules",
     "App Rules",
     "Cgroup Directories",
-    "DNS Rules"
+    "DNS Rules",
+    "Overridden at startup by command-line flag %s; changes here apply live, but the flag wins on restart."
 };

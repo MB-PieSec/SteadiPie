@@ -309,6 +309,22 @@ int main(void)
         stop_fake(child, path);
     }
 
+    /* D4: exact comma-token flag override lookup for Settings notes. */
+    {
+        mw_json_obj ov;
+        const char *js = "{\"flag_overrides\":\"--allow-lan,--interval\"}";
+
+        CHECK(mw_json_parse(js, strlen(js), &ov) == MW_OK);
+        CHECK(flag_overridden(&ov, "--allow-lan") == 1);
+        CHECK(flag_overridden(&ov, "--interval") == 1);
+        CHECK(flag_overridden(&ov, "--allow") == 0);
+        CHECK(flag_overridden(&ov, "--pin") == 0);
+        CHECK(flag_overridden(&ov, NULL) == 0);
+        CHECK(mw_json_parse("{\"flag_overrides\":\"\"}", 21, &ov) == MW_OK);
+        CHECK(flag_overridden(&ov, "--interval") == 0);
+        CHECK(flag_overridden(&(mw_json_obj){0}, "--interval") == 0);
+    }
+
     if (failed) {
         printf("ui readers: %d check(s) failed\n", failed);
         return 1;

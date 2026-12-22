@@ -237,6 +237,7 @@
 #define MW_IPC_F_FAMILY                      "family"
 #define MW_IPC_F_FIX                         "fix"
 #define MW_IPC_F_FOLLOW_PROFILE              "follow_profile"
+#define MW_IPC_F_FLAG_OVERRIDES              "flag_overrides"
 #define MW_IPC_F_FW_TRUTH                    "fw_truth"
 #define MW_IPC_F_GROUP                       "group"
 #define MW_IPC_F_HOST                        "host"

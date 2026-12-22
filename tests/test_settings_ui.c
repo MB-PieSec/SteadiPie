@@ -6,7 +6,41 @@
 #define main ui_main_unused
 #include "../src/ui/strings.c"
 #include "../src/ui/daemon_client.c"
+/* Capture every cui_text line page_settings draws so the D4 override notes
+ * can be asserted by exact text and tab placement. */
+static char captured_text[128][320];
+static int captured_text_count;
+static void capture_text(const char *line)
+{
+    if (captured_text_count < (int)(sizeof captured_text /
+                                    sizeof captured_text[0]))
+        (void)snprintf(captured_text[captured_text_count],
+                       sizeof captured_text[0], "%s", line ? line : "");
+    captured_text_count++;
+}
+static int captured_has(const char *needle)
+{
+    int i;
+
+    for (i = 0; i < captured_text_count &&
+                i < (int)(sizeof captured_text / sizeof captured_text[0]); i++)
+        if (strstr(captured_text[i], needle) != NULL)
+            return 1;
+    return 0;
+}
+static void capture_text_opts(cui_ctx *ui, const char *line,
+                              const cui_text_opts *opts)
+{
+    (void)ui;
+    (void)opts;
+    capture_text(line);
+}
+#undef cui_text
+#define cui_text(ui, line, ...) \
+    capture_text_opts((ui), (line), CUI__OPTS(cui_text_opts, __VA_ARGS__))
 #include "../src/ui/page_settings.c"
+#undef cui_text
+#include <cui/cui.h>
 #undef main
 
 #include <cui/cui_render.h>
@@ -374,6 +408,59 @@ int main(void)
                     cui_end_frame(ui);
                 }
                 CHECK(ui_draw_nonempty(ui));
+            }
+            /* D4: every CLI override note renders on its settings tab with
+             * the exact formatted wording; tabs without such flags stay
+             * silent. */
+            {
+                static const char notes[] =
+                    "{\"flag_overrides\":\"--interval,--endpoint,"
+                    "--geo-url,--geo-db,--dns-listen,--dns-upstream,"
+                    "--dns-doh,--dns-dot,--dns-takeover,--expect-ip,--pin,"
+                    "--allow-lan,--allow-ipv6-tunnel,--auto-resume,"
+                    "--block-on-stop\"}";
+                static const char *const tab_flags[6][7] = {
+                    { "--expect-ip", "--pin", "--allow-lan",
+                      "--allow-ipv6-tunnel", "--auto-resume",
+                      "--block-on-stop", NULL },
+                    { "--dns-listen", "--dns-upstream", "--dns-doh",
+                      "--dns-dot", "--dns-takeover", NULL, NULL },
+                    { "--interval", "--endpoint", "--geo-url", "--geo-db",
+                      NULL, NULL, NULL },
+                    { NULL, NULL, NULL, NULL, NULL, NULL, NULL },
+                    { NULL, NULL, NULL, NULL, NULL, NULL, NULL },
+                    { NULL, NULL, NULL, NULL, NULL, NULL, NULL },
+                };
+                mw_json_obj ov;
+                int ti;
+
+                CHECK(mw_json_parse(notes, strlen(notes), &ov) == MW_OK);
+                loaded.status = ov;
+                for (sec = 0; sec < 6; sec++) {
+                    captured_text_count = 0;
+                    loaded.settings.section = sec;
+                    for (fi = 0; fi < 2; fi++) {
+                        cui_begin_frame(ui, 1.0f / 60.0f);
+                        draw_settings(ui, fd.path, &loaded);
+                        cui_end_frame(ui);
+                    }
+                    CHECK(ui_draw_nonempty(ui));
+                    for (ti = 0; ti < 7; ti++) {
+                        char want[256];
+
+                        if (!tab_flags[sec][ti])
+                            break;
+                        (void)snprintf(want, sizeof want,
+                                       text.override_note_format,
+                                       tab_flags[sec][ti]);
+                        if (!captured_has(want))
+                            printf("FAIL %s:%d: tab %d missing note %s\n",
+                                   __FILE__, __LINE__, sec, want);
+                        CHECK(captured_has(want));
+                    }
+                    if (sec >= 3)
+                        CHECK(!captured_has("Overridden at startup"));
+                }
             }
             ui_fake_stop(&fd);
         }

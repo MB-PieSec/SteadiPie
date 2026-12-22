@@ -225,6 +225,15 @@ add_dependencies(test_daemon_controls ${MW_PRODUCT_SLUG}-daemon
     ${MW_PRODUCT_SLUG}ctl mw_test_fail_dir_fsync)
 add_test(NAME daemon_controls COMMAND test_daemon_controls)
 
+add_executable(test_settings_matrix test_settings_matrix.c)
+target_link_libraries(test_settings_matrix PRIVATE mw_common mw_hardening)
+target_compile_definitions(test_settings_matrix PRIVATE
+    MW_DAEMON_PATH="$<TARGET_FILE:${MW_PRODUCT_SLUG}-daemon>"
+    MW_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+add_dependencies(test_settings_matrix ${MW_PRODUCT_SLUG}-daemon)
+add_test(NAME settings_matrix COMMAND test_settings_matrix)
+set_tests_properties(settings_matrix PROPERTIES RESOURCE_LOCK dns_port_53)
+
 add_executable(test_daemon_dns_runtime test_daemon_dns_runtime.c)
 target_link_libraries(test_daemon_dns_runtime PRIVATE mw_common mw_hardening)
 target_compile_definitions(test_daemon_dns_runtime PRIVATE

@@ -250,6 +250,28 @@ static mw_err config_fill(int fd, void *ctx)
 
 /* Writes the entries as "key = value" lines, atomically: temp file + fsync +
  * rename, mode 0600. An existing file at path is replaced. */
+mw_err mw_config_copy_prefix(mw_config *dst, const mw_config *src,
+                             const char *prefix)
+{
+    size_t plen, i;
+
+    if (!dst || !src || !prefix)
+        return MW_ERR_INVALID;
+    plen = strlen(prefix);
+    for (i = 0; i < src->count; i++) {
+        if (strncmp(src->entries[i].key, prefix, plen) != 0)
+            continue;
+        {
+            mw_err rc = set_entry(dst, src->entries[i].key,
+                                  src->entries[i].value);
+
+            if (rc != MW_OK)
+                return rc;
+        }
+    }
+    return MW_OK;
+}
+
 mw_err mw_config_save(const char *path, const mw_config *config)
 {
     if (!path || !config)

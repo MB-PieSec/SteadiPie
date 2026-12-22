@@ -8,6 +8,8 @@
 
 int read_status(const char *socket_path, mw_json_obj *status);
 int read_hello(const char *socket_path, char *daemon_version, size_t cap);
+/* D4: 1 when status.flag_overrides names exactly this CLI flag. */
+int flag_overridden(const mw_json_obj *status, const char *flag);
 int read_events(const char *socket_path, char *events, size_t capacity);
 /* Unsafe-moments list (M5.11): "<start>|<end>|<cause>" lines, epoch seconds,
  * oldest first, end 0 while the period is ongoing. Returns 1 on success. */

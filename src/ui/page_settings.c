@@ -97,6 +97,17 @@ fail:
     dashboard->kill_switch.notice_tone = CUI_TONE_DANGER;
 }
 
+static void override_note(cui_ctx *ui, const dashboard_state *dashboard,
+                          const char *flag)
+{
+    char line[256];
+
+    if (!flag_overridden(&dashboard->status, flag))
+        return;
+    (void)snprintf(line, sizeof line, text.override_note_format, flag);
+    note(ui, line, 1);
+}
+
 static void kill_switch_tab(cui_ctx *ui, const char *socket_path,
                             dashboard_state *dashboard)
 {
@@ -125,6 +136,7 @@ static void kill_switch_tab(cui_ctx *ui, const char *socket_path,
                 kill_switch->dirty = 1;
             }
             note(ui, text.ks_block_on_stop_hint, 0);
+            override_note(ui, dashboard, "--block-on-stop");
             if (kill_switch->enabled) {
                 if (cui_input(ui, "kill-switch-expected",
                               kill_switch->expected,
@@ -133,6 +145,7 @@ static void kill_switch_tab(cui_ctx *ui, const char *socket_path,
                               .placeholder = "203.0.113.7") & CUI_CHANGED)
                     kill_switch->dirty = 1;
                 note(ui, text.ks_expected_hint, 0);
+                override_note(ui, dashboard, "--expect-ip");
             }
             if (cui_switch(ui, text.ks_allow_lan, &allow_lan,
                            .description = NULL)) {
@@ -140,12 +153,14 @@ static void kill_switch_tab(cui_ctx *ui, const char *socket_path,
                 kill_switch->dirty = 1;
             }
             note(ui, text.ks_allow_lan_hint, 1);
+            override_note(ui, dashboard, "--allow-lan");
             if (cui_switch(ui, text.ks_allow_ipv6, &allow_ipv6,
                            .description = NULL)) {
                 kill_switch->allow_ipv6_tunnel = allow_ipv6 ? 1 : 0;
                 kill_switch->dirty = 1;
             }
             note(ui, text.ks_allow_ipv6_hint, 1);
+            override_note(ui, dashboard, "--allow-ipv6-tunnel");
             cui_label(ui, text.ks_ifaces);
             {
                 char iflines[MW_JSON_STR_MAX];
@@ -194,6 +209,7 @@ static void kill_switch_tab(cui_ctx *ui, const char *socket_path,
                            .suffix = "s"))
                 kill_switch->dirty = 1;
             note(ui, text.ks_auto_resume_hint, 0);
+            override_note(ui, dashboard, "--auto-resume");
             cui_label(ui, text.ks_pins);
             for (i = 0; i < MW_NFT_MAX_PINS; i++) {
                 char label[32];
@@ -210,6 +226,7 @@ static void kill_switch_tab(cui_ctx *ui, const char *socket_path,
                     i >= (int)kill_switch->pin_count)
                     kill_switch->pin_count = i + 1;
             }
+            override_note(ui, dashboard, "--pin");
             if (apply_row(ui, text.ks_save, kill_switch->dirty)) {
                 size_t count = 0;
 
@@ -385,6 +402,10 @@ static void dns_tab(cui_ctx *ui, const char *socket_path,
                 dns->dirty = 1;
             }
             note(ui, text.dns_enable_hint, 0);
+            override_note(ui, dashboard, "--dns-listen");
+            override_note(ui, dashboard, "--dns-upstream");
+            override_note(ui, dashboard, "--dns-doh");
+            override_note(ui, dashboard, "--dns-dot");
             if (dns->enabled) {
                 if (cui_segmented(ui, "dns-mode", modes, 3, &mode,
                                   .full_width = true)) {
@@ -421,6 +442,7 @@ static void dns_tab(cui_ctx *ui, const char *socket_path,
                 note(ui, dns->requested_takeover ? text.dns_takeover_hint
                                                  : text.dns_takeover_off_hint,
                      !dns->requested_takeover);
+                override_note(ui, dashboard, "--dns-takeover");
             }
             if (apply_row(ui, text.dns_save, dns->dirty)) {
                 int save_rc = write_dns_settings(socket_path, dns);
@@ -524,6 +546,7 @@ static void network_tab(cui_ctx *ui, const char *socket_path,
                            .step = 1, .suffix = "s"))
                 settings->dirty = 1;
             note(ui, text.settings_interval_hint, 0);
+            override_note(ui, dashboard, "--interval");
             cui_label(ui, text.settings_endpoints);
             for (i = 0; i < MW_ENDPOINT_MAX; i++) {
                 char label[32];
@@ -539,6 +562,7 @@ static void network_tab(cui_ctx *ui, const char *socket_path,
                     settings->dirty = 1;
             }
             note(ui, text.settings_endpoints_hint, 0);
+            override_note(ui, dashboard, "--endpoint");
             if (cui_button(ui, text.settings_endpoint_defaults,
                            .variant = CUI_BUTTON_OUTLINE)) {
                 static const char *const defaults[] = {
@@ -589,6 +613,8 @@ static void network_tab(cui_ctx *ui, const char *socket_path,
                     CUI_CHANGED)
                     geo->dirty = 1;
             }
+            override_note(ui, dashboard, "--geo-url");
+            override_note(ui, dashboard, "--geo-db");
             if (geo->notice)
                 cui_alert(ui, geo->notice, .tone = geo->notice_tone);
         }

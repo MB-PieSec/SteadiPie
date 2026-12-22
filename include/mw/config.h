@@ -22,6 +22,12 @@ void mw_config_free(mw_config *config);
 /* Returns the value for key, or NULL. Later duplicates win. */
 const char *mw_config_get(const mw_config *config, const char *key);
 
+/* Copies every entry in src whose key starts with prefix into dst (replacing
+ * matching keys). Used to preserve kill-switch keys across a save from a
+ * daemon started without the --kill-switch gate. */
+mw_err mw_config_copy_prefix(mw_config *dst, const mw_config *src,
+                             const char *prefix);
+
 /* Writes config to path as "key = value" lines, atomically (temp file +
  * fsync + rename + parent fsync), mode 0600. An existing file is replaced.
  * Returns MW_ERR_DURABILITY if the target was replaced but the parent
