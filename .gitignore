@@ -4,6 +4,11 @@
 # Owner-local working files (kept out of the repo on purpose).
 /DESIGN.md
 /AGENTS(1).md
+/TestPhase.md
+/TaskPriority.md
+/conversations.md
+/reviewReports.md
+/scripts/agents/
 
 # Build output.
 /build/
