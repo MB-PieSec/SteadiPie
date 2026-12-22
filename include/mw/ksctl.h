@@ -58,6 +58,10 @@ typedef struct mw_ksctl {
  * first init (or previously initialized by this module); re-init snapshots
  * that storage transactionally. fw stays owned by the caller.
  * auto_resume_secs = 0 disables auto-resume.
+ * A zeroed expected (empty address, family 0) is accepted for a fail-closed
+ * startup with no expected IP yet: the blocking ruleset is installed and the
+ * state stays INIT/BLOCKED (never ARMED_OK) until reconfigure_observe
+ * supplies a real expected IP. A non-empty address must have family V4/V6.
  * Transactional on failure: restores the previous controller snapshot and
  * explicitly restores its previous backend ruleset when a backend existed.
  * For a zeroed fresh controller the previous logical snapshot has no product
@@ -131,7 +135,10 @@ mw_err mw_ksctl_connection_lost(mw_ksctl *c, unsigned long long now,
  * sync is transactional: the controller (state, pending target, flags) and
  * the backend ruleset are restored to their pre-call snapshot, or pending is
  * set with an explicit restore target if that restore fails. Panic stays
- * blocked until an explicit resume, even when automatic resume is configured. */
+ * blocked until an explicit resume, even when automatic resume is configured.
+ * Resume is refused while expected is empty (BUG-152 fail-closed startup has
+ * no expected IP yet); pause expiry can only return to the pre-pause blocked
+ * state in that case. */
 mw_err mw_ksctl_pause(mw_ksctl *c, unsigned seconds, unsigned long long now,
                       mw_ks_result *out);
 mw_err mw_ksctl_resume(mw_ksctl *c, unsigned long long now,

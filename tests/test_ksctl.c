@@ -212,7 +212,18 @@ int main(void)
     {
         mw_public_ip empty = {0};
 
-        MW_CHECK(mw_ksctl_init(&ctl, fw, &cfg, &empty, 0) == MW_ERR_INVALID);
+        MW_CHECK(mw_ksctl_init(&ctl, fw, &cfg, &empty, 0) == MW_OK);
+        MW_CHECK(mw_ksctl_state(&ctl) == MW_KS_INIT);
+        MW_CHECK(mw_ksctl_applied(&ctl) == 1);
+        MW_CHECK(mw_ksctl_expected(&ctl)->address[0] == '\0');
+        int armed = 0;
+
+        MW_CHECK(mw_fw_is_armed(fw, &armed) == MW_OK && armed == 1);
+        MW_CHECK(mw_ksctl_observe(&ctl, &expected, 9, &r) == MW_OK);
+        MW_CHECK(mw_ksctl_state(&ctl) == MW_KS_BLOCKED_IP_CHANGED);
+        MW_CHECK(mw_ksctl_resume(&ctl, 10, &r) == MW_ERR_INVALID);
+        MW_CHECK(mw_ksctl_state(&ctl) == MW_KS_BLOCKED_IP_CHANGED);
+        MW_CHECK(mw_ksctl_init(&ctl, fw, &cfg, &expected, 0) == MW_OK);
     }
     bad_cfg = cfg;
     bad_cfg.pin_count = MW_NFT_MAX_PINS + 1;

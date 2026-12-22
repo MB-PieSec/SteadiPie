@@ -987,6 +987,21 @@ static void test_crafted_backup_headers(void)
         }
     }
 
+    /* A newer backup magic is rejected like any unknown magic. */
+    make_backup_buf(buf, MW_RC_FILE, 0644, "x", 1);
+    memcpy(buf, "MWRB2", 5);
+    MW_CHECK(write_bytes(backup, buf, 25));
+    recovered = 99;
+    MW_CHECK(mw_rc_recover(path, &recovered) == MW_ERR_PARSE);
+    MW_CHECK(recovered == 0);
+    MW_CHECK(access(backup, F_OK) == 0);
+    {
+        char *got = read_text(path);
+
+        MW_CHECK_STR(got, original);
+        free(got);
+    }
+
     /* Oversized backup payload is rejected as range without reading it all. */
     memset(big, 0, sizeof big);
     make_backup_buf(big, MW_RC_FILE, 0644, NULL, 0);

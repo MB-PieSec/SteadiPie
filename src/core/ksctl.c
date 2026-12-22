@@ -217,9 +217,16 @@ mw_err mw_ksctl_init(mw_ksctl *c, mw_fw_backend *fw, const mw_nft_config *cfg,
     if (cfg->pin_count > MW_NFT_MAX_PINS ||
         cfg->exempt_count > MW_NFT_MAX_EXEMPT)
         return MW_ERR_INVALID;
-    if (expected->address[0] == '\0' ||
-        (expected->family != MW_IP_V4 && expected->family != MW_IP_V6))
+    /* An empty expected (zeroed family/address) is fail-closed startup with
+     * no expected IP yet (BUG-152): INIT installs the blocking ruleset, but
+     * observations cannot arm until reconfigure_observe supplies one. */
+    if (expected->address[0] == '\0') {
+        if (expected->family != 0)
+            return MW_ERR_INVALID;
+    } else if (expected->family != MW_IP_V4 &&
+               expected->family != MW_IP_V6) {
         return MW_ERR_INVALID;
+    }
     if (auto_resume_secs > MW_KS_AUTO_RESUME_MAX)
         return MW_ERR_INVALID;
 
@@ -415,7 +422,9 @@ mw_err mw_ksctl_resume(mw_ksctl *c, unsigned long long now,
 
     if (!c || !out)
         return MW_ERR_INVALID;
-    if (c->ks.state == MW_KS_INIT)
+    /* Empty expected (BUG-152 fail-closed startup) can never arm: a user
+     * resume must not install the traffic-allowing baseline without one. */
+    if (c->ks.state == MW_KS_INIT || c->expected.address[0] == '\0')
         return MW_ERR_INVALID;
     old = *c;
     logical_snapshot_flags(c, &old_applied, &old_rules);

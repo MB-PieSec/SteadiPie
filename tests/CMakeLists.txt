@@ -15,6 +15,32 @@ target_compile_definitions(test_atomic PRIVATE
     MW_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}")
 add_test(NAME atomic COMMAND test_atomic)
 
+add_executable(test_durability test_durability.c)
+target_link_libraries(test_durability PRIVATE mw_common mw_hardening)
+target_link_options(test_durability PRIVATE -Wl,--wrap=write -Wl,--wrap=fsync -Wl,--wrap=renameat)
+target_compile_definitions(test_durability PRIVATE
+    MW_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+add_test(NAME durability COMMAND test_durability)
+
+add_library(mw_test_durability_preload SHARED durability_preload.c)
+set_target_properties(mw_test_durability_preload PROPERTIES
+    PREFIX "" OUTPUT_NAME "mw_test_durability_preload")
+target_compile_options(mw_test_durability_preload PRIVATE
+    -Wall -Wextra -Wpedantic -Werror -fPIC
+    -fstack-protector-strong -D_FORTIFY_SOURCE=2)
+target_link_options(mw_test_durability_preload PRIVATE -Wl,-z,relro -Wl,-z,now)
+target_link_libraries(mw_test_durability_preload PRIVATE ${CMAKE_DL_LIBS})
+
+add_executable(test_daemon_durability test_daemon_durability.c)
+target_link_libraries(test_daemon_durability PRIVATE mw_common mw_hardening)
+target_compile_definitions(test_daemon_durability PRIVATE
+    MW_DAEMON_PATH="$<TARGET_FILE:${MW_PRODUCT_SLUG}-daemon>"
+    MW_DURABILITY_PRELOAD_SO="$<TARGET_FILE:mw_test_durability_preload>"
+    MW_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+add_dependencies(test_daemon_durability ${MW_PRODUCT_SLUG}-daemon
+    mw_test_durability_preload)
+add_test(NAME daemon_durability COMMAND test_daemon_durability)
+
 add_executable(test_mem test_mem.c)
 target_link_libraries(test_mem PRIVATE mw_common mw_hardening)
 add_test(NAME mem COMMAND test_mem)

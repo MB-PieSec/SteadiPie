@@ -150,6 +150,7 @@ struct daemon {
     mw_fw_backend *fw;
     const char *tz_backend;
     int ks_enabled;
+    int config_present; /* settings file exists (even if empty/bad, BUG-152) */
     mw_ksctl ksctl;
     mw_nft_config nft_cfg;
     unsigned auto_resume;
@@ -4219,6 +4220,7 @@ static void load_config(struct daemon *d, int flags_interval,
 
     if (rc == MW_ERR_NOTFOUND)
         return;
+    d->config_present = 1;
     if (rc != MW_OK) {
         log_line(d, MW_LOG_ERROR, "cannot load settings from %s: %s",
                  d->config_path, mw_strerror(rc));
@@ -6122,9 +6124,19 @@ int main(int argc, char **argv)
                 flags_allow_ipv6, flags_pin, flags_block_on_stop, &expected,
                 &expected_set);
     if (d.ks_enabled && !expected_set) {
-        fprintf(stderr, "%s-daemon: --kill-switch needs --expect-ip\n",
-                MW_PRODUCT_SLUG);
-        return EXIT_FAILURE;
+        if (!d.config_present) {
+            fprintf(stderr, "%s-daemon: --kill-switch needs --expect-ip\n",
+                    MW_PRODUCT_SLUG);
+            return EXIT_FAILURE;
+        }
+        /* BUG-152: an existing settings file that is empty/bad (for example
+         * truncated to zero bytes) must not prevent the kill switch from
+         * coming up. With no expected IP available, INIT still installs the
+         * blocking ruleset and the daemon stays fail-closed until the user
+         * supplies an expected IP (over IPC) or --expect-ip. */
+        fprintf(stderr,
+                "%s-daemon: settings unreadable or empty; starting kill switch "
+                "fail-closed without an expected IP\n", MW_PRODUCT_SLUG);
     }
     if (!d.ks_enabled && (expected_set || d.nft_cfg.pin_count > 0 ||
                           d.nft_cfg.allow_lan || d.nft_cfg.ipv6_allow_tunnel ||
@@ -6613,12 +6625,23 @@ int main(int argc, char **argv)
              d.endpoint_count, d.endpoint_count ? "on" : "off",
              (long long)d.check_interval_ms,
               d.geo_mode == 2 ? "offline" : d.geo_mode == 1 ? "online" : "off");
-    if (d.ks_enabled)
-        log_line(&d, MW_LOG_INFO,
-                 "kill switch on (backend %s, expected %s, pins %zu, lan %s,"
-                 " auto-resume %us; blocked until the first check matches)",
-                 d.fw_backend, expected.address, d.nft_cfg.pin_count,
-                 d.nft_cfg.allow_lan ? "allowed" : "blocked", d.auto_resume);
+    if (d.ks_enabled) {
+        const char *expected_text = mw_ksctl_expected(&d.ksctl)->address;
+
+        if (expected_text[0] == '\0')
+            log_line(&d, MW_LOG_WARN,
+                     "kill switch: starting blocked without an expected IP "
+                     "(settings unreadable or empty); set one in Settings -> "
+                     "Kill switch or pass --expect-ip");
+        else
+            log_line(&d, MW_LOG_INFO,
+                     "kill switch on (backend %s, expected %s, pins %zu, lan"
+                     " %s, auto-resume %us; blocked until the first check "
+                     "matches)",
+                     d.fw_backend, expected_text, d.nft_cfg.pin_count,
+                     d.nft_cfg.allow_lan ? "allowed" : "blocked",
+                     d.auto_resume);
+    }
     if (d.dns)
         log_line(&d, MW_LOG_INFO, "dns forwarder on %s -> %s",
                  d.dns_listen_text, d.dns_mode == 1 ? "DoH (HTTPS)" :
