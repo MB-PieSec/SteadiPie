@@ -1,45 +1,35 @@
 #!/usr/bin/env bash
-# ORV (TestPhase.md §1.7) for Task C4 (supplemental) scenario group 8: the
-# per-app cgroup join and the namespace launcher (M9.2/M9.3,
-# steadipie-run --cgroup-root / --netns).
+# ORV (TestPhase.md §1.7) for Task C4 scenario group 8: per-app cgroup join
+# and --netns isolation via steadipie-run. Needs a delegated cgroup v2
+# subtree under the REAL /sys/fs/cgroup, which the unprivileged namespace lab
+# (tests/lab/lab.sh) does not set up -- creating and delegating a cgroup is a
+# real host resource change, exactly the kind of thing host safety
+# (TestPhase.md §1.6) says must not be improvised inside the lab. This script
+# only touches a disposable test slice/scope it creates and removes itself;
+# it never touches an existing cgroup. Uses the mock firewall backend; it
+# tests launcher cgroup joining and network-namespace isolation, not nft
+# rule enforcement (that stays owner-run with the kill switch armed).
 #
-# steadipie-run --cgroup-root needs a REAL delegated cgroup v2 subtree: the
-# daemon must be able to mkdir "<cgroup-root>/<slug>-run/<profile>" and hand
-# it to the calling (unprivileged) user, and steadipie-run must be able to
-# write that group's cgroup.procs as that user. The A3 namespace lab
-# (tests/lab/) runs everything inside an unprivileged user namespace: the
-# "root" it grants is only root *inside that namespace* and carries no real
-# privilege over /sys/fs/cgroup, which belongs to the host's initial user
-# namespace. tests/lab/lab.sh and tests/lab/labctl were checked beforehand:
-# neither sets up a writable cgroup v2 subtree, so there is nothing to test
-# against there. Per the Task C4 (supplemental) builder prompt, this is
-# prepared here rather than improvised inside the lab. --netns only needs
-# CLONE_NEWUSER|CLONE_NEWNET, which could run unprivileged on its own, but
-# it is bundled into this same ORV run (not run inside the lab either) so
-# the owner gets both launcher results from one pass over the same profile
-# and rule.
-#
-# Never run this against a machine you depend on: it creates a cgroup v2
-# child directory and runs real commands under it and under a private
-# network namespace. Both are reversible and cleaned up, but read the
-# "About to do" list this script prints before confirming.
-#
-# Usage: MW_ALLOW_INTEGRATION=1 MW_ORV_CONFIRMED_VM=1 \
-#        [MW_CGROUP_ROOT=/sys/fs/cgroup] tests/orv/C4-launcher-cgroup.sh
+# Usage: sudo env MW_ALLOW_INTEGRATION=1 MW_ORV_CONFIRMED_VM=1 tests/orv/C4-launcher-cgroup.sh
 set -u
 
 if [ "${MW_ALLOW_INTEGRATION:-}" != "1" ]; then
-    echo "SKIP: MW_ALLOW_INTEGRATION=1 is not set (creates a cgroup v2 child group and a network namespace)" >&2
+    echo "SKIP: MW_ALLOW_INTEGRATION=1 is not set (creates a real cgroup v2 subtree and a network namespace)" >&2
     exit 77
 fi
 if [ "${MW_ORV_CONFIRMED_VM:-}" != 1 ]; then
-    echo "REFUSED: set MW_ORV_CONFIRMED_VM=1 only after confirming this is a disposable VM or namespace, not a machine you depend on." >&2
+    echo "REFUSED: set MW_ORV_CONFIRMED_VM=1 only after confirming this is a disposable VM." >&2
+    echo "This script creates/removes its own cgroup v2 slice and launches a netns'd child." >&2
     exit 1
 fi
-if ! grep -qs 'cgroup2' /proc/filesystems; then
-    echo "FAIL: cgroup v2 is not available on this kernel" >&2
+if [ "$(id -u)" -ne 0 ]; then
+    echo "FAIL: must run as root (cgroup delegation, CLONE_NEWNET)" >&2
     exit 1
 fi
+stat -f --format=%T /sys/fs/cgroup 2>/dev/null | grep -q cgroup2fs || {
+    echo "FAIL: /sys/fs/cgroup is not cgroup v2 (cgroup2fs)" >&2
+    exit 1
+}
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
 bin=${MW_BIN_DIR:-$root/build}
@@ -50,85 +40,99 @@ for f in "$D" "$C" "$RUN"; do
     [ -x "$f" ] || { echo "FAIL: missing $f; build first" >&2; exit 1; }
 done
 
-cgroup_root=${MW_CGROUP_ROOT:-/sys/fs/cgroup}
-if [ ! -d "$cgroup_root" ]; then
-    echo "FAIL: cgroup root $cgroup_root does not exist" >&2
-    exit 1
-fi
-probe="$cgroup_root/steadipie-run"
-if ! mkdir -p "$probe" 2>/dev/null; then
-    echo "FAIL: cannot create $probe -- this user has no delegated cgroup v2 subtree under $cgroup_root." >&2
-    echo "       Run as root, or point MW_CGROUP_ROOT at a subtree your systemd user slice delegates to you, then re-run." >&2
-    exit 1
-fi
-rmdir "$probe" 2>/dev/null || true
+slice="steadipie-orv-test.slice"
+scope="$slice/orv-launcher.scope"
+cgroot="/sys/fs/cgroup/$scope"
+
+echo "About to do the following, all removed/reverted at the end:" >&2
+echo "  1. create $cgroot (a disposable cgroup v2 subtree)" >&2
+echo "  2. run a daemon + steadipie-run --cgroup-root/--netns under it" >&2
+echo "  3. remove the test cgroup and kill every process this script started" >&2
+read -r -p "Continue? [y/N] " ans
+[ "$ans" = y ] || [ "$ans" = Y ] || { echo "aborted by operator"; exit 1; }
 
 ts=$(date -u +%Y%m%dT%H%M%SZ)
 outdir="$root/test-results"
 mkdir -p "$outdir"
 bundle="$outdir/C4-launcher-cgroup-$ts.txt"
-
-echo "cgroup root: $cgroup_root (confirmed writable by $(id -un))" >&2
-echo "About to do the following (all reversible):" >&2
-echo "  1. start a daemon (--fw-backend mock, no real firewall) with --cgroup-root $cgroup_root" >&2
-echo "  2. create a throwaway profile 'c4-launcher-test' over IPC" >&2
-echo "  3. add a cgroup rule for it and check the compiled nft text names its group" >&2
-echo "  4. run steadipie-run --cgroup-root $cgroup_root c4-launcher-test -- sleep 2," >&2
-echo "     and check cgroup.procs of its group while it runs" >&2
-echo "  5. run steadipie-run --netns c4-launcher-test -- a connectivity probe," >&2
-echo "     and check it sees loopback only, no route out" >&2
-echo "  6. remove the test cgroup and kill the daemon at the end" >&2
-read -r -p "Continue? [y/N] " ans
-[ "$ans" = y ] || [ "$ans" = Y ] || { echo "aborted by operator"; exit 1; }
+W=$(mktemp -d)
+sock="$W/orv.sock"
+DPID=
+RPID=
+PASS=0
+FAIL=0
 
 cleanup() {
-    pkill -9 -f 'steadipie-daemon --socket /run/steadipie-orv-launcher.sock' >/dev/null 2>&1 || true
-    rmdir "$cgroup_root/steadipie-run/c4-launcher-test" 2>/dev/null || true
-    rmdir "$cgroup_root/steadipie-run" 2>/dev/null || true
+    if [ -n "$RPID" ]; then
+        pkill -TERM -P "$RPID" 2>/dev/null
+        kill -9 "$RPID" 2>/dev/null
+        wait "$RPID" 2>/dev/null
+    fi
+    if [ -n "$DPID" ]; then
+        kill "$DPID" 2>/dev/null
+        wait "$DPID" 2>/dev/null
+    fi
+    rmdir "$cgroot/steadipie-run/orv-launcher-test" 2>/dev/null
+    rmdir "$cgroot/steadipie-run" 2>/dev/null
+    rmdir "$cgroot" 2>/dev/null
+    rmdir "/sys/fs/cgroup/$slice" 2>/dev/null
+    rm -rf "$W"
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
 
-ipc() { python3 "$root/tests/lab/ipc_client.py" /run/steadipie-orv-launcher.sock "$1"; }
+chk() { # label, command
+    if eval "$2"; then echo "PASS: $1" | tee -a "$bundle"; PASS=$((PASS + 1))
+    else echo "FAIL: $1" | tee -a "$bundle"; FAIL=$((FAIL + 1)); fi
+}
 
 {
-    echo "# C4 ORV: per-app cgroup join + namespace launcher -- $(date -u)"
-    echo "cgroup root: $cgroup_root"
-    echo
-    rm -f /run/steadipie-orv-launcher.sock
-    "$D" --socket /run/steadipie-orv-launcher.sock --fw-backend mock \
-        --cgroup-root "$cgroup_root" &
-    dpid=$!
-    sleep 1
-    echo "## set-profiles: create c4-launcher-test"
-    ipc '{"id":1,"cmd":"set-profiles","profiles":"c4-launcher-test|||system||"}' 2>&1
-    echo "## set-rules: a cgroup rule for it"
-    ipc '{"id":2,"cmd":"set-rules","rules":"cgroup|steadipie-run/c4-launcher-test|block|"}' 2>&1
-    echo "## rules readback"
-    ipc '{"id":3,"cmd":"rules"}' 2>&1
-    echo "## nft ruleset after the rule (expect the cgroup path to appear)"
-    nft list ruleset 2>&1
-    echo
-    echo "## steadipie-run --cgroup-root $cgroup_root c4-launcher-test -- sleep 2 (backgrounded)"
-    "$RUN" --socket /run/steadipie-orv-launcher.sock \
-        --cgroup-root "$cgroup_root" c4-launcher-test -- sleep 2 &
-    runpid=$!
-    sleep 0.5
-    echo "## cgroup.procs of its group while it runs (expect the child's pid, not empty)"
-    cat "$cgroup_root/steadipie-run/c4-launcher-test/cgroup.procs" 2>&1
-    wait "$runpid" 2>&1
-    echo "run exit: $?"
-    echo
-    echo "## steadipie-run --netns c4-launcher-test -- connectivity probe"
-    "$RUN" --socket /run/steadipie-orv-launcher.sock --netns c4-launcher-test -- \
-        sh -c 'ip -o addr show 2>&1; echo ---interfaces-above---; \
-               (curl -s --max-time 2 http://169.254.0.1/ >/dev/null 2>&1 && \
-                echo "REACHED SOMETHING EXTERNAL (leak!)") || \
-               echo "no external connectivity reached (expected)"'
-    echo "netns run exit: $?"
-    kill "$dpid" 2>/dev/null
-    wait "$dpid" 2>/dev/null
-} > "$bundle" 2>&1
+    echo "ORV C4-launcher-cgroup run: $ts"
+    echo "host: $(uname -a)"
+} > "$bundle"
 
-echo "Result bundle: $bundle"
-echo "Test cgroup and daemon cleaned up as a safety net (idempotent if already gone)."
-echo "Paste the bundle contents back for analysis. Not run by the agent; this is the owner's run."
+mkdir -p "$cgroot"
+chk "test cgroup subtree exists" "[ -d '$cgroot' ]"
+
+"$D" --socket "$sock" --log "$W/daemon.log" --fw-backend mock \
+    --rules "$W/rules.conf" --cgroup-root "$cgroot" \
+    --profiles "$W/profiles.conf" --apps "$W/apps.conf" \
+    --history "$W/history.bin" --config "$W/settings.conf" \
+    >"$W/daemon.out" 2>&1 &
+DPID=$!
+for _ in $(seq 1 50); do "$C" --socket "$sock" status >/dev/null 2>&1 && break; sleep 0.2; done
+ipc_ok() { # JSON request body -> reply has ok:1
+    python3 "$root/tests/lab/ipc_client.py" "$sock" "$1" 2>/dev/null |
+        grep -q '"ok":1'
+}
+chk "daemon started with test cgroup root" "$C --socket '$sock' status >/dev/null 2>&1"
+chk "throwaway profile created" \
+    "ipc_ok '{\"id\":1,\"cmd\":\"set-profiles\",\"profiles\":\"orv-launcher-test|||system||\"}'"
+
+"$RUN" --socket "$sock" --cgroup-root "$cgroot" orv-launcher-test -- \
+    /bin/sleep 5 >"$W/run.out" 2>"$W/run.err" &
+RPID=$!
+sleep 1
+chk "steadipie-run launched the child" "kill -0 $RPID 2>/dev/null"
+child_pid=$(pgrep -P "$RPID" -x sleep | head -n1)
+chk "the launched process actually joined the test cgroup" \
+    "[ -n '$child_pid' ] && grep -q 'orv-launcher.scope' /proc/$child_pid/cgroup"
+
+pkill -TERM -P "$RPID" 2>/dev/null; kill -9 "$RPID" 2>/dev/null; wait "$RPID" 2>/dev/null; RPID=
+
+"$RUN" --socket "$sock" --cgroup-root "$cgroot" --netns orv-launcher-test -- \
+    /bin/sleep 5 \
+    >"$W/netns.out" 2>"$W/netns.err" &
+RPID=$!
+sleep 1
+ns_child=$(pgrep -P "$RPID" -x sleep | head -n1)
+chk "the --netns child has a private network namespace" \
+    "[ -n '$ns_child' ] && [ \"\$(readlink /proc/$ns_child/ns/net)\" != \"\$(readlink /proc/self/ns/net)\" ]"
+chk "the --netns child cannot reach anything beyond loopback" \
+    "! nsenter -t $ns_child -n ping -c1 -W1 10.20.0.1 >/dev/null 2>&1"
+pkill -TERM -P "$RPID" 2>/dev/null; kill -9 "$RPID" 2>/dev/null; wait "$RPID" 2>/dev/null; RPID=
+
+echo "RESULT pass=$PASS fail=$FAIL" | tee -a "$bundle"
+echo "bundle: $bundle"
+[ "$FAIL" -eq 0 ]
