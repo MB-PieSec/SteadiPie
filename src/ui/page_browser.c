@@ -11,9 +11,16 @@
 #include "ui.h"
 
 /* The launcher is built next to this binary; the test can point at a stub. */
-#ifndef MW_RUN_BINARY
-#define MW_RUN_BINARY MW_PRODUCT_SLUG "-run"
+static const char *browser_run_binary(char *buf, size_t cap)
+{
+#ifdef MW_RUN_BINARY
+    (void)buf;
+    (void)cap;
+    return MW_RUN_BINARY;
+#else
+    return ui_sibling_binary(MW_PRODUCT_SLUG "-run", buf, cap);
 #endif
+}
 
 /* Reaps a finished hardened-browser launcher child. The running flag is
  * separate from the pid so demo screenshots can show the badge without a
@@ -55,6 +62,8 @@ static void browser_launch(cui_ctx *ui, const char *socket_path,
     browser_state *browser = &dashboard->browser;
     const char *kind = browser->launch_kind == 1 ? "chromium" : "firefox";
     char *argv[10];
+    char run_buf[MW_UI_HELPER_PATH_MAX];
+    const char *run_bin = browser_run_binary(run_buf, sizeof run_buf);
     int argc = 0;
     pid_t pid;
 
@@ -71,12 +80,12 @@ static void browser_launch(cui_ctx *ui, const char *socket_path,
         browser->notice_tone = CUI_TONE_DANGER;
         return;
     }
-    if (access(MW_RUN_BINARY, X_OK) != 0) {
+    if (access(run_bin, X_OK) != 0) {
         browser->notice = text.apps_launch_failed;
         browser->notice_tone = CUI_TONE_DANGER;
         return;
     }
-    argv[argc++] = (char *)MW_RUN_BINARY;
+    argv[argc++] = (char *)run_bin;
     argv[argc++] = (char *)"--socket";
     argv[argc++] = (char *)socket_path;
     argv[argc++] = (char *)"--browser";
@@ -90,7 +99,7 @@ static void browser_launch(cui_ctx *ui, const char *socket_path,
 
     pid = fork();
     if (pid == 0) {
-        execv(MW_RUN_BINARY, argv);
+        execv(run_bin, argv);
         _exit(127);
     }
     if (pid < 0) {

@@ -105,7 +105,8 @@ static void ui_fake_child(const char *path, int ready_fd,
 
     if (mw_ipc_server_open(path, &server) != MW_OK)
         _exit(1);
-    (void)write(ready_fd, &ready, 1);
+    if (write(ready_fd, &ready, 1) != 1)
+        _exit(1);
     (void)close(ready_fd);
     for (;;) {
         mw_ipc_conn *conn = NULL;

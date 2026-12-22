@@ -522,6 +522,7 @@ target_link_libraries(test_eventlog_ui PRIVATE mw_common mw_hardening cui::cui)
 add_test(NAME eventlog_ui COMMAND test_eventlog_ui)
 
 add_executable(test_shell_ui test_shell_ui.c
+    ${CMAKE_SOURCE_DIR}/src/ui/helper.c
     ${CMAKE_SOURCE_DIR}/src/ui/palette.c)
 target_link_libraries(test_shell_ui PRIVATE mw_common mw_hardening cui::cui)
 add_test(NAME shell_ui COMMAND test_shell_ui)
@@ -532,6 +533,7 @@ target_link_libraries(test_palette_ui PRIVATE mw_hardening cui::cui)
 add_test(NAME palette_ui COMMAND test_palette_ui)
 
 add_executable(test_killswitch_ui test_killswitch_ui.c
+    ${CMAKE_SOURCE_DIR}/src/ui/helper.c
     ${CMAKE_SOURCE_DIR}/src/ui/palette.c)
 target_link_libraries(test_killswitch_ui PRIVATE mw_common mw_hardening cui::cui)
 add_test(NAME killswitch_ui COMMAND test_killswitch_ui)

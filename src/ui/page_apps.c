@@ -10,9 +10,16 @@
 #include "ui.h"
 
 /* The launcher is built next to this binary; the test can point at a stub. */
-#ifndef MW_RUN_BINARY
-#define MW_RUN_BINARY MW_PRODUCT_SLUG "-run"
+static const char *apps_run_binary(char *buf, size_t cap)
+{
+#ifdef MW_RUN_BINARY
+    (void)buf;
+    (void)cap;
+    return MW_RUN_BINARY;
+#else
+    return ui_sibling_binary(MW_PRODUCT_SLUG "-run", buf, cap);
 #endif
+}
 
 static void apps_add(apps_state *apps)
 {
@@ -109,6 +116,8 @@ static void apps_launch(cui_ctx *ui, const char *socket_path,
     char argbuf[MW_APP_ARGS_MAX];
     char *argv[MW_APP_MAX_ARGS + 10];
     char line[128];
+    char run_buf[MW_UI_HELPER_PATH_MAX];
+    const char *run_bin = apps_run_binary(run_buf, sizeof run_buf);
     int argc = 0;
     size_t ntok;
     pid_t pid;
@@ -128,7 +137,7 @@ static void apps_launch(cui_ctx *ui, const char *socket_path,
         return;
     }
     (void)snprintf(argbuf, sizeof argbuf, "%s", a->args);
-    argv[argc++] = (char *)MW_RUN_BINARY;
+    argv[argc++] = (char *)run_bin;
     argv[argc++] = (char *)"--socket";
     argv[argc++] = (char *)socket_path;
     if (a->netns)
@@ -144,14 +153,14 @@ static void apps_launch(cui_ctx *ui, const char *socket_path,
     }
     argc += (int)ntok;
     argv[argc] = NULL;
-    if (access(MW_RUN_BINARY, X_OK) != 0) {
+    if (access(run_bin, X_OK) != 0) {
         apps->notice = text.apps_launch_failed;
         apps->notice_tone = CUI_TONE_DANGER;
         return;
     }
     pid = fork();
     if (pid == 0) {
-        execv(MW_RUN_BINARY, argv);
+        execv(run_bin, argv);
         _exit(127);
     }
     if (pid < 0) {

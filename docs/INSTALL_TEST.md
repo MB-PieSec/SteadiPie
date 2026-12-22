@@ -19,7 +19,10 @@ Check that `Depends:` includes the linked libraries plus `nftables` and
 `systemd`, `Recommends:` includes `ca-certificates`/`logrotate`, control
 archive scripts `postinst`/`prerm`/`postrm` are executable, and `conffiles`
 lists `/etc/steadipie/users.conf.example`, `/etc/logrotate.d/steadipie`, and
-the Chrome/Chromium native manifests.
+the Chrome/Chromium native manifests. The `packaging` test also checks release
+package hygiene (E5): installed binaries are stripped, only the six production
+ELF binaries are packaged, and Release binaries contain no demo/debug hooks,
+developer paths, or secret patterns.
 
 ## Maintainer scripts in a staging root
 

@@ -130,7 +130,14 @@ static void tail_200(const char *path, char *out, size_t cap)
         else
             start = end - (cap - 1);
     }
-    (void)snprintf(out, cap, "%s", start);
+    {
+        size_t n = strlen(start);
+
+        if (n >= cap)
+            n = cap - 1;
+        memcpy(out, start, n);
+        out[n] = '\0';
+    }
 }
 
 static int bundle_worker(const char *socket_path, void *arg)

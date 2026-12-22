@@ -3,6 +3,8 @@
 
 #include <cui/cui.h>
 
+#include <stddef.h>
+
 #include "state.h"
 
 #define MW_UI_MAX_EVENT_LINES 24
@@ -543,5 +545,10 @@ void draw_mismatch_dialog(cui_ctx *ui, const char *socket_path,
 /* Fills d with a fixed state from MW_UI_DEMO_STATE (demo.c). 1 when the name
  * was known. Only the screenshot harness sets that variable. */
 int demo_apply(dashboard_state *d, const char *name);
+
+#define MW_UI_HELPER_PATH_MAX 4096
+/* Resolves a helper installed beside this executable, so release binaries
+ * carry no build-tree path. */
+const char *ui_sibling_binary(const char *name, char *out, size_t cap);
 
 #endif /* MW_UI_H */

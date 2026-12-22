@@ -243,6 +243,7 @@ endif()
 
 add_executable(${MW_PRODUCT_SLUG}
     src/ui/main.c
+    src/ui/helper.c
     src/ui/strings.c
     src/ui/daemon_client.c
     src/ui/refresh.c
@@ -277,9 +278,7 @@ target_include_directories(${MW_PRODUCT_SLUG}ctl PRIVATE ${cui_SOURCE_DIR}/inclu
 # Per-app launcher (Tier 2, M9.1): a small standalone client, no UI code.
 add_executable(${MW_PRODUCT_SLUG}-run src/launcher/main.c)
 target_link_libraries(${MW_PRODUCT_SLUG}-run PRIVATE mw_common mw_hardening)
-# The Apps screen launches the sibling launcher binary; pass its real path.
-target_compile_definitions(${MW_PRODUCT_SLUG} PRIVATE
-    MW_RUN_BINARY="$<TARGET_FILE:${MW_PRODUCT_SLUG}-run>")
+# The Apps/Browser screens launch the sibling launcher resolved at runtime.
 add_dependencies(${MW_PRODUCT_SLUG} ${MW_PRODUCT_SLUG}-run)
 
 # Global panic hotkey helper (F21, M11.5): a tiny X11 grabber that sends the
@@ -287,8 +286,6 @@ add_dependencies(${MW_PRODUCT_SLUG} ${MW_PRODUCT_SLUG}-run)
 add_executable(${MW_PRODUCT_SLUG}-hotkey src/hotkey/main.c)
 target_link_libraries(${MW_PRODUCT_SLUG}-hotkey PRIVATE mw_common mw_hardening
     ${MW_X11_LIBRARY})
-target_compile_definitions(${MW_PRODUCT_SLUG} PRIVATE
-    MW_HOTKEY_BINARY="$<TARGET_FILE:${MW_PRODUCT_SLUG}-hotkey>")
 add_dependencies(${MW_PRODUCT_SLUG} ${MW_PRODUCT_SLUG}-hotkey)
 
 # Native messaging host (Tier 3, M10.1): the browser extension's only path
@@ -619,4 +616,6 @@ set(CPACK_DEBIAN_PACKAGE_CONTROL_EXTRA
     "${CMAKE_BINARY_DIR}/postinst;${CMAKE_BINARY_DIR}/prerm;${CMAKE_BINARY_DIR}/postrm;${CMAKE_BINARY_DIR}/conffiles")
 set(CPACK_DEBIAN_FILE_NAME "DEB-DEFAULT")
 set(CPACK_GENERATOR "DEB")
+# E5: the installed package must contain stripped release binaries.
+set(CPACK_STRIP_FILES TRUE)
 include(CPack)

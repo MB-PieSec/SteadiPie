@@ -52,7 +52,8 @@ static void fake_reject(const char *path, int ready_fd)
 
     if (mw_ipc_server_open(path, &server) != MW_OK)
         _exit(1);
-    (void)write(ready_fd, &ready, 1);
+    if (write(ready_fd, &ready, 1) != 1)
+        _exit(1);
     (void)close(ready_fd);
     if (mw_ipc_server_accept(server, &conn) != MW_OK)
         _exit(2);

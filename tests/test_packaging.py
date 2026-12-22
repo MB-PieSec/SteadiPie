@@ -457,6 +457,87 @@ def main():
             check(ext.returncode == 0,
                   f"dpkg-deb -x must succeed (rc={ext.returncode})")
             root = pathlib.Path(td)
+            # E5: release package hygiene: only production binaries, stripped
+            # ELF sections, no demo/debug hooks in Release, no secrets or
+            # developer paths in binary strings.
+            cache_path = build / "CMakeCache.txt"
+            check(cache_path.exists(), f"CMakeCache missing: {cache_path}")
+            cache = cache_path.read_text() if cache_path.exists() else ""
+            bt = re.search(r"^CMAKE_BUILD_TYPE:STRING=(.*)$", cache, re.M)
+            build_type = bt.group(1).strip() if bt else ""
+            check(bool(build_type),
+                  "CMakeCache must define CMAKE_BUILD_TYPE for release checks")
+            is_release = build_type == "Release"
+            elf_bins = sorted(
+                (p for p in root.rglob("*")
+                 if p.is_file() and p.read_bytes()[:4] == b"\x7fELF"),
+                key=lambda p: p.relative_to(root).as_posix())
+            elf_set = set(elf_bins)
+            expected_bins = {
+                "steadipie", "steadipie-daemon", "steadipiectl",
+                "steadipie-run", "steadipie-hotkey",
+                "steadipie-native-host",
+            }
+            actual_bins = {p.name for p in elf_bins}
+            check(actual_bins == expected_bins,
+                  "deb ELF binaries must be exactly the six release binaries "
+                  f"(got {sorted(actual_bins)})")
+            check(not any("tests/" in p.relative_to(root).as_posix()
+                          for p in root.rglob("*")),
+                  "deb must not package a tests directory")
+            have_readelf = shutil.which("readelf") is not None
+            check(have_readelf,
+                  "readelf required for release ELF symbol checks")
+            repo = pathlib.Path(__file__).resolve().parents[1]
+            dev_patterns = [
+                b"/home/", b"/root/", b"/Users/", b"\\Users\\",
+                b"/tmp/opencode", b"MaskWright",
+                str(repo).encode(), str(build.resolve()).encode(),
+            ]
+            secret_patterns = [
+                (rb"(?<![A-Za-z0-9_])TOKEN\s*=", "TOKEN="),
+                (rb"(?<![A-Za-z0-9_])PASSWORD\s*=", "PASSWORD="),
+                (rb"(?<![A-Za-z0-9_])SECRET\s*=", "SECRET="),
+                (rb"ghp_[A-Za-z0-9]{20,}", "GitHub token"),
+                (rb"github_pat_[A-Za-z0-9_]{20,}", "GitHub PAT"),
+                (rb"-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----",
+                 "private key"),
+                (rb"(?<![A-Za-z0-9_])\.env(?![A-Za-z0-9_])",
+                 ".env reference"),
+            ]
+            for p in sorted(root.rglob("*")):
+                if not p.is_file():
+                    continue
+                rel = p.relative_to(root).as_posix()
+                data = p.read_bytes()
+                secrets = [label for regex, label in secret_patterns
+                           if re.search(regex, data)]
+                check(not secrets,
+                      f"packaged {rel} contains secret pattern(s): {secrets}")
+                if is_release:
+                    leaks = [pat.decode("ascii", "replace")
+                             for pat in dev_patterns if pat and pat in data]
+                    check(not leaks,
+                          f"Release packaged {rel} contains developer path(s): "
+                          f"{leaks}")
+                if p not in elf_set:
+                    continue
+                if have_readelf:
+                    sec = subprocess.run(["readelf", "-S", "-W", str(p)],
+                                         capture_output=True, text=True)
+                    check(sec.returncode == 0,
+                          f"readelf -S failed for packaged {rel}")
+                    check(".symtab" not in sec.stdout and
+                          ".debug_" not in sec.stdout,
+                          f"packaged {rel} must be stripped of symbols/debug "
+                          "info")
+                if is_release:
+                    hooks = [hook for hook in
+                             (b"MW_UI_DEMO_STATE", b"MW_UI_WINDOW_SIZE")
+                             if hook in data]
+                    check(not hooks,
+                          f"Release packaged {rel} contains debug/demo hook(s): "
+                          f"{[h.decode() for h in hooks]}")
             manifests = list(root.rglob("steadipie_native_host.json"))
             chrome = next((p for p in manifests
                            if "opt/chrome" in p.as_posix()), None)

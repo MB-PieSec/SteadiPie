@@ -132,13 +132,40 @@ static void press_advancing(cui_ctx *ui, page *pages, int count,
 
 int main(void)
 {
-    cui_sw_renderer *sw = cui_sw_create();
-    cui_ctx *ui = cui_create(&(cui_ctx_desc){ .renderer = cui_sw_iface(sw) });
+    cui_sw_renderer *sw;
+    cui_ctx *ui;
     dashboard_state d;
     page pages[MW_PAGE_COUNT];
     int count;
     int i;
     int seen = 0;
+    {
+        char exe[1024];
+        char want[1024];
+        char got[MW_UI_HELPER_PATH_MAX];
+        char tiny[4];
+        ssize_t n = readlink("/proc/self/exe", exe, sizeof exe - 1);
+
+        CHECK(n > 0);
+        if (n > 0) {
+            char *slash;
+
+            exe[n] = '\0';
+            slash = strrchr(exe, '/');
+            CHECK(slash != NULL);
+            if (slash) {
+                (void)snprintf(want, sizeof want, "%.*s/review-helper",
+                               (int)(slash - exe), exe);
+                CHECK(strcmp(ui_sibling_binary("review-helper", got,
+                                               sizeof got), want) == 0);
+                CHECK(strcmp(got, want) == 0);
+            }
+        }
+        CHECK(strcmp(ui_sibling_binary("steadipie-run", tiny,
+                                       sizeof tiny), "") == 0);
+    }
+    sw = cui_sw_create();
+    ui = cui_create(&(cui_ctx_desc){ .renderer = cui_sw_iface(sw) });
 
     memset(&d, 0, sizeof d);
     d.tab = MW_PAGE_DASHBOARD;

@@ -10,13 +10,20 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-#ifndef MW_HOTKEY_BINARY
-#define MW_HOTKEY_BINARY MW_PRODUCT_SLUG "-hotkey"
-#endif
-
 #include "daemon_client.h"
 #include "palette.h"
 #include "ui.h"
+
+static const char *settings_hotkey_binary(char *buf, size_t cap)
+{
+#ifdef MW_HOTKEY_BINARY
+    (void)buf;
+    (void)cap;
+    return MW_HOTKEY_BINARY;
+#else
+    return ui_sibling_binary(MW_PRODUCT_SLUG "-hotkey", buf, cap);
+#endif
+}
 
 /* A one-line plain-language note under an option (DESIGN 6.4). Options that
  * weaken protection use the warning tone, never a full alert. */
@@ -75,18 +82,21 @@ static void hotkey_poll(dashboard_state *dashboard)
 static void hotkey_toggle(const char *socket_path,
                           dashboard_state *dashboard)
 {
+    char hotkey_buf[MW_UI_HELPER_PATH_MAX];
+    const char *hotkey_bin = settings_hotkey_binary(hotkey_buf,
+                                                    sizeof hotkey_buf);
     pid_t pid;
 
     if (dashboard->hotkey_pid > 0) {
         (void)kill(dashboard->hotkey_pid, SIGTERM);
         return; /* hotkey_poll reaps it next frame */
     }
-    if (access(MW_HOTKEY_BINARY, X_OK) != 0)
+    if (access(hotkey_bin, X_OK) != 0)
         goto fail;
     pid = fork();
     if (pid == 0) {
         (void)setsid();
-        execl(MW_HOTKEY_BINARY, MW_HOTKEY_BINARY, "--socket", socket_path,
+        execl(hotkey_bin, hotkey_bin, "--socket", socket_path,
               (char *)NULL);
         _exit(127);
     }
