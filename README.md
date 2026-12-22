@@ -135,6 +135,7 @@ purge. See [docs/SHUTDOWN.md](docs/SHUTDOWN.md) and
 | [Per-app launcher](docs/LAUNCHER.md) | Tier 2: run apps under a profile (`steadipie-run`) |
 | [Global panic shortcut](docs/HOTKEY.md) | Super+Shift+P panic helper |
 | [Performance](docs/PERFORMANCE.md) | C9 measurements: CPU, wake-ups, memory, startup, DNS/IPC latency, large history |
+| [UI tests](docs/UI_TESTS.md) | C7 click-through, daemon lifecycle, stress/resize/non-ASCII and screenshot baseline |
 
 ### Browser
 

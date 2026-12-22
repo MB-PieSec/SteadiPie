@@ -385,6 +385,9 @@ if(MW_PYTHON3_EXECUTABLE)
     add_test(NAME error_catalog
         COMMAND ${MW_PYTHON3_EXECUTABLE}
                 ${CMAKE_CURRENT_SOURCE_DIR}/test_error_catalog.py)
+    add_test(NAME screenshots
+        COMMAND ${MW_PYTHON3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/test_screenshots.py)
 else()
     message(STATUS "python3 not found: packaging test skipped")
 endif()

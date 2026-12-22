@@ -50,6 +50,7 @@ typedef struct fake_opts {
     int reject;       /* accept then close without reading (unauthorized uid) */
     int delay_ms;     /* delay every reply */
     int fail_history; /* reply ok:0 to history-status */
+    int kill_mid;     /* exit after receiving a request, before replying */
 } fake_opts;
 
 static void fake_child(const char *path, const fake_opts *opts,
@@ -90,6 +91,8 @@ static void fake_child(const char *path, const fake_opts *opts,
             continue;
         }
         cmd = mw_json_str(&req, "cmd");
+        if (opts->kill_mid)
+            _exit(9);
         if (cmd && log_path) {
             FILE *lf = fopen(log_path, "a");
 
@@ -607,6 +610,100 @@ int main(void)
         elapsed = mono_secs() - t0;
         CHECK(rc == -1); /* the fake rejects panic, but only after 400 ms */
         CHECK(elapsed >= 0.35 && elapsed < 1.5);
+    }
+    stop_fake(&fake);
+
+    /* Slow 500 ms replies: the UI must bound the refresh, report unresponsive
+     * honestly, then recover by itself when a fast daemon returns. */
+    memset(&d, 0, sizeof d);
+    d.tab = MW_PAGE_DASHBOARD;
+    CHECK(start_fake(&fake, "slow500",
+                     &(fake_opts){ .pid_value = 1115, .ks = "armed-ok",
+                                   .events = "slow500", .delay_ms = 500 },
+                     NULL));
+    {
+        double t0 = mono_secs();
+        double elapsed;
+
+        dashboard_refresh(fake.path, &d, 33.0);
+        elapsed = mono_secs() - t0;
+        CHECK(ui_link_state_of(&d) == UI_LINK_UNRESPONSIVE);
+        CHECK(d.connected == 0 && d.status_checked == 1);
+        CHECK(elapsed < 0.9);
+    }
+    stop_fake(&fake);
+    CHECK(start_fake(&fake, "slow500",
+                     &(fake_opts){ .pid_value = 1116, .ks = "armed-ok",
+                                   .events = "slow500ok", .delay_ms = 0 },
+                     NULL));
+    dashboard_refresh(fake.path, &d, 33.5); /* still inside backoff */
+    CHECK(ui_link_state_of(&d) == UI_LINK_UNRESPONSIVE);
+    dashboard_refresh(fake.path, &d, 35.0);
+    CHECK(ui_link_state_of(&d) == UI_LINK_CONNECTED && d.connected == 1);
+    CHECK(strstr(d.events, "slow500ok") != NULL);
+    stop_fake(&fake);
+
+    /* Daemon killed mid-request: a closed connection is a bounded failure,
+     * clears stale data, and a replacement daemon recovers after backoff. */
+    memset(&d, 0, sizeof d);
+    d.tab = MW_PAGE_DASHBOARD;
+    CHECK(start_fake(&fake, "killmid",
+                     &(fake_opts){ .pid_value = 1117, .ks = "armed-ok",
+                                   .events = "kill", .kill_mid = 1 },
+                     NULL));
+    {
+        double t0 = mono_secs();
+        double elapsed;
+
+        dashboard_refresh(fake.path, &d, 60.0);
+        elapsed = mono_secs() - t0;
+        CHECK(ui_link_state_of(&d) == UI_LINK_CONNECTION_FAILED);
+        CHECK(d.connected == 0 && d.status_checked == 1);
+        CHECK(d.events[0] == '\0');
+        CHECK(elapsed < 0.9);
+    }
+    stop_fake(&fake);
+    CHECK(start_fake(&fake, "killmid",
+                     &(fake_opts){ .pid_value = 1118, .ks = "armed-ok",
+                                   .events = "after-kill", .delay_ms = 0 },
+                     NULL));
+    dashboard_refresh(fake.path, &d, 62.0);
+    CHECK(ui_link_state_of(&d) == UI_LINK_CONNECTED && d.connected == 1);
+    CHECK(strstr(d.events, "after-kill") != NULL);
+    stop_fake(&fake);
+
+    /* Two independent UI clients connected to the same daemon at once. */
+    CHECK(start_fake(&fake, "twoui",
+                     &(fake_opts){ .pid_value = 1119, .ks = "armed-ok",
+                                   .events = "two-ui" }, NULL));
+    {
+        pid_t kids[2];
+        int k;
+
+        for (k = 0; k < 2; k++) {
+            kids[k] = fork();
+            if (kids[k] == 0) {
+                dashboard_state two;
+                int rc = 1;
+
+                memset(&two, 0, sizeof two);
+                two.tab = MW_PAGE_DASHBOARD;
+                dashboard_refresh(fake.path, &two, 70.0);
+                if (ui_link_state_of(&two) == UI_LINK_CONNECTED &&
+                    two.connected && two.daemon_pid == 1119 &&
+                    strstr(two.events, "two-ui") != NULL)
+                    rc = 0;
+                _exit(rc);
+            }
+            CHECK(kids[k] > 0);
+        }
+        for (k = 0; k < 2; k++) {
+            int status = -1;
+
+            if (kids[k] > 0)
+                CHECK(waitpid(kids[k], &status, 0) == kids[k] &&
+                      WIFEXITED(status) && WEXITSTATUS(status) == 0);
+        }
     }
     stop_fake(&fake);
 

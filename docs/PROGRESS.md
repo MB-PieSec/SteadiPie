@@ -174,7 +174,7 @@ Defined by `TestPhase.md` (process authority for this phase). Reports go to `bug
 | C4   | Kill switch lab matrix                                                  | confirmed      |
 | C5   | Chaos run                                                               | confirmed   |
 | C6   | Soak test                                                               | confirmed   |
-| C7   | UI tests                                                                | pending     |
+| C7   | UI tests                                                                | confirmed   |
 | C8   | Browser and extension tests                                             | confirmed   |
 | C9   | Resource and performance                                                | confirmed   |
 | C10  | Durability                                                              | confirmed   |

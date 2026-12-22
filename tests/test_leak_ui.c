@@ -196,6 +196,34 @@ int main(void)
     click_id(ui, &d, ui_switch_id(text.leak_drill));
     CHECK(d.leak.drill == 1);
 
+    /* Button spamming: start an async run and hammer Run again while it is
+     * in flight; the running guard/disabled button must reject duplicates,
+     * and polling once completes leaves one coherent result. */
+    d.leak.drill = 0;
+    frames(ui, &d, 2);
+    ui_action_set_async(1);
+    click(ui, &d, text.leak_run_again);
+    CHECK(d.leak.running == 1);
+    {
+        int k;
+
+        for (k = 0; k < 10; k++)
+            click(ui, &d, text.leak_run_again);
+    }
+    CHECK(d.leak.running == 1);
+    {
+        int loops = 0;
+
+        while (d.leak.running && loops++ < 300) {
+            ui_action_poll(ui, &d);
+            frames(ui, &d, 1);
+            usleep(10000);
+        }
+    }
+    CHECK(!d.leak.running);
+    CHECK(d.leak.checked == 1 && d.leak.ok == 1 && d.leak.count == 2);
+    ui_action_set_async(0);
+
     /* A dead daemon leaves an explicit unreachable state, never stale
      * results presented as current. Point the page at the dead socket first. */
     g_socket = "/tmp/no-such-socket";

@@ -397,6 +397,99 @@ int main(void)
                 }
                 CHECK(ui_draw_nonempty(ui));
             }
+
+            /* C7 stress: 200 profiles are refused cleanly by the product cap
+             * (16); the max set and 1000 history rows render; resize, both
+             * motion settings, long event lines and non-ASCII typed input. */
+            {
+                char ptext[8192];
+                char longline[260];
+                size_t poff = 0;
+                int li;
+                mw_profile_set parsed;
+
+                for (li = 0; li < 200; li++) {
+                    int n = snprintf(ptext + poff, sizeof ptext - poff,
+                                     "p%03d|||system||en_US.UTF-8\n", li);
+
+                    if (n < 0 || (size_t)n >= sizeof ptext - poff)
+                        break;
+                    poff += (size_t)n;
+                }
+                CHECK(li == 200);
+                CHECK(mw_profiles_parse(&parsed, ptext, poff) ==
+                      MW_ERR_RANGE);
+                loaded.profiles.set.count = MW_PROFILE_MAX;
+                for (li = 0; li < MW_PROFILE_MAX; li++) {
+                    mw_profile *p = &loaded.profiles.set.items[li];
+
+                    (void)snprintf(p->name, sizeof p->name,
+                                   "long-profile-name-%02d", li);
+                    (void)snprintf(p->locale, sizeof p->locale,
+                                   "en_US.UTF-8");
+                    p->tz_mode = MW_TZ_SYSTEM;
+                    loaded.profiles.row_id[li] = (unsigned)li;
+                }
+                loaded.history.ok = 1;
+                loaded.history.checked = 1;
+                loaded.history.locked = 0;
+                loaded.history.count = 1000;
+                loaded.history.sites_count = 1000;
+                loaded.history.sites_loaded = 1;
+                for (li = 0; li < 1000; li++) {
+                    (void)snprintf(loaded.history.sites[li].host,
+                                   sizeof loaded.history.sites[li].host,
+                                   "site%04d.long-subdomain.example.co.uk",
+                                   li);
+                    (void)snprintf(loaded.history.sites[li].ip,
+                                   sizeof loaded.history.sites[li].ip,
+                                   "203.0.113.%d", li % 250 + 1);
+                }
+                memset(longline, 'x', sizeof longline - 1);
+                longline[sizeof longline - 1] = '\0';
+                (void)snprintf(loaded.events, sizeof loaded.events,
+                               "2026-01-01T00:00:00Z INFO  %s\n", longline);
+                for (li = 0; li < 2; li++) {
+                    cui_set_viewport(ui, li == 0 ? 900 : 1100,
+                                     li == 0 ? 600 : 720, 1);
+                    cui_set_reduced_motion(ui, li == 0);
+                    for (pi = 0; pi < count; pi++) {
+                        loaded.tab = pages[pi].id;
+                        frames(ui, pages, count, &loaded, 2);
+                        CHECK(ui_draw_nonempty(ui));
+                    }
+                }
+                cui_set_reduced_motion(ui, true);
+                loaded.tab = MW_PAGE_HISTORY;
+                loaded.history.locked = 1;
+                loaded.history.exists = 1;
+                loaded.history.count = 0;
+                loaded.history.sites_count = 0;
+                loaded.history.sites_loaded = 0;
+                loaded.history.passphrase[0] = '\0';
+                cui_set_viewport(ui, 900, 1200, 1);
+                frames(ui, pages, count, &loaded, 2);
+                {
+                    cui_rect r = cui_get_rect(
+                        ui, cui_make_id(ui, "history-passphrase"));
+
+                    CHECK(r.w > 0 && r.h > 0);
+                    if (r.w > 0 && r.h > 0) {
+                        cui_input_mouse_move(ui, r.x + r.w / 2,
+                                             r.y + r.h / 2);
+                        frames(ui, pages, count, &loaded, 1);
+                        cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+                        frames(ui, pages, count, &loaded, 1);
+                        cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+                        frames(ui, pages, count, &loaded, 2);
+                    }
+                }
+                cui_input_text(ui, "caf\xc3\xa9-\xe6\x97\xa5\xe6\x9c\xac");
+                frames(ui, pages, count, &loaded, 2);
+                CHECK(strcmp(loaded.history.passphrase,
+                             "caf\xc3\xa9-\xe6\x97\xa5\xe6\x9c\xac") == 0);
+                CHECK(ui_draw_nonempty(ui));
+            }
             ui_fake_stop(&fd);
         }
     }
