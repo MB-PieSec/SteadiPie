@@ -444,7 +444,7 @@ All binaries built by CMake on Linux: `steadipie`, `steadipiectl`,
 | `steadipiectl` | prints usage | 0 | usage on stderr, stdout empty |
 | `steadipie-daemon` | prints usage | 0 | usage on stderr, stdout empty |
 | `steadipie-hotkey` | prints usage | 0 | usage on stderr, stdout empty |
-| `steadipie-run` | prints usage (same as no arguments; no special `--help` branch) | 2 | usage on stderr, stdout empty |
+| `steadipie-run` | `--help`/`-h` prints usage; no arguments prints usage | 0 for `--help`/`-h`, 2 with no arguments | usage on stderr, stdout empty |
 | `steadipie-native-host` | ignores every argument except `--socket PATH`; `--help` produces no output and waits on stdin until EOF | 0 | nothing |
 | `steadipie` (UI) | ignores all CLI arguments; `--help` starts the GUI (timed out under `timeout 2`) | 124 (killed by timeout) | nothing |
 
@@ -511,7 +511,7 @@ usage: steadipie-daemon [--socket PATH] [--log PATH] [--profiles PATH] [--rules 
   --cgroup-root is the cgroup v2 mount for per-app groups (default /sys/fs/cgroup).
 ```
 
-`steadipie-run --help` and `steadipie-run` with no arguments (stderr, exit 2):
+`steadipie-run --help` (stderr, exit 0) and `steadipie-run` with no arguments (stderr, exit 2):
 
 ```
 usage: steadipie-run [--socket PATH] [--cgroup-root PATH] [--netns]
