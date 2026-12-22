@@ -1,0 +1,53 @@
+# Changelog
+
+All notable changes to SteadiPie are recorded here. Versions follow
+[Semantic Versioning](https://semver.org/).
+
+## [0.2.0] - 2026-12-23
+
+This is the Linux test-phase candidate. The release gate (`F3`) and the
+owner-run real-host/clean-VM acceptance (`C12`/`D10`) are still pending.
+
+### Added
+
+- Linux daemon with user-configured public-IP monitoring, netlink interface
+  detection, tunnel/pin classification, event log, redacted diagnostics
+  bundle (`steadipiectl doctor` / Health panel), settings persistence and IPC.
+- Kill switch with persistent armed baseline, fail-closed boot behavior,
+  gateway-less WireGuard peer verification for pins, DNS/IPv6 leak rules,
+  user rules, split tunneling/LAN options, pause/resume/panic and local
+  `steadipiectl disarm` recovery.
+- Local DNS forwarder with plain UDP, DoT and DoH upstreams, system resolver
+  takeover/restore (resolv.conf, NetworkManager drop-in, systemd-resolved),
+  site-memory halt and per-site allow/remember/block actions.
+- CUI desktop UI: Dashboard, Event log, Settings (Network, DNS, Kill switch,
+  Appearance, Timezone, Reconnect), Profiles, Rules, Site history, Apps,
+  Browser, Leak test and Health pages with loading/error/empty states,
+  software-rendered tests and a 200-image screenshot baseline.
+- Tier 2 per-app launcher (`steadipie-run`, cgroup v2, optional network
+  namespace), hardened browser launcher, native messaging host and Firefox /
+  Chromium extensions (WebRTC policy, timezone/locale/geolocation/fingerprint
+  consistency and acceptance headers).
+- Optional IP reputation checks, global X11 panic hotkey helper, Debian
+  packaging with maintainer scripts, stripped release binaries, systemd
+  watchdog heartbeat and first-run UI guidance.
+
+### Changed
+
+- Settings and runtime truth are single-sourced and visible in the UI,
+  including CLI flag-override notices and plain-language daemon error
+  catalogs.
+- Release-build checks, stricter warning flags, shared helpers and the
+  performance/UI/stress verification suites were added during the test phase.
+
+### Known limitations / not yet verified
+
+- Windows components are cross-compiled and Wine-tested only; no real Windows
+  runtime verification yet.
+- Real-host staged firewall test (`C12`), clean-VM install/remove/purge
+  acceptance (`D10`) and final regression gate (`F3`) are pending owner
+  execution.
+- `BUG-150` is an accepted deferred UX limitation: a startup DNS-takeover
+  failure can report an honest degraded state until manual retry.
+- DNS-over-HTTPS on port 443 and DoT on non-853 ports are outside firewall
+  enforcement; captive portals remain blocked while traffic is blocked.

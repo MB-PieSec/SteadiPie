@@ -140,6 +140,7 @@ purge. See [docs/SHUTDOWN.md](docs/SHUTDOWN.md) and
 | [Settings matrix](docs/SETTINGS_MATRIX.md) | Every setting: UI, IPC, config key, CLI flag, default, validation, restart/live |
 | [Install and acceptance test](docs/INSTALL_TEST.md) | Package build checks plus the clean-VM install/remove/purge checklist |
 | [Health and diagnostics](docs/DIAGNOSTICS.md) | `steadipiectl doctor`, Health panel and redacted diagnostics bundle |
+| [Changelog](CHANGELOG.md) | Version history and release notes |
 
 ### Browser
 

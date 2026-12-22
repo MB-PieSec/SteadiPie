@@ -6,6 +6,7 @@
 #include <string.h>
 #include <time.h>
 
+#include <mw/branding.h>
 #include <mw/ipcheck.h>
 #include <mw/json.h>
 #include <mw/profile.h>
@@ -15,7 +16,7 @@
 #ifndef NDEBUG
 
 #define DEMO_HEAD \
-    "\"" MW_IPC_F_PID "\":4242,\"" MW_IPC_F_OK "\":1,\"" MW_IPC_F_STATUS "\":\"running\",\"" MW_IPC_F_VERSION "\":\"0.1.0\""
+    "\"" MW_IPC_F_PID "\":4242,\"" MW_IPC_F_OK "\":1,\"" MW_IPC_F_STATUS "\":\"running\",\"" MW_IPC_F_VERSION "\":\"" MW_VERSION_STRING "\""
 
 /* Documentation ranges only (RFC 5737 / RFC 3849): never a real address. */
 static char status_protected[384];
