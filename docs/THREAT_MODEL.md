@@ -20,9 +20,31 @@ public IP. It does not change the IP; it aligns everything around it.
 
 - IP spoofing or hiding the IP from the network. Not a VPN and not an
   anonymity guarantee.
-- Malware or privileged attackers on the host.
-- Compromise of the user's own VPN or resolver.
-- Advanced fingerprinting that detects script-level overrides.
+- Malware or privileged attackers on the host, including root or any process
+  with `CAP_NET_ADMIN` or, on Linux 5.17+, `CAP_NET_RAW` (it can set the
+  daemon's firewall mark or edit the nft table directly).
+- Compromise of the user's own VPN, configured DNS upstream, IP-check
+  endpoint, geo/reputation service, or browser.
+- Advanced fingerprinting that detects script-level overrides, and browser
+  facts the self-test reports as SKIP (it does not measure live WebRTC ICE
+  candidates or `Accept-Language` from inside a page). Browser policy can be
+  overridden by another extension or enterprise configuration.
+- DNS/DoH bypasses: with DNS takeover active, the rules drop direct UDP/TCP
+  53 and 853, but they do not block DNS-over-HTTPS on 443 or DoT on a
+  non-853 port; while takeover is off, direct resolver traffic is not
+  redirected. Applications/browsers can therefore reach a third-party
+  resolver outside the configured path.
+- Per-app isolation for apps not launched through `steadipie-run`; those apps
+  still get the network-level kill switch, but not per-app timezone/locale or
+  cgroup firewall rules.
+- Captive portals while traffic is blocked (no automatic portal-login flow),
+  or DNS connectivity when the daemon/forwarder crashes under active DNS
+  takeover: fail-closed DNS is intentional. Recover with `steadipiectl
+  dns-restore` while the daemon is stopped (or restart the daemon);
+  `steadipiectl disarm` only clears the firewall table and does not restore
+  `/etc/resolv.conf`.
+- Verified Windows runtime behavior: the Windows components are
+  cross-compiled and Wine-tested only (see `docs/WINDOWS.md`).
 
 ## Trust boundaries
 
@@ -62,9 +84,9 @@ public IP. It does not change the IP; it aligns everything around it.
   its truncation with `...` for both sinks.
 - The blocking ruleset and the persistent `ARMED_OK` armed baseline exempt one
   packet mark (`0x4d570001`). Only the daemon sets it, on its own HTTPS and
-  DNS sockets. Any process that can create a socket with that mark (root or
-  CAP_NET_ADMIN) can bypass the block by definition; such a process could also
-  edit the table directly.
+  DNS sockets. Any process that can create a socket with that mark (root,
+  CAP_NET_ADMIN, or CAP_NET_RAW on Linux 5.17+) can bypass the block by
+  definition; such a process could also edit the table directly.
 - The kill switch installs a persistent default-deny armed baseline whenever
   `ARMED_OK` is reached, even with no user cgroup rules: output policy `drop`,
   with first-match accepts for loopback, the daemon mark, configured exempt

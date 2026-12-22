@@ -9,7 +9,7 @@ DNS/timezone and systemd state.
 ```bash
 cmake -S . -B build-pkg -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_BUILD_TYPE=Release
 cmake --build build-pkg -j
-ctest --test-dir build-pkg -R '^(packaging|packaging_scripts)$' --output-on-failure
+ctest --test-dir build-pkg -R '^(packaging|packaging_scripts|screenshots)$' --output-on-failure
 (cd build-pkg && cpack -G DEB)
 dpkg-deb -I build-pkg/steadipie_*.deb
 dpkg-deb -c build-pkg/steadipie_*.deb | sed -n '1,120p'
@@ -22,7 +22,10 @@ lists `/etc/steadipie/users.conf.example`, `/etc/logrotate.d/steadipie`, and
 the Chrome/Chromium native manifests. The `packaging` test also checks release
 package hygiene (E5): installed binaries are stripped, only the six production
 ELF binaries are packaged, and Release binaries contain no demo/debug hooks,
-developer paths, or secret patterns.
+developer paths, or secret patterns. The `screenshots` check verifies the
+committed UI screenshot manifest; the maintainer-script and settings/config
+tests run in the ordinary test suite (`ctest --test-dir build-pkg
+--output-on-failure`).
 
 ## Maintainer scripts in a staging root
 
@@ -33,6 +36,11 @@ idempotent second configure, SUDO_USER/PKEXEC_UID allow-list insertion,
 malformed/unsafe `users.conf` left untouched with printed manual commands,
 prerm stop/disarm/dns-restore/tz-restore, and postrm state kept on remove and
 deleted on purge.
+
+The package-build and metadata commands above were run during F1 documentation
+sync (and by the E5 packaging checks); the install/remove/purge commands below
+still require the owner-run clean VM/snapshot (D10), because they modify the
+host firewall, DNS/timezone and systemd state.
 
 ## Clean-VM acceptance checklist (D10)
 

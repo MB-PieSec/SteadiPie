@@ -108,8 +108,8 @@ steadipiectl tz-restore [--config PATH]
 
 It reads the saved `tz_original` from `/var/lib/steadipie/settings.conf` and
 restores it with `timedatectl`; with no saved applied zone it is a safe no-op.
-The original zone is shown in the UI and in `timedatectl` history is *not*
-kept, so as a last resort copy it from the window first:
+The original zone is shown in the UI; `timedatectl` does not keep a history,
+so as a last resort copy it from the window first:
 
 ```
 timedatectl set-timezone <original-zone-from-the-UI>

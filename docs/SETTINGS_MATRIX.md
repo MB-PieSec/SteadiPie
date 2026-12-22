@@ -103,6 +103,16 @@ in `settings.conf` and have no UI control by design.
 | `--tz-backend linux\|mock` | `linux` | timezone backend | `docs/SHUTDOWN.md` |
 | `--resolvconf PATH`, `--nm-conf PATH` | `/etc/resolv.conf`, NetworkManager drop-in | test/container takeover overrides (need `--dns-takeover` or persisted takeover) | `docs/DNS.md` |
 
+## F1 documentation sync check (2026-12-23)
+
+Re-checked every `mw_config_get` key read by `load_config` against this
+matrix and against the UI/IPC tests: all are listed above, including the D7
+`ks_arm_at_startup` row and the D8 shutdown-related keys. CLI and package
+commands quoted in `README.md`, `docs/RECOVERY.md` and `docs/INSTALL_TEST.md`
+were exercised where safe (help/usage, lab dry-run and no-op recovery paths,
+DESTDIR install, packaging tests and CPack); host-destructive uninstall and
+real-systemd checks remain owner-run in `docs/INSTALL_TEST.md`.
+
 ## Audit findings and fixes
 
 - **Kill switch arm state was not persisted (UI field not saved):** `ks_enabled`

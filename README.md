@@ -41,9 +41,10 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
 cmake --build build -j
 ctest --test-dir build --output-on-failure
 
-# Replace 203.0.113.10 with your real current public IP (and add --pin for
-# your VPN endpoint) before starting; a wrong value blocks traffic until
-# `steadipiectl disarm`.
+# Replace 203.0.113.10 with your real current public IP. Add
+# --pin <vpn-ip>:<port> (for example --pin 203.0.113.20:51820) when using
+# a VPN tunnel; omit it when not using one. A wrong value blocks traffic
+# until `steadipiectl disarm`.
 ./build/steadipie-daemon --kill-switch --expect-ip 203.0.113.10 \
     --endpoint https://your-ip-echo.example/ &
 ./build/steadipie
@@ -136,6 +137,9 @@ purge. See [docs/SHUTDOWN.md](docs/SHUTDOWN.md) and
 | [Global panic shortcut](docs/HOTKEY.md) | Super+Shift+P panic helper |
 | [Performance](docs/PERFORMANCE.md) | C9 measurements: CPU, wake-ups, memory, startup, DNS/IPC latency, large history |
 | [UI tests](docs/UI_TESTS.md) | C7 click-through, daemon lifecycle, stress/resize/non-ASCII and screenshot baseline |
+| [Settings matrix](docs/SETTINGS_MATRIX.md) | Every setting: UI, IPC, config key, CLI flag, default, validation, restart/live |
+| [Install and acceptance test](docs/INSTALL_TEST.md) | Package build checks plus the clean-VM install/remove/purge checklist |
+| [Health and diagnostics](docs/DIAGNOSTICS.md) | `steadipiectl doctor`, Health panel and redacted diagnostics bundle |
 
 ### Browser
 
@@ -161,5 +165,6 @@ purge. See [docs/SHUTDOWN.md](docs/SHUTDOWN.md) and
 
 No telemetry, no update checks, no phone-home. The only network requests
 are the ones you configure (IP-check endpoints, optional geo lookup,
-optional reputation check). Logs and history store **hostnames only**,
-never full URLs; the site history is encrypted at rest.
+optional reputation check, and the DNS upstream when DNS forwarding/DoH/DoT
+is enabled). Logs and history store **hostnames only**, never full URLs; the
+site history is encrypted at rest.

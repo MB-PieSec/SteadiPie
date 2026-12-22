@@ -195,7 +195,7 @@ Defined by `TestPhase.md` (process authority for this phase). Reports go to `bug
 | E3   | Stricter compile checks                                                 | confirmed   |
 | E4   | Privilege reduction                                                     | confirmed |
 | E5   | Release-build checks                                                    | confirmed   |
-| F1   | Documentation sync                                                      | pending     |
+| F1   | Documentation sync                                                      | confirmed   |
 | F2   | Changelog and version                                                   | pending     |
 | F3   | Final regression                                                        | pending     |
 
