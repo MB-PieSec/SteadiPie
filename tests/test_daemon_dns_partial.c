@@ -319,8 +319,24 @@ static int install_clis(struct paths *p, const char *seq)
            write_fake_cli(p->resolvectl, p->logcli, p->counter, NULL, 0);
 }
 
+/* Fake nmcli that always refuses reload, for persistent startup refusal. */
+static int install_clis_nm_always_fail(struct paths *p)
+{
+    char script[1024];
+    int n;
+
+    setup_env(p->bin);
+    n = snprintf(script, sizeof script,
+                 "#!/bin/sh\nprintf '%%s\\n' \"$*\" >> '%s'\nexit 1\n",
+                 p->logcli);
+    if (n <= 0 || (size_t)n >= sizeof script)
+        return 0;
+    return write_text_file(p->nmcli, script, 0755) &&
+           write_fake_cli(p->resolvectl, p->logcli, p->counter, NULL, 0);
+}
+
 /* Clean startup failure: roll back all components, continue degraded, then
- * recover through a runtime set-dns retry. */
+ * recover automatically via the daemon's startup takeover retry (BUG-150). */
 static void test_startup_clean_rollback(void)
 {
     struct paths p;
@@ -355,6 +371,38 @@ static void test_startup_clean_rollback(void)
     MW_CHECK_STR(mw_json_str(&reply, "dns_truth"), "degraded");
     MW_CHECK(rmdir(p.resolv) == 0);
     MW_CHECK(write_text_file(p.resolv, "nameserver 192.0.2.53\n", 0644));
+    /* Wait for the daemon's own retry; no set-dns request is sent. */
+    {
+        int recovered = 0;
+        int try;
+
+        for (try = 0; try < 100; try++) {
+            const char *state;
+
+            if (dns_settings(p.socket, &reply) == 1 &&
+                (state = mw_json_str(&reply, "takeover_state")) != NULL &&
+                strcmp(state, "ok") == 0) {
+                recovered = 1;
+                break;
+            }
+            wait_ms(50);
+        }
+        MW_CHECK(recovered);
+    }
+    MW_CHECK(dns_settings(p.socket, &reply) == 1);
+    MW_CHECK(get_uint(&reply, "requested_takeover", 1));
+    MW_CHECK(get_uint(&reply, "resolvconf_state", 1));
+    MW_CHECK(get_uint(&reply, "nm_state", 1));
+    MW_CHECK(get_uint(&reply, "resolved_state", 4));
+    MW_CHECK(get_uint(&reply, "takeover_active", 1));
+    MW_CHECK_STR(mw_json_str(&reply, "takeover_state"), "ok");
+    MW_CHECK_STR(mw_json_str(&reply, "last_error"), "");
+    active = mw_json_str(&reply, "active_config");
+    MW_CHECK(active && strstr(active, "127.0.0.1:9") != NULL);
+    MW_CHECK(daemon_status(p.socket, &reply) == 1);
+    MW_CHECK_STR(mw_json_str(&reply, "dns_truth"), "ok");
+    MW_CHECK(file_contains(p.log, "startup takeover retry succeeded"));
+    /* A later runtime change still works after automatic recovery. */
     MW_CHECK(set_dns(p.socket, 1, 1, "127.0.0.1:53", "127.0.0.1:10", &reply) ==
              1);
     MW_CHECK(dns_settings(p.socket, &reply) == 1);
@@ -626,7 +674,9 @@ static void test_startup_nm_refusal(void)
     pid_t pid;
 
     MW_CHECK(setup_paths(&p, "nmrefuse"));
-    MW_CHECK(install_clis(&p, "1"));
+    /* Persistent refusal: startup clean rollback stays degraded while the
+     * daemon's automatic retry also keeps failing. */
+    MW_CHECK(install_clis_nm_always_fail(&p));
     pid = start_dns_daemon(p.socket, p.log, p.profiles, p.rules, p.apps,
                            p.history, p.config, p.resolv, p.nm);
     MW_CHECK(pid > 0);
@@ -646,6 +696,26 @@ static void test_startup_nm_refusal(void)
     MW_CHECK(file_contains(p.log, "cannot make NetworkManager leave DNS alone"));
     MW_CHECK(file_contains(p.nm, "original nm"));
     MW_CHECK(!file_contains(p.nm, "dns=none"));
+    /* Let at least one automatic retry run; it must fail cleanly and keep
+     * the honest degraded state without flipping to ok. Poll rather than
+     * assuming a fixed wall-clock slack under sanitizer/parallel load. */
+    {
+        int saw_retry = 0;
+        int try;
+
+        for (try = 0; try < 100; try++) {
+            if (file_contains(p.log, "startup takeover retry failed")) {
+                saw_retry = 1;
+                break;
+            }
+            wait_ms(50);
+        }
+        MW_CHECK(saw_retry);
+    }
+    MW_CHECK(dns_settings(p.socket, &reply) == 1);
+    MW_CHECK(get_uint(&reply, "requested_takeover", 1));
+    MW_CHECK(get_uint(&reply, "takeover_active", 0));
+    MW_CHECK_STR(mw_json_str(&reply, "takeover_state"), "degraded");
     MW_CHECK(stop_daemon(pid));
     rm_tree(p.root);
 }

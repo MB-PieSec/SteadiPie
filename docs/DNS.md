@@ -375,7 +375,12 @@ include `rollback_failed`,
 `listener_active`, `takeover_active`, `requested_takeover`, `takeover_state`,
 and `last_error`. Startup partial
 takeover continues with explicit degraded/partial state, immediately attempts
-cleanup rollback, and retains handles/backups if rollback fails. Stop attempts
+cleanup rollback, and retains handles/backups if rollback fails. If the
+rollback succeeds while takeover is still requested, the main loop retries the
+takeover once per second, suppressing component logs and logging only the
+first retry failure; a complete retry clears `last_error` and restores `ok`
+status, while a partial retry keeps the honest partial/error state for the
+existing resolver/link retry path. Stop attempts
 all components (resolved, NetworkManager, `resolv.conf`) even after one fails;
 a running daemon never clears/frees unresolved restore handles. Process-exit
 cleanup logs and frees memory while the on-disk `resolv.conf` backup and any

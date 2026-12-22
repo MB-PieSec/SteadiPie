@@ -1262,7 +1262,12 @@ changed in A4):
   runtime `set-dns`. A startup failure is not fatal: the daemon continues
   with explicit degraded/partial state, immediately attempts cleanup rollback
   via `stop_takeover`, and if rollback fails retains all handles/backups and
-  exposes residual component state through IPC/selftest. For an off-port
+  exposes residual component state through IPC/selftest. If rollback succeeds
+  while takeover is still requested, the main loop retries takeover once per
+  second, suppressing component logs and logging only the first retry failure;
+  a complete retry clears `last_error` and returns status to `ok`, a partial
+  retry keeps the partial/error state for the resolver link/route retry, and a
+  later successful runtime set-dns/disable cancels the retry. For an off-port
   listen address the startup log is `dns takeover incomplete` followed by
   `dns startup takeover rolled back` (the file is left untouched); the
   older `dns takeover skipped` line is only for capture failures. Selftest's
