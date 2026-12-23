@@ -102,6 +102,70 @@ int mw_gwmon_parse(const void *buf, size_t len, mw_ip_family family,
     return 0;
 }
 
+int mw_gwmon_parse_policy(const void *buf, size_t len, mw_ip_family family,
+                          unsigned *out, size_t cap, size_t *count)
+{
+    const struct nlmsghdr *nh;
+    unsigned int rem;
+    int af = (family == MW_IP_V6) ? AF_INET6 : AF_INET;
+    size_t added = 0;
+
+    if (!buf || !out || !count || cap == 0)
+        return 0;
+    if (family != MW_IP_V4 && family != MW_IP_V6)
+        return 0;
+    if (len > 0xffffffffu)
+        return 0;
+    if (*count > cap)
+        *count = cap;
+    rem = (unsigned int)len;
+    for (nh = (const struct nlmsghdr *)buf; NLMSG_OK(nh, rem);
+         nh = NLMSG_NEXT(nh, rem)) {
+        const struct rtmsg *rtm;
+        const struct rtattr *rta;
+        unsigned int rta_len;
+        unsigned table;
+        unsigned oif = 0;
+        int found_oif = 0;
+        size_t i;
+
+        if (nh->nlmsg_type != RTM_NEWROUTE)
+            continue;
+        if (nh->nlmsg_len < NLMSG_LENGTH(sizeof *rtm))
+            continue;
+        rtm = (const struct rtmsg *)NLMSG_DATA(nh);
+        if (rtm->rtm_family != af)
+            continue;
+        table = rtm->rtm_table;
+        rta = (const struct rtattr *)RTM_RTA(rtm);
+        rta_len = (unsigned int)((const char *)nh + nh->nlmsg_len -
+                                 (const char *)rta);
+        for (; RTA_OK(rta, rta_len); rta = RTA_NEXT(rta, rta_len)) {
+            if (rta->rta_type == RTA_TABLE &&
+                RTA_PAYLOAD(rta) == sizeof(unsigned int)) {
+                memcpy(&table, RTA_DATA(rta), sizeof table);
+            } else if (rta->rta_type == RTA_OIF &&
+                       RTA_PAYLOAD(rta) == sizeof(unsigned int)) {
+                memcpy(&oif, RTA_DATA(rta), sizeof oif);
+                found_oif = 1;
+            }
+        }
+        if (!found_oif || oif == 0 || table == RT_TABLE_MAIN ||
+            table == RT_TABLE_LOCAL || table == RT_TABLE_UNSPEC)
+            continue;
+        for (i = 0; i < *count; i++)
+            if (out[i] == oif)
+                break;
+        if (i < *count)
+            continue;
+        if (*count >= cap)
+            continue;
+        out[(*count)++] = oif;
+        added++;
+    }
+    return (int)added;
+}
+
 static int nla_ok(const struct nlattr *a, size_t rem)
 {
     return rem >= (size_t)NLA_HDRLEN &&
@@ -556,6 +620,9 @@ mw_err mw_gwmon_lookup(mw_ip_family family, mw_gw_state *out)
     unsigned ifindex = 0;
     char gwtext[MW_IP_TEXT_MAX];
     char ifname[IF_NAMESIZE];
+    unsigned poifs[MW_GW_MAX_POLICY_OIFS];
+    size_t pcount = 0;
+    size_t pi;
     int fd;
     int reads;
     int found = 0;
@@ -604,6 +671,8 @@ mw_err mw_gwmon_lookup(mw_ip_family family, mw_gw_state *out)
         if (got == 0)
             break;
 
+        (void)mw_gwmon_parse_policy(buf.bytes, (size_t)got, family, poifs,
+                                    MW_GW_MAX_POLICY_OIFS, &pcount);
         if (!found &&
             mw_gwmon_parse(buf.bytes, (size_t)got, family, &ifindex,
                            gwtext, sizeof gwtext))
@@ -613,18 +682,27 @@ mw_err mw_gwmon_lookup(mw_ip_family family, mw_gw_state *out)
     }
     close(fd);
 
-    if (!found)
-        return MW_OK; /* no default route via a tunnel: not an error */
+    if (found && if_indextoname(ifindex, ifname) &&
+        mw_iface_classify(ifname) == MW_IFACE_TUNNEL) {
+        out->known = 1;
+        out->gw.family = family;
+        (void)snprintf(out->gw.address, sizeof out->gw.address, "%s",
+                       gwtext);
+        if (gwtext[0] == '\0')
+            (void)wg_peer_endpoints(ifindex, &out->peers);
+        return MW_OK;
+    }
 
-    if (!if_indextoname(ifindex, ifname))
-        return MW_OK; /* interface vanished mid-lookup: treat as unknown */
-    if (mw_iface_classify(ifname) != MW_IFACE_TUNNEL)
-        return MW_OK; /* only report tunnel-owned gateways (Fix-X design) */
-
-    out->known = 1;
-    out->gw.family = family;
-    (void)snprintf(out->gw.address, sizeof out->gw.address, "%s", gwtext);
-    if (gwtext[0] == '\0')
-        (void)wg_peer_endpoints(ifindex, &out->peers);
+    /* BUG-158: no main default route through a tunnel (e.g. policy-routed
+     * throne-tun via table 2022 while main default stays on Wi-Fi). Report
+     * policy_routed only if at least one non-main route exits a recognized
+     * tunnel interface. */
+    for (pi = 0; pi < pcount; pi++) {
+        if (if_indextoname(poifs[pi], ifname) &&
+            mw_iface_classify(ifname) == MW_IFACE_TUNNEL) {
+            out->policy_routed = 1;
+            break;
+        }
+    }
     return MW_OK;
 }

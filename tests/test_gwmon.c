@@ -80,6 +80,33 @@ static void add_route(struct builder *b, int family, unsigned char dst_len,
     b->len += NLMSG_ALIGN(nh->nlmsg_len);
 }
 
+/* Appends an RTM_NEWROUTE with 32-bit RTA_TABLE + RTA_OIF, matching
+ * policy-routed tunnels whose tables are above the 8-bit rtm_table range. */
+static void add_policy_route(struct builder *b, int family,
+                             unsigned char dst_len, unsigned table,
+                             unsigned oif)
+{
+    unsigned char *base = b->buf + b->len;
+    struct nlmsghdr *nh = (struct nlmsghdr *)base;
+    struct rtmsg *rtm;
+    unsigned char *p;
+    size_t off = 0;
+
+    MW_CHECK(b->len + 256 <= sizeof b->buf);
+    memset(base, 0, 256);
+    nh->nlmsg_type = RTM_NEWROUTE;
+    nh->nlmsg_flags = NLM_F_MULTI;
+    rtm = (struct rtmsg *)NLMSG_DATA(nh);
+    rtm->rtm_family = (unsigned char)family;
+    rtm->rtm_dst_len = dst_len;
+    rtm->rtm_table = RT_TABLE_UNSPEC;
+    p = (unsigned char *)RTM_RTA(rtm);
+    off += put_rtattr(p + off, RTA_TABLE, &table, sizeof table);
+    off += put_rtattr(p + off, RTA_OIF, &oif, sizeof oif);
+    nh->nlmsg_len = (unsigned int)(NLMSG_LENGTH(sizeof *rtm) + off);
+    b->len += NLMSG_ALIGN(nh->nlmsg_len);
+}
+
 static void add_done(struct builder *b)
 {
     struct nlmsghdr *nh = (struct nlmsghdr *)(b->buf + b->len);
@@ -428,6 +455,60 @@ int main(void)
 
         MW_CHECK(mw_gwmon_parse_genl_family(NULL, 10, &family) == 0);
         MW_CHECK(mw_gwmon_parse_genl_family(b.buf, b.len, NULL) == 0);
+    }
+
+    /* BUG-158: policy-routed tunnel parser. Non-main/non-local routes via
+     * RTA_OIF are collected uniquely; main/local/malformed entries ignored. */
+    {
+        unsigned out[4];
+        size_t count = 0;
+        unsigned char gw4[4] = {192, 168, 100, 1};
+
+        MW_CHECK(mw_gwmon_parse_policy(NULL, 10, MW_IP_V4, out, 4, &count) ==
+                 0);
+        MW_CHECK(mw_gwmon_parse_policy(b.buf, 10, MW_IP_V4, NULL, 4,
+                                       &count) == 0);
+        MW_CHECK(mw_gwmon_parse_policy(b.buf, 10, MW_IP_V4, out, 4,
+                                       NULL) == 0);
+        MW_CHECK(mw_gwmon_parse_policy(b.buf, 10, MW_IP_V4, out, 0,
+                                       &count) == 0);
+        MW_CHECK(mw_gwmon_parse_policy(b.buf, 10, MW_IP_V6, out, 4,
+                                       &count) == 0);
+
+        reset(&b);
+        add_route(&b, AF_INET, 0, RT_TABLE_MAIN, gw4, sizeof gw4, 1, 7);
+        add_route(&b, AF_INET, 24, RT_TABLE_LOCAL, NULL, 0, 1, 9);
+        add_policy_route(&b, AF_INET, 2, 2022, 8);
+        count = 0;
+        MW_CHECK(mw_gwmon_parse_policy(b.buf, b.len, MW_IP_V4, out, 4,
+                                       &count) == 1);
+        MW_CHECK(count == 1 && out[0] == 8);
+
+        /* Duplicate OIF across messages is coalesced; distinct OIF appended. */
+        add_policy_route(&b, AF_INET, 1, 2022, 8);
+        add_policy_route(&b, AF_INET, 1, 3000, 11);
+        MW_CHECK(mw_gwmon_parse_policy(b.buf, b.len, MW_IP_V4, out, 4,
+                                       &count) == 1);
+        MW_CHECK(count == 2 && out[1] == 11);
+
+        /* Family mismatch and malformed/truncated messages add nothing. */
+        reset(&b);
+        add_policy_route(&b, AF_INET6, 2, 2022, 8);
+        count = 0;
+        MW_CHECK(mw_gwmon_parse_policy(b.buf, b.len, MW_IP_V4, out, 4,
+                                       &count) == 0);
+        MW_CHECK(count == 0);
+        reset(&b);
+        add_policy_route(&b, AF_INET, 2, 2022, 8);
+        ((struct nlmsghdr *)b.buf)->nlmsg_len = 0xffff;
+        MW_CHECK(mw_gwmon_parse_policy(b.buf, b.len, MW_IP_V4, out, 4,
+                                       &count) == 0);
+        MW_CHECK(count == 0);
+        reset(&b);
+        add_policy_route(&b, AF_INET, 2, 2022, 8);
+        MW_CHECK(mw_gwmon_parse_policy(b.buf, b.len / 2, MW_IP_V4, out, 4,
+                                       &count) == 0);
+        MW_CHECK(count == 0);
     }
 
     /* mw_gwmon_lookup()'s own argument/family validation needs no real

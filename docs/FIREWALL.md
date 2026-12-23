@@ -286,6 +286,15 @@ namespace against an existing path).
   not be read instead of claiming no rules are installed.
 - Pins are limited to four, and the protocol is not selectable (tcp and udp are
   both allowed on the pinned port).
+- Pin verification: with a main-table tunnel default route, each configured
+  pin must match the resolved tunnel gateway or, for a gateway-less tunnel,
+  the kernel WireGuard peer endpoint(s) (BUG-139/145/147). For a
+  policy-routed tunnel (routes in non-main/non-local tables via a recognized
+  tunnel interface, with the main default route left on a physical
+  interface), `gwmon` reports `policy_routed` and the configured pins are
+  accepted as the explicit user endpoint allowlist; expected public-IP
+  observation still gates `ARMED_OK`, and a wrong pin cuts the VPN transport
+  so fail-closed blocking follows. Known gateway mismatches remain blocked.
 - A failed IP check does not block. `BLOCKED_NO_CONNECTION` exists in the state
   machine but is not wired to a reliable link-down signal.
 - The panic latch is in memory only. A crash (`kill -9`) or a systemd

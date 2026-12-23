@@ -104,7 +104,15 @@ public IP. It does not change the IP; it aligns everything around it.
   address+port to match an endpoint read from the kernel's WireGuard peer list
   over generic netlink with a bounded 500 ms deadline; a missing family/error/
   timeout/non-WireGuard tunnel fails closed, and gateway-less peer matching is
-  capped at four endpoints. What this does not cover: the baseline trusts
+  capped at four endpoints. For a policy-routed tunnel (main default route
+  stays physical, non-main policy tables route through a recognized tunnel
+  interface), there is no main-table gateway or WireGuard peer list to
+  compare pins against; configured pins are accepted as the explicit user
+  endpoint allowlist once such a policy route exists (BUG-158). What this does
+  not cover: a wrong or malicious pin cannot be detected until the VPN
+  transport fails and expected-IP checks fail closed; policy-route presence
+  proves only that some non-main route uses a recognized tunnel interface,
+  not that every pin matches it. The baseline trusts
   kernel TUN/TAP/WireGuard/tunnel link kinds (`meta oifkind`) and recognized
   tunnel interface name patterns, so an unintended local tunnel device or
   name-matching interface can pass IPv4; pins gate VPN reconnection, not that

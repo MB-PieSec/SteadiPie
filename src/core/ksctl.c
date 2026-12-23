@@ -44,8 +44,15 @@ static int pin_matches_gateway(const mw_ksctl *c)
     size_t i;
     size_t j;
 
-    if (!c->gw.known)
+    if (!c->gw.policy_routed && !c->gw.known)
         return 0;
+    if (!c->gw.known) {
+        /* BUG-158: policy-routed tunnel (non-main tunnel route, main
+         * default route physical). There is no kernel gateway/peer list to
+         * compare against; the configured pins are an explicit user
+         * allowlist, while expected-IP observation still gates arming. */
+        return 1;
+    }
     if (c->gw.gw.address[0] == '\0') {
         if (c->gw.peers.count == 0)
             return 0;

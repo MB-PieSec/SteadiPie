@@ -1752,6 +1752,41 @@ int main(void)
         MW_CHECK(fw_armed(gfw) == 1);
         mw_fw_close(gfw);
 
+        /* BUG-158: a policy-routed tunnel (no main default via a tunnel,
+         * but gwmon found a non-main route through a recognized tunnel) has
+         * no kernel gateway/peer list to compare against; configured pins
+         * are accepted as the explicit allowlist while expected IP still
+         * gates arming. */
+        MW_CHECK(mw_fw_open("mock", &gfw) == MW_OK);
+        MW_CHECK(mw_ksctl_init(&gctl, gfw, &cfg, &expected, 0) == MW_OK);
+        memset(&ggw, 0, sizeof ggw);
+        ggw.known = 0;
+        ggw.policy_routed = 1;
+        mw_ksctl_set_gateway(&gctl, &ggw);
+        MW_CHECK(mw_ksctl_observe(&gctl, &expected, 907, &gres) == MW_OK);
+        MW_CHECK(mw_ksctl_state(&gctl) == MW_KS_ARMED_OK);
+        MW_CHECK(mw_ksctl_applied(&gctl) == 0);
+        MW_CHECK(mw_ksctl_rules_applied(&gctl) == 1);
+        MW_CHECK(mw_ksctl_pin_blocked(&gctl) == 0);
+        MW_CHECK(fw_armed(gfw) == 1);
+        mw_fw_close(gfw);
+
+        /* A known mismatching tunnel gateway is still fail-closed even if a
+         * policy route exists. */
+        MW_CHECK(mw_fw_open("mock", &gfw) == MW_OK);
+        MW_CHECK(mw_ksctl_init(&gctl, gfw, &cfg, &expected, 0) == MW_OK);
+        memset(&ggw, 0, sizeof ggw);
+        ggw.known = 1;
+        ggw.gw = ip_of("203.0.113.99");
+        ggw.policy_routed = 1;
+        mw_ksctl_set_gateway(&gctl, &ggw);
+        MW_CHECK(mw_ksctl_observe(&gctl, &expected, 908, &gres) == MW_OK);
+        MW_CHECK(mw_ksctl_state(&gctl) == MW_KS_BLOCKED_IP_CHANGED);
+        MW_CHECK(mw_ksctl_applied(&gctl) == 1);
+        MW_CHECK(mw_ksctl_pin_blocked(&gctl) == 1);
+        MW_CHECK(fw_armed(gfw) == 1);
+        mw_fw_close(gfw);
+
         /* pin_count == 0 is a complete no-op: an unknown gateway never
          * blocks an unpinned config, and pin_blocked stays 0. */
         {
