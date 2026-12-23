@@ -179,7 +179,7 @@ Defined by `TestPhase.md` (process authority for this phase). Reports go to `bug
 | C9   | Resource and performance                                                | confirmed   |
 | C10  | Durability                                                              | confirmed   |
 | C11  | Privacy and egress audit                                                | confirmed   |
-| C12  | Real-host staged test                                                   | pending     |
+| C12  | Real-host staged test                                                   | confirmed   |
 | D1   | IPC contract, single source of truth                                    | confirmed   |
 | D2   | Connection lifecycle in the UI                                          | confirmed   |
 | D3   | Socket path, permissions, authentication                                | confirmed   |
