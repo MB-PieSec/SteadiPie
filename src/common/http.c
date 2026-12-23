@@ -46,7 +46,8 @@ struct sink {
 };
 
 /* curl_global_init must run once per process, and is not thread-safe. The
- * daemon is single-threaded today; revisit if checks move to a worker. */
+ * daemon's network checks run in a fresh exec'd worker process, so curl
+ * initializes there without sharing the watchdog thread's locks. */
 static int g_curl_ready;
 
 static mw_err curl_ensure(void)

@@ -485,6 +485,7 @@ typedef struct ui_strings {
     const char *first_run_action;
     const char *first_run_hint;
     const char *service_start_command;
+    const char *status_stale_banner;
 } ui_strings;
 
 extern const ui_strings text;

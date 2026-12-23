@@ -65,9 +65,11 @@ are listed here for owner decision; no helper was added in E4:
   authorization (`CAP_DAC_OVERRIDE`/`CAP_FOWNER`/`CAP_CHOWN` would be broad).
 - **Timezone:** `timedatectl set-timezone` checks UID/Polkit, not just
   `CAP_SYS_TIME`.
-- **Cgroups / launcher prep:** creating and chowning
-  `/sys/fs/cgroup/steadipie-run/<profile>` needs a delegated cgroup subtree
-  (`Delegate=yes`) or a small helper owning `mkdir`/`chown`.
+- **Cgroups / launcher prep:** the packaged unit's `ExecStartPre=+mkdir`
+  creates `/sys/fs/cgroup/<slug>-run` before capabilities are reduced, so the
+  daemon's root UID can create/chown profile groups beneath it; a future
+  non-root daemon would need a delegated cgroup subtree (`Delegate=yes`) or a
+  small helper owning `mkdir`/`chown`.
 - **Reconnect command:** the owner-configured reconnect argv currently runs
   as UID 0 from the daemon (with the reduced capability set and
   `no_new_privs`). Moving it to an unprivileged helper with an explicit

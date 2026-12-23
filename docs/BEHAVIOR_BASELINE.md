@@ -31,8 +31,9 @@ the `fsync` fails; temp names use 128-bit random suffixes and stale product
 temp files from other pids are swept and each temp rename/sweep path
 revalidates the captured inode/type before acting; `mw_rc_recover`/`steadipiectl
 dns-restore` take/create and hold the same `/run/<slug>/daemon.lock` for the
-recovery, refuse with `MW_ERR_BUSY` while the daemon lock is live, and
-`dns-restore --help|-h` exits 2; daemon DNS updates the active kill-switch
+recovery (one lock now spans resolv.conf plus NetworkManager leftovers on the
+default command), refuse with `MW_ERR_BUSY` while the daemon lock is live, and
+`dns-restore --help|-h` exits 0; daemon DNS updates the active kill-switch
 ruleset config before commit and uses the precise rollback branches below,
 preserves the first backend `last_error`, and uses a durable NetworkManager
 reload-pending marker; runtime/lock permissions migrate legacy modes as
@@ -453,9 +454,9 @@ All binaries built by CMake on Linux: `steadipie`, `steadipiectl`,
 Additional help/usage behavior:
 
 - `steadipiectl --help` works only before a command; `fw`, `disarm`,
-  `dns-restore` are dispatched before the global parser, so
-  `steadipiectl fw --help` / `disarm --help` / `dns-restore --help|-h`
-  print usage and exit 2. `steadipiectl fw dry-run --help` likewise exits 2.
+  `dns-restore` are dispatched before the global parser and handle
+  `--help`/`-h` locally, printing usage and exiting 0 (including
+  `fw dry-run --help`).
 - `steadipiectl fw apply` without `--dev-revert-after` exits 2.
 - `steadipie-daemon` unknown option prints usage and exits 1 (EXIT_FAILURE);
   `steadipie-hotkey` unknown option/argument prints usage and exits 2;
@@ -803,8 +804,11 @@ Global: `--socket PATH` (parsed in global loop for `status`, `selftest`,
   fails or returns malformed output.
 - `disarm`: root required; writes the local-disarm marker and clears nft rules;
   prints `disarmed` (warns on stderr if the marker could not be written).
-- `dns-restore [PATH]`: root required; `--help|-h` prints usage and exits 2;
-  calls `mw_rc_recover` for the default `/etc/resolv.conf` or given path.
+- `dns-restore [PATH]`: root required; `--help|-h` prints usage and exits 0;
+  takes the product lock once, calls `mw_rc_recover_locked` for the default
+  `/etc/resolv.conf` or given path, and on the default invocation calls
+  `mw_nm_recover_locked` for leftover product NetworkManager drop-in/marker and
+  reload a running manager before releasing the lock.
   Refuses with `MW_ERR_BUSY` while `/run/<slug>/daemon.lock` is held by a live
   daemon. If the product runtime directory or lock cannot be created, opened,
   validated, or acquired (for example an inaccessible or invalid
@@ -1103,8 +1107,8 @@ changed in A4):
   `--config` (line 1), `--cgroup-root` (synopsis), and
   `--allow-ipv6-tunnel` (line 2) even though they are supported and described
   in the footer; `steadipiectl` synopsis shows `--socket` only for `status`
-  and `steadipiectl fw/disarm/dns-restore --help` exit 2; Windows
-  `win-fw`/`win-svc` have no `--help`.
+  (all local help commands now exit 0); Windows `win-fw`/`win-svc` have no
+  `--help`.
 - **BUG-005 (S4)**: persisted config keys are write-only:
   `dns_enabled` is saved by `save_config` but never read by `load_config`;
   `ks_enabled` is saved but startup only honors kill-switch keys when
@@ -1198,7 +1202,7 @@ changed in A4):
   lock cannot be created, opened, validated or acquired (no unlocked fallback),
   refuses with `MW_ERR_BUSY` while that lock is held by a live daemon, and is a
   no-op without a backup; the CLI's `dns-restore --help|-h` prints usage and
-  exits 2.
+  exits 0.
 - **Armed baseline (BUG-140/141, Fix-V2):** `ARMED_OK` always installs the
   persistent default-deny baseline rendered by `mw_nft_ruleset_armed()`
   (policy `drop`; loopback, daemon mark, exempt interfaces, pins, DNS-takeover
@@ -1227,10 +1231,13 @@ changed in A4):
   `nmcli general reload` succeed; a reload-only retry does not rewrite an
   already-restored drop-in (`file_restored` flag). Absent `nmcli` (exec exit
   127) or a missing NetworkManager parent directory returns
-  `MW_ERR_NOTFOUND` and is recorded as cleanly skipped (`nm_state=4`); a
-  present `nmcli` that refuses reload returns `MW_ERR_IO` and is an error,
-  never skipped (`nm_state=2` while retained; after a clean startup rollback
-  it can be `nm_state=0`/degraded). When the drop-in file
+  `MW_ERR_NOTFOUND` and is recorded as cleanly skipped (`nm_state=4`).
+  `nmcli` exit 8 ("NetworkManager is not running", expected at boot before
+  `network-pre.target`) keeps the drop-in and succeeds on apply; restore also
+  treats absent/not-running manager as no live reload needed. A present
+  `nmcli` that refuses reload returns `MW_ERR_IO` and is an error, never
+  skipped (`nm_state=2` while retained; after a clean startup rollback it can
+  be `nm_state=0`/degraded). When the drop-in file
   has been restored but reload fails, a durable
   `<nm-conf>.<slug>-reload-pending` marker is created beside it (with a
   resolvconf backup recording the marker's absence) and survives process

@@ -19,7 +19,10 @@
 #include "daemon_client.h"
 #include "ui.h"
 
-#define MW_UI_ACTION_TIMEOUT_MS 2000
+/* Covers the daemon's bounded helper timeout (5 s) plus margin; actions run
+ * off the frame loop, so a slow action never freezes the UI. */
+#define MW_UI_ACTION_TIMEOUT_MS 6000
+#define MW_UI_RECONNECT_TIMEOUT_MS 16000
 #define MW_UI_HISTORY_TIMEOUT_MS 10000
 
 static int cycle_active;
@@ -958,7 +961,6 @@ int read_events(const char *socket_path, char *events, size_t capacity)
 
     if (!events || capacity == 0)
         return 0;
-    events[0] = '\0';
     if (call_daemon(socket_path, request, 3, &parsed) != 1)
         return 0;
     value = mw_json_str(&parsed, MW_IPC_F_EVENTS);
@@ -980,7 +982,6 @@ int read_unsafe_periods(const char *socket_path, char *periods,
 
     if (!periods || capacity == 0)
         return 0;
-    periods[0] = '\0';
     if (call_daemon(socket_path, request, 11, &parsed) != 1)
         return 0;
     value = mw_json_str(&parsed, MW_IPC_F_PERIODS);
@@ -1563,7 +1564,8 @@ int run_reconnect(const char *socket_path)
     mw_json_obj reply;
     uint64_t exit_ok;
 
-    if (call_daemon(socket_path, request, 36, &reply) != 1 ||
+    if (call_daemon_timeout(socket_path, request, 36,
+                            MW_UI_RECONNECT_TIMEOUT_MS, &reply) != 1 ||
         !mw_json_uint(&reply, MW_IPC_F_EXIT_OK, &exit_ok) || exit_ok > 1)
         return -1;
     return exit_ok == 1 ? 1 : 0;
@@ -2288,8 +2290,11 @@ static int name_ok(const char *name)
     return 1;
 }
 
-/* One page is "host<TAB>ip\n" per record; see reply_sites in the daemon. */
-static int add_sites_chunk(const char *chunk, history_state *history)
+/* One page is "host<TAB>ip\n" per record; see reply_sites in the daemon.
+ * Parses into caller-owned scratch storage so a mid-transfer timeout cannot
+ * clear or mix the last complete site list. */
+static int add_sites_chunk(const char *chunk, mw_history_site *sites,
+                           size_t *count)
 {
     const char *p = chunk;
 
@@ -2303,14 +2308,13 @@ static int add_sites_chunk(const char *chunk, history_state *history)
         hlen = (size_t)(tab - p);
         ilen = (size_t)(nl - tab - 1);
         if (hlen == 0 || hlen >= MW_HISTORY_HOST_MAX ||
-            ilen >= MW_HISTORY_IP_MAX ||
-            history->sites_count >= MW_HISTORY_MAX)
+            ilen >= MW_HISTORY_IP_MAX || *count >= MW_HISTORY_MAX)
             return 0;
-        memcpy(history->sites[history->sites_count].host, p, hlen);
-        history->sites[history->sites_count].host[hlen] = '\0';
-        memcpy(history->sites[history->sites_count].ip, tab + 1, ilen);
-        history->sites[history->sites_count].ip[ilen] = '\0';
-        history->sites_count++;
+        memcpy(sites[*count].host, p, hlen);
+        sites[*count].host[hlen] = '\0';
+        memcpy(sites[*count].ip, tab + 1, ilen);
+        sites[*count].ip[ilen] = '\0';
+        (*count)++;
         p = nl + 1;
     }
     return 1;
@@ -2319,12 +2323,16 @@ static int add_sites_chunk(const char *chunk, history_state *history)
 int read_sites(const char *socket_path, history_state *history)
 {
     char request[128];
+    mw_history_site *tmp;
+    size_t count = 0;
     uint64_t offset = 0, total = 0;
     int pages = 0;
 
     if (!history)
         return 0;
-    history->sites_count = 0;
+    tmp = calloc(MW_HISTORY_MAX, sizeof *tmp);
+    if (!tmp)
+        return 0;
     for (;;) {
         mw_json_obj reply;
         const char *chunk;
@@ -2334,26 +2342,45 @@ int read_sites(const char *socket_path, history_state *history)
         n = snprintf(request, sizeof request,
                      "{\"" MW_IPC_F_ID "\":18,\"" MW_IPC_F_CMD "\":\"" MW_IPC_CMD_HISTORY_SITES "\",\"" MW_IPC_F_OFFSET "\":%llu}",
                      (unsigned long long)offset);
-        if (n < 0 || (size_t)n >= sizeof request)
+        if (n < 0 || (size_t)n >= sizeof request) {
+            free(tmp);
             return 0;
-        if (call_daemon(socket_path, request, 18, &reply) != 1)
+        }
+        if (call_daemon(socket_path, request, 18, &reply) != 1) {
+            free(tmp);
             return 0;
+        }
         chunk = mw_json_str(&reply, MW_IPC_F_CHUNK);
         if (!chunk || !mw_json_uint(&reply, MW_IPC_F_TOTAL, &total) ||
-            !mw_json_uint(&reply, MW_IPC_F_NEXT, &next) || total > MW_HISTORY_MAX ||
-            next < offset || next > total)
+            !mw_json_uint(&reply, MW_IPC_F_NEXT, &next) ||
+            total > MW_HISTORY_MAX || next < offset || next > total) {
+            free(tmp);
             return 0;
-        if (!add_sites_chunk(chunk, history))
+        }
+        if (!add_sites_chunk(chunk, tmp, &count)) {
+            free(tmp);
             return 0;
-        if (next == offset && next != total)
+        }
+        if (next == offset && next != total) {
+            free(tmp);
             return 0; /* no progress: a broken daemon must not spin us */
+        }
         offset = next;
         if (offset >= total)
             break;
-        if (++pages > (int)MW_HISTORY_MAX)
+        if (++pages > (int)MW_HISTORY_MAX) {
+            free(tmp);
             return 0;
+        }
     }
-    return (uint64_t)history->sites_count == total;
+    if ((uint64_t)count != total) {
+        free(tmp);
+        return 0;
+    }
+    memcpy(history->sites, tmp, count * sizeof *tmp);
+    history->sites_count = count;
+    free(tmp);
+    return 1;
 }
 
 int forget_site(const char *socket_path, const char *host)

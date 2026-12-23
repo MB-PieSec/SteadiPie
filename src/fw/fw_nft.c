@@ -5,6 +5,7 @@
 
 #include "fw_internal.h"
 #include <mw/branding.h>
+#include <mw/exec.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -40,10 +41,9 @@ static mw_err run_nft(char *const argv[], int quiet)
         execvp("nft", argv);
         _exit(127);
     }
-    while (waitpid(pid, &status, 0) < 0) {
-        if (errno != EINTR)
-            return MW_ERR_IO;
-    }
+    if (mw_exec_finish(pid, -1, NULL, 0, NULL,
+                       MW_EXEC_DEFAULT_TIMEOUT_MS, &status) != MW_OK)
+        return MW_ERR_IO;
     if (!WIFEXITED(status))
         return MW_ERR_IO;
     if (WEXITSTATUS(status) == 127)
@@ -58,11 +58,9 @@ static mw_err run_nft_capture(char *const argv[], char *out, size_t cap)
 {
     int pfd[2];
     pid_t pid;
-    int status;
-    int read_err = 0;
-    size_t used = 0;
+    int status = 0;
     int overflow = 0;
-    char drain[256];
+    mw_err er;
 
     if (!out || cap == 0)
         return MW_ERR_INVALID;
@@ -93,34 +91,9 @@ static mw_err run_nft_capture(char *const argv[], char *out, size_t cap)
         _exit(127);
     }
     (void)close(pfd[1]);
-    for (;;) {
-        ssize_t n = read(pfd[0], drain, sizeof drain);
-        size_t i;
-
-        if (n < 0) {
-            if (errno == EINTR)
-                continue;
-            read_err = 1;
-            break;
-        }
-        if (n == 0)
-            break;
-        for (i = 0; i < (size_t)n; i++) {
-            if (used + 1 < cap)
-                out[used++] = drain[i];
-            else
-                overflow = 1;
-        }
-    }
-    (void)close(pfd[0]);
-    while (waitpid(pid, &status, 0) < 0) {
-        if (errno != EINTR)
-            return MW_ERR_IO;
-    }
-    out[used] = '\0';
-    if (read_err || overflow)
-        return MW_ERR_IO;
-    if (!WIFEXITED(status))
+    er = mw_exec_finish(pid, pfd[0], out, cap, &overflow,
+                        MW_EXEC_DEFAULT_TIMEOUT_MS, &status);
+    if (er != MW_OK || overflow || !WIFEXITED(status))
         return MW_ERR_IO;
     if (WEXITSTATUS(status) == 127)
         return MW_ERR_NOTFOUND;

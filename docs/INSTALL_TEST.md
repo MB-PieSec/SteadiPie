@@ -34,8 +34,11 @@ Verified offline by `tests/test_maintainer_scripts.py` (CTest
 fake `systemctl`/control binary: fresh enable+start, reload-before-restart,
 idempotent second configure, SUDO_USER/PKEXEC_UID allow-list insertion,
 malformed/unsafe `users.conf` left untouched with printed manual commands,
-prerm stop/disarm/dns-restore/tz-restore, and postrm state kept on remove and
-deleted on purge.
+postinst fresh enable/start versus upgrade reload/try-restart without
+re-enabling or starting a stopped/disabled unit, prerm remove/purge/deconfigure
+stop/disarm/dns-restore/tz-restore (upgrade leaves the running service and rules
+untouched), and postrm state kept on remove and deleted on purge (including
+generated users.conf, daemon.conf and stale users.conf temp files).
 
 The package-build and metadata commands above were run during F1 documentation
 sync (and by the E5 packaging checks); the install/remove/purge commands below
@@ -83,9 +86,12 @@ Record the exact command output and any deviation.
    `WATCHDOG=1` every 20 s; e.g. `SIGSTOP` the daemon and observe systemd
    restart; rules stay installed).
 9. Remove: `sudo apt remove steadipie` stops via `prerm`, disarms, restores
-   DNS/timezone; state under `/var/lib/steadipie` is kept. Purge:
-   `sudo apt purge steadipie` removes state, logs and generated
-   `users.conf`. Reinstall and launch: first-run screen appears again.
+   DNS/timezone; state under `/var/lib/steadipie` is kept. Upgrade leaves a
+   running daemon/rules/DNS/timezone in place and restarts only an active unit
+   after reload, preserving an administrator-disabled or stopped service.
+   Purge: `sudo apt purge steadipie` removes state, logs, generated
+   `users.conf` and operator `daemon.conf`. Reinstall and launch: first-run
+   screen appears again.
 10. Egress audit during the run: only configured endpoints (plus OS DNS as
     configured) are contacted; no telemetry/update traffic.
 
@@ -98,7 +104,7 @@ ones are absent). Runtime sandbox behaviour is confirmed in the VM checklist
 
 | Directive | Set? | Why safe / verification |
 |---|---|---|
-| `ProtectSystem=full` | yes | `/usr` read-only; `/etc` stays writable for `resolv.conf`, its backup sibling and the NetworkManager drop-in (BUG-074/112). |
+| `ProtectSystem=yes` | yes | `/usr` read-only; `/etc` stays writable for `resolv.conf`, its backup sibling and the NetworkManager drop-in. `ProtectSystem=full` also mounts `/etc` read-only on systemd and broke DNS takeover (D10 finding, supersedes BUG-074/112). |
 | `ProtectSystem=strict` | skipped | Would make `/etc` read-only and break DNS takeover/restore and timezone-adjacent config writes. |
 | `ProtectHome=yes` | yes | Daemon state lives in `/var/lib`, `/etc`, `/run`, `/var/log`; no user home access needed. |
 | `PrivateTmp=yes` | yes | nft atomic temp ruleset uses the private `/tmp`; no shared temp paths are required. |
@@ -118,5 +124,6 @@ ones are absent). Runtime sandbox behaviour is confirmed in the VM checklist
 | `DynamicUser`/`User`/`Group` | skipped | Daemon owns root-run `/etc` resolver files and invokes root/Polkit helpers. |
 | `RuntimeDirectoryMode=0755` | yes | Socket contract: traversable runtime dir, socket 0666 with SO_PEERCRED uid allow-list gate. |
 | `StateDirectoryMode=0700` | yes | Root-only `/var/lib/<slug>` state/history/settings; daemon creates files 0600. |
-| `ConfigurationDirectoryMode=0755` | yes | Root-owned `/etc/<slug>` container for `users.conf` and optional `daemon.conf`. |
+| `ConfigurationDirectoryMode=0755` | yes | Root-owned `/etc/<slug>` container for `users.conf` and optional `daemon.conf`; package directory mode and postinst normalization both enforce 0755. |
+| `ExecStartPre=-+/usr/bin/mkdir -p -m 0755 /sys/fs/cgroup/<slug>-run` | yes | Creates the root-owned shared cgroup subtree before the reduced capability set; `/sys/fs/cgroup` is 0555 and per-app grouping stays off without it (non-fatal). |
 | `WatchdogSec=60` | yes | Daemon sends `READY=1` and periodic `WATCHDOG=1` on `NOTIFY_SOCKET`; systemd restarts on timeout (`Restart=on-failure`), rules persist. |

@@ -81,6 +81,10 @@ add_executable(test_ipcheck test_ipcheck.c)
 target_link_libraries(test_ipcheck PRIVATE mw_common mw_hardening)
 add_test(NAME ipcheck COMMAND test_ipcheck)
 
+add_executable(test_exec test_exec.c)
+target_link_libraries(test_exec PRIVATE mw_common mw_hardening)
+add_test(NAME exec COMMAND test_exec)
+
 add_executable(test_ipmon test_ipmon.c)
 target_link_libraries(test_ipmon PRIVATE mw_common mw_hardening)
 add_test(NAME ipmon COMMAND test_ipmon)

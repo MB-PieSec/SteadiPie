@@ -75,6 +75,7 @@ static void clear_remote_data(dashboard_state *d, int offline_checked)
 
     d->connected = 0;
     d->version_mismatch = 0;
+    d->link_transient_since = 0.0;
     d->daemon_pid = 0;
     d->status_checked = 1;
     d->events_ok = 0;
@@ -130,6 +131,23 @@ static void fail_refresh(dashboard_state *d, double now, ui_link_state state)
     d->link_retry_at = now + (double)d->link_backoff_ms / 1000.0;
 }
 
+/* A timeout while already connected may just mean the daemon main loop is
+ * busy in a configured network check. Keep the last data (the stale-age
+ * indicator still advances) and retry; only a persistent timeout clears it. */
+static int keep_connected_on_timeout(dashboard_state *d, double now)
+{
+    if (!d->connected || daemon_client_last_error() != MW_ERR_TIMEOUT)
+        return 0;
+    if (d->link_transient_since <= 0.0)
+        d->link_transient_since = now;
+    if (now - d->link_transient_since + 1e-9 >= MW_UI_BUSY_GRACE_SEC)
+        return 0;
+    d->link_state = UI_LINK_CONNECTED;
+    d->link_backoff_ms = 0;
+    d->link_retry_at = 0.0;
+    return 1;
+}
+
 void dashboard_refresh(const char *socket_path, dashboard_state *d, double now)
 {
     char daemon_version[MW_IPC_MAX_VERSION];
@@ -149,11 +167,13 @@ void dashboard_refresh(const char *socket_path, dashboard_state *d, double now)
         goto out;
     }
     if (hello != 1) {
-        fail_refresh(d, now, hello_error_state());
+        if (!keep_connected_on_timeout(d, now))
+            fail_refresh(d, now, hello_error_state());
         goto out;
     }
     if (!read_status(socket_path, &status)) {
-        fail_refresh(d, now, last_error_state());
+        if (!keep_connected_on_timeout(d, now))
+            fail_refresh(d, now, last_error_state());
         goto out;
     }
     (void)mw_json_uint(&status, MW_IPC_F_PID, &pid);
@@ -163,74 +183,78 @@ void dashboard_refresh(const char *socket_path, dashboard_state *d, double now)
         clear_remote_data(d, 0);
         d->daemon_pid = pid;
     }
-    d->status = status;
-    d->status_checked = 1;
-    d->events_ok = read_events(socket_path, d->events, sizeof d->events);
-    d->events_checked = 1;
-    if (!d->events_ok)
-        all_ok = 0;
-    d->unsafe_ok =
-        read_unsafe_periods(socket_path, d->unsafe_periods,
-                            sizeof d->unsafe_periods);
-    d->unsafe_checked = 1;
-    if (!d->unsafe_ok)
-        all_ok = 0;
-    d->appearance.ok =
-        read_appearance_settings(socket_path, &d->appearance,
-                                 !d->appearance.loaded);
-    if (d->appearance.ok)
-        d->appearance.loaded = 1;
+    if (read_events(socket_path, d->events, sizeof d->events))
+        d->events_ok = 1;
     else
         all_ok = 0;
+    d->events_checked = 1;
+    if (read_unsafe_periods(socket_path, d->unsafe_periods,
+                            sizeof d->unsafe_periods))
+        d->unsafe_ok = 1;
+    else
+        all_ok = 0;
+    d->unsafe_checked = 1;
+    if (read_appearance_settings(socket_path, &d->appearance,
+                                 !d->appearance.loaded)) {
+        d->appearance.ok = 1;
+        d->appearance.loaded = 1;
+    } else {
+        all_ok = 0;
+    }
     if (d->tab == 2) {
-        d->settings.ok = read_settings(socket_path, &d->settings,
-                                       !d->settings.loaded);
-        d->kill_switch.ok = read_kill_switch_settings(
-            socket_path, &d->kill_switch, !d->kill_switch.loaded);
-        d->reconnect.ok = read_reconnect_settings(
-            socket_path, &d->reconnect, !d->reconnect.loaded);
-        d->dns.ok = read_dns_settings(socket_path, &d->dns,
-                                      !d->dns.loaded);
-        d->geo.ok = read_geo_settings(socket_path, &d->geo,
-                                      !d->geo.loaded);
-        d->reputation.ok = read_reputation_settings(
-            socket_path, &d->reputation,
-            !d->reputation.loaded || d->reputation.checking);
-        d->tz.ok = read_tz_status(socket_path, &d->tz, !d->tz.loaded);
-        if (d->settings.ok)
+        if (read_settings(socket_path, &d->settings, !d->settings.loaded)) {
+            d->settings.ok = 1;
             d->settings.loaded = 1;
-        else
+        } else {
             all_ok = 0;
-        if (d->kill_switch.ok)
+        }
+        if (read_kill_switch_settings(socket_path, &d->kill_switch,
+                                      !d->kill_switch.loaded)) {
+            d->kill_switch.ok = 1;
             d->kill_switch.loaded = 1;
-        else
+        } else {
             all_ok = 0;
-        if (d->reconnect.ok)
+        }
+        if (read_reconnect_settings(socket_path, &d->reconnect,
+                                    !d->reconnect.loaded)) {
+            d->reconnect.ok = 1;
             d->reconnect.loaded = 1;
-        else
+        } else {
             all_ok = 0;
-        if (d->dns.ok)
+        }
+        if (read_dns_settings(socket_path, &d->dns, !d->dns.loaded)) {
+            d->dns.ok = 1;
             d->dns.loaded = 1;
-        else
+        } else {
             all_ok = 0;
-        if (d->geo.ok)
+        }
+        if (read_geo_settings(socket_path, &d->geo, !d->geo.loaded)) {
+            d->geo.ok = 1;
             d->geo.loaded = 1;
-        else
+        } else {
             all_ok = 0;
-        if (d->reputation.ok)
+        }
+        if (read_reputation_settings(
+                socket_path, &d->reputation,
+                !d->reputation.loaded || d->reputation.checking)) {
+            d->reputation.ok = 1;
             d->reputation.loaded = 1;
-        else
+        } else {
             all_ok = 0;
-        if (d->tz.ok)
+        }
+        if (read_tz_status(socket_path, &d->tz, !d->tz.loaded)) {
+            d->tz.ok = 1;
             d->tz.loaded = 1;
-        else
+        } else {
             all_ok = 0;
+        }
         d->settings_checked = 1;
     } else {
         /* The dashboard first-run screen needs the endpoint count without
          * loading the edit form; read the non-form view cheaply each cycle. */
-        d->settings.ok = read_settings(socket_path, &d->settings, 0);
-        if (!d->settings.ok)
+        if (read_settings(socket_path, &d->settings, 0))
+            d->settings.ok = 1;
+        else
             all_ok = 0;
         d->settings.loaded = 0;
         d->kill_switch.loaded = 0;
@@ -243,22 +267,26 @@ void dashboard_refresh(const char *socket_path, dashboard_state *d, double now)
         d->settings_checked = 0;
     }
     if (d->tab == 3 && !d->profiles.loaded) {
-        d->profiles.ok = read_profiles(socket_path, &d->profiles);
-        d->profiles.loaded = d->profiles.ok;
-        d->profiles.checked = 1;
-        if (!d->profiles.ok)
+        if (read_profiles(socket_path, &d->profiles)) {
+            d->profiles.ok = 1;
+            d->profiles.loaded = 1;
+        } else {
             all_ok = 0;
+        }
+        d->profiles.checked = 1;
     } else if (d->tab != 3) {
         d->profiles.loaded = 0;
         d->profiles.checked = 0;
     }
     if (d->tab == MW_PAGE_APPS) {
         if (!d->apps.loaded) {
-            d->apps.ok = read_apps(socket_path, &d->apps);
-            d->apps.loaded = d->apps.ok;
-            d->apps.checked = 1;
-            if (!d->apps.ok)
+            if (read_apps(socket_path, &d->apps)) {
+                d->apps.ok = 1;
+                d->apps.loaded = 1;
+            } else {
                 all_ok = 0;
+            }
+            d->apps.checked = 1;
         }
     } else {
         d->apps.loaded = 0;
@@ -266,15 +294,18 @@ void dashboard_refresh(const char *socket_path, dashboard_state *d, double now)
     }
     if (d->tab == MW_PAGE_BROWSER) {
         if (!d->browser.loaded) {
-            d->browser.ok = read_browser_status(socket_path, &d->browser);
-            d->browser.loaded = d->browser.ok;
-            d->browser.checked = 1;
-            d->browser.profiles.ok = read_profiles(
-                socket_path, &d->browser.profiles);
-            if (!d->browser.ok || !d->browser.profiles.ok)
+            int bok = read_browser_status(socket_path, &d->browser);
+            int pok = read_profiles(socket_path, &d->browser.profiles);
+
+            if (bok)
+                d->browser.ok = 1;
+            if (pok)
+                d->browser.profiles.ok = 1;
+            if (!bok || !pok)
                 all_ok = 0;
-            if (d->browser.profiles.ok &&
-                d->browser.profiles.set.count > 0 &&
+            d->browser.loaded = bok && pok;
+            d->browser.checked = 1;
+            if (pok && d->browser.profiles.set.count > 0 &&
                 !d->browser.launch_profile[0])
                 (void)snprintf(
                     d->browser.launch_profile,
@@ -290,30 +321,33 @@ void dashboard_refresh(const char *socket_path, dashboard_state *d, double now)
      * budget. Main clears leak.checked when entering the page. */
     if (d->tab == 4) {
         if (!d->rules.loaded) {
-            d->rules.ok = read_rules(socket_path, &d->rules);
-            d->rules.loaded = d->rules.ok;
-            d->rules.checked = 1;
-            if (!d->rules.ok)
+            if (read_rules(socket_path, &d->rules)) {
+                d->rules.ok = 1;
+                d->rules.loaded = 1;
+            } else {
                 all_ok = 0;
+            }
+            d->rules.checked = 1;
         }
-        d->rules.profiles_ok = read_profiles(
-            socket_path, &d->rules.profiles);
-        if (!d->rules.profiles_ok)
+        if (read_profiles(socket_path, &d->rules.profiles))
+            d->rules.profiles_ok = 1;
+        else
             all_ok = 0;
     } else {
         d->rules.loaded = 0;
         d->rules.checked = 0;
     }
-    d->history.ok = read_history(socket_path, &d->history);
-    d->history.checked = 1;
-    if (!d->history.ok)
+    if (read_history(socket_path, &d->history))
+        d->history.ok = 1;
+    else
         all_ok = 0;
+    d->history.checked = 1;
     if (d->tab == 5 && d->history.ok && !d->history.locked) {
         if (!d->history.sites_loaded ||
             d->history.sites_count != d->history.count) {
-            d->history.sites_loaded =
-                read_sites(socket_path, &d->history);
-            if (!d->history.sites_loaded)
+            if (read_sites(socket_path, &d->history))
+                d->history.sites_loaded = 1;
+            else
                 all_ok = 0;
         }
     } else {
@@ -333,21 +367,26 @@ void dashboard_refresh(const char *socket_path, dashboard_state *d, double now)
     }
 
     if (daemon_client_last_error() != MW_OK) {
-        fail_refresh(d, now, last_error_state());
+        if (!keep_connected_on_timeout(d, now))
+            fail_refresh(d, now, last_error_state());
         goto out;
     }
     if (!all_ok) {
-        fail_refresh(d, now, UI_LINK_CONNECTION_FAILED);
+        if (!keep_connected_on_timeout(d, now))
+            fail_refresh(d, now, UI_LINK_CONNECTION_FAILED);
         goto out;
     }
+    d->status = status;
+    d->daemon_pid = pid;
+    d->status_checked = 1;
     d->connected = 1;
     d->version_mismatch = 0;
     d->link_state = UI_LINK_CONNECTED;
     d->link_backoff_ms = 0;
     d->link_retry_at = 0.0;
+    d->link_transient_since = 0.0;
     d->last_updated = now;
     d->have_updated = 1;
-    d->status_checked = 1;
 out:
     daemon_client_end_cycle();
 }

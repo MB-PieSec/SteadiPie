@@ -881,7 +881,7 @@ static void dns_tab(cui_ctx *ui, const char *socket_path,
                 note(ui, text.dns_mode_hint, 0);
                 if (cui_input(ui, "dns-listen", dns->listen,
                               sizeof dns->listen, .label = text.dns_listen,
-                              .placeholder = "127.0.0.53:53") & CUI_CHANGED)
+                              .placeholder = "127.0.0.1:53") & CUI_CHANGED)
                     dns->dirty = 1;
                 if (dns->mode == 0) {
                     if (cui_input(ui, "dns-upstream", dns->upstream,

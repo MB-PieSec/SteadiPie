@@ -16,12 +16,15 @@
  * on the next start. Nothing else under /etc/NetworkManager is edited.
  *
  * Missing NetworkManager/nmcli returns MW_ERR_NOTFOUND and is recorded as
- * cleanly skipped; a present nmcli refusing reload returns MW_ERR_IO and is
- * an error/partial takeover, never silently skipped. A rollback or reload
- * that cannot finish keeps the captured state so a later mw_nm_restore() can
- * retry it. After the drop-in itself has been restored but the reload fails,
- * a durable reload-pending marker beside the drop-in survives process exit;
- * the next mw_nm_apply() or mw_nm_restore() retries the reload first. */
+ * cleanly skipped; a running manager refusing reload returns MW_ERR_IO and
+ * is an error/partial takeover, never silently skipped. nmcli exit 8
+ * (NetworkManager not running yet, normal at boot before network-pre.target)
+ * keeps the drop-in in place: the manager reads it on its next start. A
+ * rollback or reload that cannot finish keeps the captured state so a later
+ * mw_nm_restore() can retry it. After the drop-in itself has been restored
+ * but the reload fails, a durable reload-pending marker beside the drop-in
+ * survives process exit; the next mw_nm_apply() or mw_nm_restore() retries
+ * the reload first. */
 
 #define MW_NM_DEFAULT_DIR "/etc/NetworkManager/conf.d"
 
@@ -49,6 +52,17 @@ mw_err mw_nm_apply(mw_nm *nm);
  * reload-pending marker. Safe to repeat; active and the captured state are
  * kept unless both restore and reload and marker cleanup succeed. */
 mw_err mw_nm_restore(mw_nm *nm);
+
+/* Offline crash recovery for the CLI (the daemon is stopped or not holding
+ * its lock): restores any leftover drop-in backup and clears any leftover
+ * reload-pending marker, then reloads NetworkManager when one is running.
+ * Passing NULL uses the default product drop-in path. MW_ERR_BUSY when the
+ * daemon is alive; *recovered reports whether anything was changed. If the
+ * reload fails, a durable reload-pending marker is kept/created so a later
+ * recovery retries it. The _locked variant assumes the product daemon lock is
+ * already held by the caller (for compound dns-restore). */
+mw_err mw_nm_recover(const char *path, int *recovered);
+mw_err mw_nm_recover_locked(const char *path, int *recovered);
 
 void mw_nm_free(mw_nm *nm);
 

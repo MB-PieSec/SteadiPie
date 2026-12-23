@@ -2,6 +2,7 @@
 
 #include <mw/branding.h>
 #include <mw/diagnostics.h>
+#include <mw/exec.h>
 #include <mw/ipc.h>
 #include <dirent.h>
 #include <mw/ipcheck.h>
@@ -119,10 +120,7 @@ static int nft_tables_capture(const char *prog, char *out, size_t cap)
     int pfd[2];
     pid_t pid;
     int status = 0;
-    int read_err = 0;
     int overflow = 0;
-    size_t used = 0;
-    char drain[256];
     char *argv[4];
 
     if (!out || cap == 0 || !prog || !prog[0])
@@ -158,33 +156,9 @@ static int nft_tables_capture(const char *prog, char *out, size_t cap)
         _exit(127);
     }
     (void)close(pfd[1]);
-    for (;;) {
-        ssize_t n = read(pfd[0], drain, sizeof drain);
-        size_t i;
-
-        if (n < 0) {
-            if (errno == EINTR)
-                continue;
-            read_err = 1;
-            break;
-        }
-        if (n == 0)
-            break;
-        for (i = 0; i < (size_t)n; i++) {
-            if (used + 1 < cap)
-                out[used++] = drain[i];
-            else
-                overflow = 1;
-        }
-    }
-    (void)close(pfd[0]);
-    while (waitpid(pid, &status, 0) < 0) {
-        if (errno != EINTR)
-            return -1;
-    }
-    out[used] = '\0';
-    if (read_err || overflow || !WIFEXITED(status) ||
-        WEXITSTATUS(status) != 0)
+    if (mw_exec_finish(pid, pfd[0], out, cap, &overflow,
+                       MW_EXEC_DEFAULT_TIMEOUT_MS, &status) != MW_OK ||
+        overflow || !WIFEXITED(status) || WEXITSTATUS(status) != 0)
         return -1;
     return 0;
 }
@@ -366,6 +340,83 @@ static int manifest_info(const char *path, char *detail, size_t cap,
     return 1;
 }
 
+enum allow_list_result {
+    ALLOW_LIST_OK = 0,
+    ALLOW_LIST_NOT_LISTED,
+    ALLOW_LIST_MALFORMED,
+    ALLOW_LIST_TOO_MANY,
+    ALLOW_LIST_UNREADABLE
+};
+
+/* Mirrors the daemon's users.conf grammar (leading/trailing whitespace,
+ * blank/# lines, decimal uid + optional trailing comment, 128-byte line
+ * limit, at most 256 unique uids) so doctor cannot pass a file the daemon
+ * refuses or reject one the daemon accepts. */
+static enum allow_list_result allow_list_check(const char *path,
+                                               unsigned long want,
+                                               int *listed)
+{
+    FILE *fp;
+    char line[128];
+    unsigned long seen[256];
+    size_t count = 0;
+
+    *listed = 0;
+    fp = fopen(path, "r");
+    if (!fp)
+        return ALLOW_LIST_UNREADABLE;
+    while (fgets(line, sizeof line, fp)) {
+        char *p = line;
+        char *end;
+        unsigned long v;
+
+        if (!strchr(line, '\n') && !feof(fp)) {
+            (void)fclose(fp);
+            return ALLOW_LIST_MALFORMED;
+        }
+        while (*p == ' ' || *p == '\t')
+            p++;
+        if (*p == '\0' || *p == '\n' || *p == '\r' || *p == '#')
+            continue;
+        errno = 0;
+        v = strtoul(p, &end, 10);
+        if (errno != 0 || end == p || v > 4294967294UL) {
+            (void)fclose(fp);
+            return ALLOW_LIST_MALFORMED;
+        }
+        while (*end == ' ' || *end == '\t' || *end == '\r' ||
+               *end == '\n')
+            end++;
+        if (*end != '\0' && *end != '#') {
+            (void)fclose(fp);
+            return ALLOW_LIST_MALFORMED;
+        }
+        if (count >= 256) {
+            (void)fclose(fp);
+            return ALLOW_LIST_TOO_MANY;
+        }
+        {
+            size_t i;
+
+            for (i = 0; i < count; i++) {
+                if (seen[i] == v) {
+                    (void)fclose(fp);
+                    return ALLOW_LIST_MALFORMED;
+                }
+            }
+        }
+        seen[count++] = v;
+        if (v == want)
+            *listed = 1;
+    }
+    if (ferror(fp)) {
+        (void)fclose(fp);
+        return ALLOW_LIST_UNREADABLE;
+    }
+    (void)fclose(fp);
+    return *listed ? ALLOW_LIST_OK : ALLOW_LIST_NOT_LISTED;
+}
+
 const char *mw_diag_status_name(mw_diag_status status)
 {
     return status == MW_DIAG_PASS ? "PASS"
@@ -438,16 +489,14 @@ void mw_diag_run_for(mw_diag_report *r, const char *socket_path)
 
     {
         const char *u = getenv("MW_DIAG_UID");
-        char uidtxt[32];
-        int listed = 0;
-        unsigned uid = (unsigned)geteuid();
+        unsigned long uid = (unsigned long)geteuid();
         const char *dev_uid = getenv("MW_DIAG_DAEMON_UID");
         uid_t allowed_owner = dev_uid && dev_uid[0] ?
                               (uid_t)strtoul(dev_uid, NULL, 10) : 0;
+        int listed = 0;
 
         if (u && u[0])
-            uid = (unsigned)strtoul(u, NULL, 10);
-        (void)snprintf(uidtxt, sizeof uidtxt, "%u", uid);
+            uid = strtoul(u, NULL, 10);
         if (stat(users, &st) != 0) {
             set_check(r, "Allow-list", MW_DIAG_WARN,
                       "no users.conf; only root and the daemon uid may connect",
@@ -459,39 +508,32 @@ void mw_diag_run_for(mw_diag_report *r, const char *socket_path)
                       "users.conf must be a regular root/daemon-owned file, "
                       "not group/world writable",
                       "chown root:root and chmod 0644 the allow-list file");
-        } else if ((rc = read_text(users, buf, sizeof buf)) < 0) {
-            set_check(r, "Allow-list", MW_DIAG_FAIL,
-                      "users.conf is unreadable",
-                      "Check file permissions on the allow-list file");
         } else {
-            const char *p = buf;
+            enum allow_list_result ar = allow_list_check(users, uid, &listed);
 
-            while (*p) {
-                char line[64];
-                size_t n = 0;
-
-                while (*p && *p != '\n' && n + 1 < sizeof line)
-                    line[n++] = *p++;
-                if (*p == '\n')
-                    p++;
-                line[n] = '\0';
-                if (line[0] == '#')
-                    continue;
-                while (line[0] == ' ' || line[0] == '\t')
-                    memmove(line, line + 1, strlen(line));
-                if (u && strcmp(line, u) == 0)
-                    listed = 1;
-                if (strcmp(line, uidtxt) == 0 || uid == 0)
-                    listed = 1;
-            }
-            if (listed)
+            if (ar == ALLOW_LIST_OK || (uid == 0 && listed == 0 &&
+                                        ar == ALLOW_LIST_NOT_LISTED))
                 set_check(r, "Allow-list", MW_DIAG_PASS,
                           "current uid is allowed", "");
-            else
+            else if (ar == ALLOW_LIST_NOT_LISTED)
                 set_check(r, "Allow-list", MW_DIAG_FAIL,
                           "current uid is not listed",
                           "Add your numeric uid to /etc/" MW_PRODUCT_SLUG
                           "/users.conf and restart the daemon");
+            else if (ar == ALLOW_LIST_TOO_MANY)
+                set_check(r, "Allow-list", MW_DIAG_FAIL,
+                          "users.conf has more than 256 uids",
+                          "Remove extra uids from /etc/" MW_PRODUCT_SLUG
+                          "/users.conf and restart the daemon");
+            else if (ar == ALLOW_LIST_MALFORMED)
+                set_check(r, "Allow-list", MW_DIAG_FAIL,
+                          "users.conf contains invalid or duplicate uids",
+                          "Fix malformed, overlong or duplicate lines in "
+                          "/etc/" MW_PRODUCT_SLUG "/users.conf");
+            else
+                set_check(r, "Allow-list", MW_DIAG_FAIL,
+                          "users.conf is unreadable",
+                          "Check file permissions on the allow-list file");
         }
     }
 
@@ -529,57 +571,77 @@ void mw_diag_run_for(mw_diag_report *r, const char *socket_path)
                   "cannot read resolv.conf",
                   "Check /etc/resolv.conf exists and is readable");
     } else {
-        int local = 0;
+        int have = 0;
+        int local = 1;
+        char external[128] = "";
         const char *line = buf;
 
         while (*line) {
-            if (strncmp(line, "nameserver", 10) == 0 &&
+            const char *eol = strchr(line, '\n');
+            size_t llen = eol ? (size_t)(eol - line) : strlen(line);
+
+            if (llen > 10 && strncmp(line, "nameserver", 10) == 0 &&
                 (line[10] == ' ' || line[10] == '\t')) {
                 char tok[128];
                 size_t n2 = 0;
                 const char *q = line + 10;
+                const char *qend = line + llen;
                 mw_public_ip ip;
 
-                while (*q == ' ' || *q == '\t')
+                while (q < qend && (*q == ' ' || *q == '\t'))
                     q++;
-                while (*q && *q != ' ' && *q != '\t' && *q != '\n' &&
-                       *q != '#' && n2 + 1 < sizeof tok)
+                while (q < qend && *q != ' ' && *q != '\t' && *q != '#' &&
+                       n2 + 1 < sizeof tok)
                     tok[n2++] = *q++;
                 tok[n2] = '\0';
                 {
                     char *colon = strchr(tok, ':');
 
                     if (colon && strchr(colon + 1, ':') == NULL) {
-                        int port = 0;
                         char *endp = NULL;
-                        long v = strtol(colon + 1, &endp, 10);
+                        long v;
 
-                        if (endp && *endp == '\0' && v > 0 && v < 65536) {
-                            (void)v;
-                            port = 1;
-                        }
-                        if (port)
+                        errno = 0;
+                        v = strtol(colon + 1, &endp, 10);
+                        if (errno == 0 && endp && *endp == '\0' &&
+                            v > 0 && v < 65536)
                             *colon = '\0';
                     }
                 }
                 if (mw_ip_parse(tok, strlen(tok), &ip) == MW_OK) {
-                    if ((ip.family == MW_IP_V4 &&
+                    int is_local =
+                        (ip.family == MW_IP_V4 &&
                          (strcmp(ip.address, "127.0.0.1") == 0 ||
                           strcmp(ip.address, "127.0.0.53") == 0)) ||
                         (ip.family == MW_IP_V6 &&
-                         strcmp(ip.address, "::1") == 0))
-                        local = 1;
+                         strcmp(ip.address, "::1") == 0);
+
+                    have = 1;
+                    if (!is_local) {
+                        local = 0;
+                        if (!external[0])
+                            (void)snprintf(external, sizeof external, "%s",
+                                           tok[0] ? tok : "invalid");
+                    }
                 }
-                break;
             }
-            line = strchr(line, '\n');
-            if (!line)
+            if (!eol)
                 break;
-            line++;
+            line = eol + 1;
         }
-        if (local)
+        if (have && local)
             set_check(r, "resolv.conf mode", MW_DIAG_PASS,
                       "points at a loopback/local DNS forwarder", "");
+        else if (have) {
+            char dline[192];
+
+            (void)snprintf(dline, sizeof dline,
+                           "includes non-local nameserver %.100s",
+                           external[0] ? external : "unknown");
+            set_check(r, "resolv.conf mode", MW_DIAG_WARN, dline,
+                      "Remove external nameservers or enable DNS takeover in "
+                      "Settings -> DNS");
+        }
         else
             set_check(r, "resolv.conf mode", MW_DIAG_WARN,
                       "not using a loopback/local forwarder",
@@ -616,46 +678,35 @@ void mw_diag_run_for(mw_diag_report *r, const char *socket_path)
         char manifests[10][600];
         size_t n = 0, i;
         int id_any = 0;
-        DIR *dp;
 
         if (man_override && man_override[0]) {
             (void)snprintf(manifests[n++], sizeof manifests[0], "%s",
                            man_override);
         } else {
-            const char *base[6] = {
-                "/etc/opt/chrome/native-messaging-hosts/" MW_PRODUCT_SLUG
-                "_native_host.json",
-                "/etc/chromium/native-messaging-hosts/" MW_PRODUCT_SLUG
-                "_native_host.json",
-                "/usr/lib/mozilla/native-messaging-hosts/" MW_PRODUCT_SLUG
-                "_native_host.json",
-                "/usr/lib64/mozilla/native-messaging-hosts/" MW_PRODUCT_SLUG
-                "_native_host.json",
-                "/usr/local/lib/mozilla/native-messaging-hosts/"
-                MW_PRODUCT_SLUG "_native_host.json",
-                "/usr/lib/x86_64-linux-gnu/mozilla/native-messaging-hosts/"
-                MW_PRODUCT_SLUG "_native_host.json"
-            };
+            const char *lib_override = getenv("MW_DIAG_LIB_PARENT");
 
-            for (i = 0; i < sizeof base / sizeof base[0] && n < 9; i++)
-                (void)snprintf(manifests[n++], sizeof manifests[0], "%s",
-                               base[i]);
-            dp = opendir(env_or("MW_DIAG_LIB_PARENT", "/usr/lib"));
-            if (dp) {
-                struct dirent *de;
+            if (lib_override && lib_override[0]) {
+                (void)snprintf(manifests[n++], sizeof manifests[0],
+                               "%.200s/mozilla/native-messaging-hosts/"
+                               MW_PRODUCT_SLUG "_native_host.json",
+                               lib_override);
+            } else {
+                const char *base[5] = {
+                    "/etc/opt/chrome/native-messaging-hosts/" MW_PRODUCT_SLUG
+                    "_native_host.json",
+                    "/etc/chromium/native-messaging-hosts/" MW_PRODUCT_SLUG
+                    "_native_host.json",
+                    "/usr/lib/mozilla/native-messaging-hosts/" MW_PRODUCT_SLUG
+                    "_native_host.json",
+                    "/usr/lib64/mozilla/native-messaging-hosts/" MW_PRODUCT_SLUG
+                    "_native_host.json",
+                    "/usr/local/lib/mozilla/native-messaging-hosts/"
+                    MW_PRODUCT_SLUG "_native_host.json"
+                };
 
-                while ((de = readdir(dp)) != NULL && n < 10) {
-                    size_t len = strlen(de->d_name);
-
-                    if (len > 10 &&
-                        strcmp(de->d_name + len - 10, "-linux-gnu") == 0)
-                        (void)snprintf(manifests[n++], sizeof manifests[0],
-                            "%.200s/%.100s/mozilla/native-messaging-hosts/"
-                            MW_PRODUCT_SLUG "_native_host.json",
-                            env_or("MW_DIAG_LIB_PARENT", "/usr/lib"),
-                            de->d_name);
-                }
-                (void)closedir(dp);
+                for (i = 0; i < sizeof base / sizeof base[0] && n < 9; i++)
+                    (void)snprintf(manifests[n++], sizeof manifests[0], "%s",
+                                   base[i]);
             }
         }
         (void)snprintf(detail, sizeof detail, "%s", "no native-messaging "
@@ -707,7 +758,10 @@ void mw_diag_run_for(mw_diag_report *r, const char *socket_path)
         const char *names[4] = { "settings.conf", "profiles.conf",
                                  "rules.conf", "apps.conf" };
         size_t i;
+        int denied = 0;
 
+        existing = 0;
+        readable = 0;
         (void)snprintf(paths[0], sizeof paths[0], "%s", config);
         for (i = 1; i < 4; i++) {
             char dir[512];
@@ -725,8 +779,11 @@ void mw_diag_run_for(mw_diag_report *r, const char *socket_path)
         for (i = 0; i < 4; i++) {
             struct stat cst;
 
-            if (stat(paths[i], &cst) != 0)
+            if (stat(paths[i], &cst) != 0) {
+                if (errno == EACCES || errno == EPERM)
+                    denied = 1;
                 continue;
+            }
             existing = 1;
             if (S_ISREG(cst.st_mode))
                 readable++;
@@ -738,6 +795,12 @@ void mw_diag_run_for(mw_diag_report *r, const char *socket_path)
             set_check(r, "Config files readable", MW_DIAG_FAIL,
                       "config/data paths exist but are not regular files",
                       "Check ownership/permissions under the daemon data dir");
+        else if (denied)
+            set_check(r, "Config files readable", MW_DIAG_WARN,
+                      "state dir is root-only; cannot inspect config files "
+                      "as this user",
+                      "Run with sudo to inspect config/data files, or use "
+                      "the app Health panel");
         else
             set_check(r, "Config files readable", MW_DIAG_WARN,
                       "no config files yet",

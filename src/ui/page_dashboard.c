@@ -658,6 +658,14 @@ void draw_dashboard(cui_ctx *ui, const char *socket_path,
             }
         }
 
+        /* A connected refresh may be showing retained data while the daemon
+         * is busy in a network/helper call. Never present it as freshly
+         * confirmed; the sidebar age badge and this banner agree. */
+        if (ui_link_state_of(dashboard) == UI_LINK_CONNECTED &&
+            ui_data_stale(dashboard, cui_time(ui)))
+            cui_alert(ui, text.status_stale_banner,
+                      .tone = CUI_TONE_WARNING);
+
         /* F6: a locked site history means the resolver enforces no site
          * policy. That must be visible without opening the history page. */
         if (dashboard->connected && dashboard->history.ok &&

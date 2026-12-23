@@ -219,13 +219,15 @@ public IP. It does not change the IP; it aligns everything around it.
 - NetworkManager suppression uses one drop-in plus `nmcli general reload`,
   never a shell; a capture/write/reload failure attempts to put the original
   back, and if that rollback fails it retains the captured state and backup.
-  Missing NetworkManager (absent `nmcli`, exec exit 127, or `nmcli` exit 8 for
-  "NetworkManager is not running") or a missing drop-in
-  parent directory returns `MW_ERR_NOTFOUND` and is reported as cleanly
-  skipped (`nm_state=4`) rather than an error; a present `nmcli` that refuses
-  reload returns `MW_ERR_IO` and is an error/partial takeover (`nm_state=2`),
-  never skipped. Restore keeps the drop-in active until both the original
-  file is back and the reload succeeds. Once the file restore succeeds a
+  Absent `nmcli` (exec exit 127) or a missing drop-in parent directory returns
+  `MW_ERR_NOTFOUND` and is reported as cleanly skipped (`nm_state=4`) rather
+  than an error. `nmcli` exit 8 ("NetworkManager is not running", normal at
+  boot before `network-pre.target`) keeps the drop-in for the manager's next
+  start instead of rolling it back; restore treats a non-running manager as no
+  live reload needed. A present `nmcli` that refuses reload returns
+  `MW_ERR_IO` and is an error/partial takeover (`nm_state=2`), never skipped.
+  Restore keeps the drop-in active until both the original file is back and
+  the reload succeeds. Once the file restore succeeds a
   reload-only retry does not rewrite the restored drop-in (`file_restored`);
   if that reload fails, a durable `<nm-conf>.<slug>-reload-pending` marker is
   created beside the drop-in (with a resolvconf backup recording the marker's
@@ -253,8 +255,10 @@ public IP. It does not change the IP; it aligns everything around it.
   link/route events except while a restore retry is pending, and a failed
   restore keeps the link for retry. A vanished interface is dropped instead of
   wedging retries. It cannot stop a manager from re-applying its own DNS
-  afterwards (M4.2c), and a resolvectl that hangs would stall the daemon, so
-  there is no timeout yet.
+  afterwards (M4.2c). Helper invocations (`resolvectl`, `nmcli`, `timedatectl`,
+  `nft`) are bounded by the shared exec timeout (`MW_EXEC_DEFAULT_TIMEOUT_MS`,
+  5 s): a wedged helper is SIGKILLed and reaped instead of stalling the daemon
+  forever.
 - Runtime DNS changes (`set-dns`) are transactional at the daemon level.
   Requested/persisted fields and the active listener snapshot are separate:
   an active snapshot is recorded only when the listener opens, and rollback

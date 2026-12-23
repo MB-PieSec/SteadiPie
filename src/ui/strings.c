@@ -446,5 +446,6 @@ const ui_strings text = {
     " cannot see your public IP or know what to align. Nothing is contacted until you choose an endpoint.",
     "Open Settings -> Network",
     "Other tabs stay available from the sidebar at any time. Add your own HTTPS endpoint or fill the suggested list in Settings -> Network.",
-    "systemctl start " MW_PRODUCT_SLUG ".service"
+    "systemctl start " MW_PRODUCT_SLUG ".service",
+    "Showing the last confirmed status while the daemon is busy; it has not answered this refresh yet."
 };

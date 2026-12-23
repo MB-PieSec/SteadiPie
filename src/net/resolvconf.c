@@ -1004,27 +1004,21 @@ static mw_err product_lock_acquire(int *out_fd)
  * lock is held, so it cannot interleave with a live takeover. Only touches
  * the target when a backup is present, validates it, restores it, removes
  * the backup and syncs the directory before reporting success. */
-mw_err mw_rc_recover(const char *path, int *recovered)
+mw_err mw_rc_recover_locked(const char *path, int *recovered)
 {
     mw_resolvconf rc;
     struct rc_state old;
     mw_err err;
     int has;
-    int lock_fd = -1;
 
     if (recovered)
         *recovered = 0;
-    err = product_lock_acquire(&lock_fd);
-    if (err != MW_OK)
-        return err;
     err = parse_path(&rc, path);
     if (err != MW_OK)
-        goto unlock_return;
+        return err;
     rc.dir_fd = open_dir_walk(rc.dir);
-    if (rc.dir_fd < 0) {
-        err = errno == ENOENT ? MW_ERR_NOTFOUND : MW_ERR_IO;
-        goto unlock_return;
-    }
+    if (rc.dir_fd < 0)
+        return errno == ENOENT ? MW_ERR_NOTFOUND : MW_ERR_IO;
     rc.dir_open = 1;
     has = backup_present(rc.dir_fd, rc.backup_name);
     if (has < 0) {
@@ -1047,9 +1041,34 @@ mw_err mw_rc_recover(const char *path, int *recovered)
         *recovered = 1;
 done:
     mw_rc_free(&rc);
-unlock_return:
+    return err;
+}
+
+mw_err mw_rc_lock_acquire(int *lock_fd)
+{
+    if (!lock_fd)
+        return MW_ERR_INVALID;
+    return product_lock_acquire(lock_fd);
+}
+
+void mw_rc_lock_release(int lock_fd)
+{
     if (lock_fd >= 0)
         (void)close(lock_fd);
+}
+
+mw_err mw_rc_recover(const char *path, int *recovered)
+{
+    int lock_fd = -1;
+    mw_err err;
+
+    if (recovered)
+        *recovered = 0;
+    err = mw_rc_lock_acquire(&lock_fd);
+    if (err != MW_OK)
+        return err;
+    err = mw_rc_recover_locked(path, recovered);
+    mw_rc_lock_release(lock_fd);
     return err;
 }
 

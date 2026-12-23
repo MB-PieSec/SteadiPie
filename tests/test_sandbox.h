@@ -160,6 +160,20 @@ static inline void mw_test_sandbox_enter(int argc, char **argv)
     (void)umount2(mirror, MNT_DETACH);
     (void)rmdir(mirror);
 
+    /* Hide an installed package's root-owned users.conf (and any other
+     * /etc/<slug> state) so tests keep the source-build same-euid fallback
+     * even when the .deb is installed on the host. */
+    {
+        struct stat etcst;
+        const char *etc_slug = "/etc/" MW_PRODUCT_SLUG;
+
+        mw_test_sandbox_mkdir("/run/mw-test-empty-etc", 0755);
+        if (lstat(etc_slug, &etcst) == 0 &&
+            mount("/run/mw-test-empty-etc", etc_slug, NULL, MS_BIND,
+                  NULL) != 0)
+            mw_test_sandbox_fail("hide /etc product dir");
+    }
+
     n = snprintf(slug_dir, sizeof slug_dir, "/run/%s", MW_PRODUCT_SLUG);
     if (n < 0 || (size_t)n >= sizeof slug_dir) {
         errno = ENAMETOOLONG;

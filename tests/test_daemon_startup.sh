@@ -27,6 +27,16 @@ slug=${base%-daemon}
 [ -n "$slug" ] || slug=$base
 mkdir -p "/run/$slug" || exit 97
 chmod 0755 "/run/$slug" || exit 97
+# Hide an installed package users.conf so source-build tests keep the
+# same-euid fallback in this private mount namespace.
+if [ -e "/etc/$slug" ]; then
+    mkdir -p /run/mw-test-empty-etc || exit 97
+    mount --bind /run/mw-test-empty-etc "/etc/$slug" || exit 97
+fi
+if [ -e "/var/lib/$slug" ]; then
+    mkdir -p /run/mw-test-empty-state || exit 97
+    mount --bind /run/mw-test-empty-state "/var/lib/$slug" || exit 97
+fi
 if command -v ip >/dev/null 2>&1; then
     ip link set lo up || exit 97
 elif command -v ifconfig >/dev/null 2>&1; then

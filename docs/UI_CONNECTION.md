@@ -30,7 +30,8 @@ The sidebar also says `Retrying automatically` while disconnected.
 - UI actions run in forked worker processes off the frame loop, so slow valid
   work (Argon2id history unlock/create, config fsync, nft apply, paged selftest
   or event export) and a hung daemon never freeze interaction. Actions keep
-  the normal 2 s timeout (history passphrase unlock/create use 10 s); the UI
+  the normal 6 s timeout (reconnect run 16 s, history passphrase unlock/create
+  10 s); the UI
   polls for completion and applies the result on the UI thread. Up to eight
   actions may overlap (so Panic is not dropped behind a long history action);
   a full queue reports the existing unavailable/failed notice instead of
@@ -51,7 +52,15 @@ The sidebar also says `Retrying automatically` while disconnected.
   actions run as off-frame actions, outside the refresh budget.
 - A refresh only sets `connected`/`last_updated` when every invoked reader
   succeeds; a daemon `ok:0` or validation failure is a failed refresh, not
-  fresh data.
+  fresh data. If an already-connected refresh hits the 250/400 ms UI timeout
+  while the daemon is busy in configured work, the last complete data and
+  `ok` flags are kept (failed readers never clear strings/counters in place),
+  retries continue at 1 Hz, and the sidebar age badge plus dashboard warning
+  banner mark the data stale from 3 s. Persistent timeout (>65 s, covering the
+  60 s service watchdog) still reports `UI_LINK_UNRESPONSIVE` and clears it.
+  IP, geo and reputation fetches run in an exec'd worker so they do not block
+  status/control IPC; a mid-transfer timeout likewise preserves the previous
+  site list.
 - Failures schedule an exponential backoff: 1 s, 2 s, 4 s, 8 s, then 8 s
   (`MW_UI_BACKOFF_MIN_MS` / `MW_UI_BACKOFF_MAX_MS`). The UI never needs a
   restart; the next due refresh probes again and recovers on its own.

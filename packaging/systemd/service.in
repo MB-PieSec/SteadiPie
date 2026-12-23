@@ -29,6 +29,11 @@ RestartSec=2
 # (for example --endpoint ...) belong in MW_DAEMON_ARGS in this root-owned
 # optional file; --kill-switch --expect-ip remains a deliberate CLI override.
 EnvironmentFile=-/etc/@MW_PRODUCT_SLUG@/daemon.conf
+# The cgroupfs root is root-owned 0555 and the unit drops CAP_DAC_OVERRIDE,
+# so create the shared per-app subtree before entering the daemon's reduced
+# capability set. Failure is non-fatal: per-app grouping stays off and the
+# daemon reports its own warning.
+ExecStartPre=-+/usr/bin/mkdir -p -m 0755 /sys/fs/cgroup/@MW_PRODUCT_SLUG@-run
 ExecStart=@CMAKE_INSTALL_FULL_BINDIR@/@MW_PRODUCT_SLUG@-daemon $MW_DAEMON_ARGS
 
 # Directories are created by systemd with explicit owner/mode: runtime is
@@ -46,15 +51,14 @@ LogsDirectoryMode=0750
 
 # Hardening that keeps nft (netlink), resolv.conf/NetworkManager drop-in
 # writes under /etc, and timedatectl timezone changes working. ProtectSystem
-# stays full (not strict) so /etc remains writable for the DNS takeover and
-# its backup sibling. Deliberately skipped: ProtectControlGroups=yes (the
-# daemon creates/chowns cgroup v2 directories), PrivateNetwork=yes (netlink,
-# nft and DNS listeners need the network), ProtectSystem=strict (blocks /etc
-# writes), and DynamicUser/User/Group (root owns /etc files and uses
-# root/Polkit helpers).
+# stays yes (not full or strict): ProtectSystem=full also mounts /etc
+# read-only, which breaks DNS takeover and restore. Deliberately skipped:
+# ProtectControlGroups=yes (the daemon creates/chowns cgroup v2 directories),
+# PrivateNetwork=yes (netlink, nft and DNS listeners need the network), and
+# DynamicUser/User/Group (root owns /etc files and uses root/Polkit helpers).
 NoNewPrivileges=yes
 PrivateTmp=yes
-ProtectSystem=full
+ProtectSystem=yes
 ProtectHome=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes

@@ -15,7 +15,7 @@ double ui_updated_age(const dashboard_state *d, double now);
 int ui_data_stale(const dashboard_state *d, double now);
 
 /* D2 connection lifecycle controls for the UI. Outside a cycle every call
- * uses the normal 2 s timeout (longer for passphrase KDF actions) so slow
+ * uses the normal 6 s timeout (reconnect run 16 s) (longer for passphrase KDF actions) so slow
  * valid daemon work is not falsely failed. A cycle (the one-second refresh,
  * or initial startup read) uses the given per-stage timeout and whole-cycle
  * budget, stops after the first transport error, and records that error

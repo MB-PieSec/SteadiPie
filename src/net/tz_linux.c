@@ -9,6 +9,7 @@
 #define _GNU_SOURCE
 
 #include <mw/tz.h>
+#include <mw/exec.h>
 #include <mw/mem.h>
 #include <errno.h>
 #include <limits.h>
@@ -27,8 +28,7 @@
 
 /* Runs argv without a shell, like the resolvectl and nft backends. A missing
  * binary shows up as exit 127 from the child.
- * shortcut: no timeout — a wedged timedated blocks the daemon until it
- * answers; add a reap timer if that is ever observed in the field. */
+ * Bounded by the shared exec helper's timeout. */
 static mw_err run(const char *const argv[])
 {
     pid_t pid;
@@ -41,10 +41,9 @@ static mw_err run(const char *const argv[])
         execvp(argv[0], (char *const *)argv);
         _exit(127);
     }
-    while (waitpid(pid, &status, 0) < 0) {
-        if (errno != EINTR)
-            return MW_ERR_IO;
-    }
+    if (mw_exec_finish(pid, -1, NULL, 0, NULL,
+                       MW_EXEC_DEFAULT_TIMEOUT_MS, &status) != MW_OK)
+        return MW_ERR_IO;
     return WIFEXITED(status) && WEXITSTATUS(status) == 0 ? MW_OK : MW_ERR_IO;
 }
 

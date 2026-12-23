@@ -48,7 +48,8 @@ typedef struct fake_opts {
     int mismatch;
     int hang;
     int reject;       /* accept then close without reading (unauthorized uid) */
-    int delay_ms;     /* delay every reply */
+    int delay_ms;     /* delay every reply (or only delay_cmd when set) */
+    const char *delay_cmd;
     int fail_history; /* reply ok:0 to history-status */
     int kill_mid;     /* exit after receiving a request, before replying */
 } fake_opts;
@@ -101,7 +102,8 @@ static void fake_child(const char *path, const fake_opts *opts,
                 (void)fclose(lf);
             }
         }
-        if (opts->delay_ms > 0)
+        if (opts->delay_ms > 0 &&
+            (!opts->delay_cmd || (cmd && strcmp(cmd, opts->delay_cmd) == 0)))
             (void)usleep((useconds_t)opts->delay_ms * 1000u);
         if (cmd && strcmp(cmd, "hello") == 0) {
             if (opts->mismatch)
@@ -641,6 +643,83 @@ int main(void)
     dashboard_refresh(fake.path, &d, 35.0);
     CHECK(ui_link_state_of(&d) == UI_LINK_CONNECTED && d.connected == 1);
     CHECK(strstr(d.events, "slow500ok") != NULL);
+    stop_fake(&fake);
+
+    /* Already connected: a brief daemon timeout (main-loop busy in an IP
+     * check) keeps the last data instead of flashing unreachable; a
+     * persistent timeout still reports unresponsive after the grace period. */
+    memset(&d, 0, sizeof d);
+    d.tab = MW_PAGE_DASHBOARD;
+    CHECK(start_fake(&fake, "busygrace",
+                     &(fake_opts){ .pid_value = 1120, .ks = "armed-ok",
+                                   .events = "steady" }, NULL));
+    dashboard_refresh(fake.path, &d, 80.0);
+    CHECK(ui_link_state_of(&d) == UI_LINK_CONNECTED && d.connected == 1);
+    CHECK(d.last_updated == 80.0);
+    stop_fake(&fake);
+    CHECK(start_fake(&fake, "busygrace",
+                     &(fake_opts){ .pid_value = 1120, .ks = "armed-ok",
+                                   .events = "steady", .delay_ms = 500 },
+                     NULL));
+    dashboard_refresh(fake.path, &d, 81.0);
+    CHECK(daemon_client_last_error() == MW_ERR_TIMEOUT);
+    CHECK(ui_link_state_of(&d) == UI_LINK_CONNECTED && d.connected == 1);
+    CHECK(d.last_updated == 80.0);
+    CHECK(d.link_transient_since == 81.0);
+    CHECK(strcmp(mw_json_str(&d.status, MW_IPC_F_KILLSWITCH), "armed-ok") ==
+          0);
+    stop_fake(&fake);
+    CHECK(start_fake(&fake, "busygrace",
+                     &(fake_opts){ .pid_value = 1120, .ks = "armed-ok",
+                                   .events = "steady" }, NULL));
+    dashboard_refresh(fake.path, &d, 82.0);
+    CHECK(ui_link_state_of(&d) == UI_LINK_CONNECTED && d.connected == 1);
+    CHECK(d.last_updated == 82.0 && d.link_transient_since == 0.0);
+    stop_fake(&fake);
+    CHECK(start_fake(&fake, "busygrace",
+                     &(fake_opts){ .pid_value = 1120, .ks = "armed-ok",
+                                   .hang = 1 }, NULL));
+    dashboard_refresh(fake.path, &d, 90.0);
+    CHECK(ui_link_state_of(&d) == UI_LINK_CONNECTED && d.connected == 1);
+    CHECK(d.link_transient_since == 90.0);
+    dashboard_refresh(fake.path, &d, 154.9);
+    CHECK(ui_link_state_of(&d) == UI_LINK_CONNECTED && d.connected == 1);
+    dashboard_refresh(fake.path, &d, 155.0);
+    CHECK(ui_link_state_of(&d) == UI_LINK_UNRESPONSIVE && d.connected == 0);
+    CHECK(d.link_transient_since == 0.0);
+    stop_fake(&fake);
+
+    /* Mid-cycle timeout after hello/status: fields read before the timeout
+     * stay intact instead of being zeroed/blanked while still connected. */
+    memset(&d, 0, sizeof d);
+    d.tab = MW_PAGE_DASHBOARD;
+    CHECK(start_fake(&fake, "partialtimeout",
+                     &(fake_opts){ .pid_value = 1130, .ks = "armed-ok",
+                                   .events = "before-timeout" }, NULL));
+    dashboard_refresh(fake.path, &d, 160.0);
+    CHECK(ui_link_state_of(&d) == UI_LINK_CONNECTED && d.connected == 1);
+    CHECK(strstr(d.events, "event-before-timeout") != NULL);
+    stop_fake(&fake);
+    CHECK(start_fake(&fake, "partialtimeout",
+                     &(fake_opts){ .pid_value = 1130, .ks = "armed-ok",
+                                   .events = "after-timeout",
+                                   .delay_cmd = "events", .delay_ms = 500 },
+                     NULL));
+    dashboard_refresh(fake.path, &d, 161.0);
+    CHECK(daemon_client_last_error() == MW_ERR_TIMEOUT);
+    CHECK(ui_link_state_of(&d) == UI_LINK_CONNECTED && d.connected == 1);
+    CHECK(d.events_ok == 1 && d.history.ok == 1 &&
+          d.settings.ok == 1);
+    CHECK(strstr(d.events, "event-before-timeout") != NULL);
+    CHECK(near(d.last_updated, 160.0));
+    stop_fake(&fake);
+    CHECK(start_fake(&fake, "partialtimeout",
+                     &(fake_opts){ .pid_value = 1130, .ks = "armed-ok",
+                                   .events = "recovered" }, NULL));
+    dashboard_refresh(fake.path, &d, 162.0);
+    CHECK(ui_link_state_of(&d) == UI_LINK_CONNECTED && d.connected == 1);
+    CHECK(strstr(d.events, "event-recovered") != NULL);
+    CHECK(near(d.last_updated, 162.0) && d.link_transient_since == 0.0);
     stop_fake(&fake);
 
     /* Daemon killed mid-request: a closed connection is a bounded failure,

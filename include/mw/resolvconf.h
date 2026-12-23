@@ -86,6 +86,14 @@ mw_err mw_rc_restore(mw_resolvconf *rc);
  * fsync fails it recreates the backup and returns MW_ERR_IO. */
 mw_err mw_rc_recover(const char *path, int *recovered);
 
+/* Compound recovery helpers: acquire the same product daemon lock once, run
+ * mw_rc_recover_locked()/mw_nm_recover_locked() for several resolver files,
+ * then release it. This keeps resolv.conf and NetworkManager crash recovery
+ * one locked transaction against a concurrent daemon start. */
+mw_err mw_rc_lock_acquire(int *lock_fd);
+void mw_rc_lock_release(int lock_fd);
+mw_err mw_rc_recover_locked(const char *path, int *recovered);
+
 /* Checks whether a product backup exists beside path without restoring or
  * touching the target. Uses the same component-wise directory walk as
  * capture; *present is set to 0/1. MW_ERR_NOTFOUND when the parent directory

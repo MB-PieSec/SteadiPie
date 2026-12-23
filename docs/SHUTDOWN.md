@@ -52,12 +52,17 @@ setting are delivered by D7 (`TestPhase.md` §7 D7).
   boot and installs blocking rules before `READY=1`; an explicit CLI
   `--kill-switch` still overrides it, and an existing corrupt/unreadable
   config starts fail-closed in INIT rather than silently dropping protection.
-- **Package scripts:** `prerm` stops the service, runs `<slug>ctl disarm`,
-  `dns-restore` and `tz-restore` (idempotent and best-effort); `postrm` deletes
-  `/var/lib/<slug>`, `/var/log/<slug>`, `/run/<slug>` and the generated
-  `users.conf` only on purge. `postinst` adds the installing user
-  (`SUDO_USER`/`PKEXEC_UID`) to `/etc/<slug>/users.conf` safely, reloads
-  systemd, enables and starts the service (disarmed by default).
+- **Package scripts:** `prerm remove`/`purge` (and `deconfigure`) stops the
+  service, runs `<slug>ctl disarm`, `dns-restore` and `tz-restore`
+  (idempotent and best-effort); `prerm upgrade` leaves the running service,
+  firewall rules, DNS takeover and timezone untouched. `postrm` deletes
+  `/var/lib/<slug>`, `/var/log/<slug>`, `/run/<slug>`, generated `users.conf`,
+  operator `daemon.conf` and stale users.conf temp files only on purge.
+  `postinst` adds the installing user (`SUDO_USER`/`PKEXEC_UID`) to
+  `/etc/<slug>/users.conf` safely and normalizes `/etc/<slug>` to 0755. A
+  fresh install reloads systemd, enables and starts the service (disarmed by
+  default); an upgrade/reconfigure reloads and runs `try-restart` only, so a
+  stopped or disabled service stays that way.
 
 ## Settings
 
@@ -81,12 +86,15 @@ setting are delivered by D7 (`TestPhase.md` §7 D7).
   `arm_at_startup` fail-closed arming, corrupt/zero-byte config fail-closed
   startup, and adopting surviving firewall rules before READY after a crash.
 - `tests/test_daemon_watchdog.c` (CTest `daemon_watchdog`): a stalled endpoint
-  blocks the main check while the keepalive thread still sends `WATCHDOG=1`.
+  runs in the exec'd IP-check worker while status IPC is answered promptly and
+  the keepalive thread still sends `WATCHDOG=1`.
 - `tests/test_packaging.py` / `tests/test_maintainer_scripts.py`: generated
   unit hardening/watchdog checks, maintainer-script staging-root runs with
   fake `systemctl`/control binaries, idempotent install/upgrade/remove/purge,
   repair/recreate guidance for bad `users.conf`, prerm disable on remove/purge
-  only, postinst abort-path service restore, and packaged
+  only, prerm upgrade leaving the service running, postinst upgrade preserving
+  disabled/stopped state and normalizing `/etc/<slug>` mode, postinst
+  abort-path service restore, and packaged
   script/conffiles/metadata checks.
 - `tests/lab/killswitch_matrix.sh` group 5: real nftables namespace lab
   `kill -9` persistence and restart reconciliation.

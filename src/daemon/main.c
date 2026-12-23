@@ -1,7 +1,7 @@
 /* Daemon: waits for stop signals, watches network changes, refreshes the
- * public IP, and serves IPC requests. Single-threaded: an IP check blocks the
- * loop for up to its timeouts, which is acceptable until checks are moved off
- * the main loop. */
+ * public IP, and serves IPC requests. IP endpoint fetches run in a short-lived
+ * child process so a slow endpoint cannot block status, pause/resume/panic or
+ * other IPC requests; the result is applied on the main loop. */
 #define _GNU_SOURCE
 
 #include <mw/apps.h>
@@ -52,6 +52,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/file.h>
+#include <sys/prctl.h>
 #include <sys/signalfd.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -183,6 +184,32 @@ struct pending_ipc {
     int64_t output_deadline;
     int subscribed;
 };
+
+enum net_job_kind {
+    NET_JOB_IP = 1,
+    NET_JOB_GEO,
+    NET_JOB_REP
+};
+
+struct net_job_result {
+    mw_err rc;
+    mw_public_ip ip;
+    mw_geo geo;
+    mw_reputation_result rep;
+};
+
+/* Private request channel (stdin pipe): keeps user-configured URLs and the
+ * public IP out of the worker's world-readable /proc/<pid>/cmdline. */
+struct net_job_request {
+    int kind;
+    int count;
+    char ip[MW_IP_TEXT_MAX];
+    char items[8][MW_ENDPOINT_URL_MAX];
+};
+
+#define MW_NET_JOB_IP_TIMEOUT_MS  60000
+#define MW_NET_JOB_GEO_TIMEOUT_MS 20000
+#define MW_NET_JOB_REP_TIMEOUT_MS 60000
 
 struct daemon {
     char endpoint_text[MW_ENDPOINT_MAX][MW_ENDPOINT_URL_MAX];
@@ -330,6 +357,18 @@ struct daemon {
     char cgroup_warned[MW_RULE_PATTERN_MAX]; /* last failed pattern warned */
     struct pending_ipc pending[MW_IPC_PENDING];
     int64_t next_check;       /* monotonic ms; ignored without endpoints */
+    pid_t check_pid;          /* in-flight worker child pid, 0 when none */
+    int check_fd;             /* worker result pipe read end, -1 when none */
+    int check_running;        /* worker child active */
+    int check_kind;           /* enum net_job_kind of the active worker */
+    unsigned check_gen;       /* geo/reputation generation snapshot */
+    int64_t check_deadline;   /* monotonic kill/reap deadline for the worker */
+    int check_reschedule;     /* link/route event arrived during the check */
+    char check_reason[16];    /* startup/periodic/event log reason */
+    unsigned geo_gen;         /* bumped when geo settings change */
+    unsigned rep_gen;         /* bumped when reputation settings change */
+    int geo_pending;          /* deferred geo worker request */
+    int rep_pending;          /* deferred reputation worker request */
     int64_t ks_retry_at;      /* retry failed pause-expiry firewall sync */
     int64_t ks_resync_retry_at; /* retry pending ksctl firewall resync */
     int ks_resync_retry_logged; /* suppress repeated pending retry failures */
@@ -2067,8 +2106,11 @@ static void sync_dns_exempt(struct daemon *d)
 {
     const char *hosts[MW_DNS_EXEMPT_MAX];
     char buf[MW_DNS_EXEMPT_MAX][MW_DNS_HOST_MAX];
-    size_t count = collect_exempt_hosts(d, buf), i;
+    size_t count, i;
 
+    if (!d->dns)
+        return;
+    count = collect_exempt_hosts(d, buf);
     for (i = 0; i < count; i++)
         hosts[i] = buf[i];
     if (mw_dns_set_exempt(d->dns, hosts, count) != MW_OK)
@@ -2082,6 +2124,8 @@ static void sync_dns_allow(struct daemon *d)
     const char *hosts[MW_DNS_ALLOW_MAX];
     size_t i;
 
+    if (!d->dns)
+        return;
     for (i = 0; i < d->allow_count; i++)
         hosts[i] = d->allow_sites[i];
     if (mw_dns_set_allow(d->dns, hosts, d->allow_count) != MW_OK)
@@ -4173,22 +4217,10 @@ static void broadcast(struct daemon *d)
     }
 }
 
-/* Only called when the IP changed, so a third-party geo service sees at most
- * one request per change. */
-static void fetch_geo(struct daemon *d)
+static void net_job_kick(struct daemon *d);
+
+static void apply_geo_result(struct daemon *d, mw_err rc, const mw_geo *geo)
 {
-    mw_geo geo;
-    mw_err rc;
-
-    if ((d->state.flags & MW_IPSTATE_VALID) == 0)
-        return;
-
-    if (d->geo_mode == 2 && d->geodb)
-        rc = mw_geodb_lookup(d->geodb, d->state.ip.address, &geo);
-    else if (d->geo_mode == 1 && d->geo_url_text[0])
-        rc = mw_geo_fetch(d->geo_url_text, d->state.ip.address, &geo);
-    else
-        return;
     if (rc != MW_OK) {
         memset(&d->geo, 0, sizeof d->geo);
         d->geo_valid = 0;
@@ -4197,40 +4229,61 @@ static void fetch_geo(struct daemon *d)
                  "online endpoint", mw_strerror(rc));
         return;
     }
-    d->geo = geo;
+    d->geo = *geo;
     d->geo_valid = 1;
-    log_line(d, MW_LOG_INFO, "geo %s / %s / %s", geo.country, geo.city,
-             geo.timezone);
+    log_line(d, MW_LOG_INFO, "geo %s / %s / %s", geo->country, geo->city,
+             geo->timezone);
 }
 
-/* Only called when the IP changed (or from the run request), so each listed
- * service sees at most one request per change. A failed check replaces the
- * verdict with unknown: a stale "clean" for an old address must never
- * survive. */
+/* Only called when the IP changed, so a third-party geo service sees at most
+ * one request per change. Offline lookups are local and synchronous; online
+ * fetches run in the network worker so status/actions stay responsive. */
+static void fetch_geo(struct daemon *d)
+{
+    mw_geo geo;
+    mw_err rc;
+
+    if ((d->state.flags & MW_IPSTATE_VALID) == 0)
+        return;
+    if (d->geo_mode == 2 && d->geodb) {
+        rc = mw_geodb_lookup(d->geodb, d->state.ip.address, &geo);
+        apply_geo_result(d, rc, &geo);
+        return;
+    }
+    if (d->geo_mode == 1 && d->geo_url_text[0]) {
+        d->geo_pending = 1;
+        net_job_kick(d);
+    }
+}
+
+static void apply_reputation_result(struct daemon *d, mw_err rc,
+                                    const mw_reputation_result *r)
+{
+    mw_reputation_result copy = *r;
+
+    copy.at = (unsigned long long)(mono_ms() / 1000);
+    d->reputation = copy;
+    if (copy.state == MW_REPUTATION_FLAGGED)
+        log_line(d, MW_LOG_WARN, "ip reputation for %s: flagged (%s)",
+                 copy.ip, copy.detail[0] ? copy.detail : "no detail given");
+    else if (rc != MW_OK)
+        log_line(d, MW_LOG_WARN, "ip reputation check for %s failed: %s",
+                 copy.ip, mw_strerror(rc));
+    else
+        log_line(d, MW_LOG_INFO, "ip reputation for %s: clean", copy.ip);
+}
+
+/* Only called when the IP changed (or from the settings/run request), so each
+ * listed service sees at most one request per change. The fetch runs in the
+ * network worker; a failed check replaces the verdict with unknown so a stale
+ * "clean" for an old address never survives. */
 static void fetch_reputation(struct daemon *d)
 {
-    const char *templates[MW_REPUTATION_SOURCES_MAX];
-    mw_reputation_result r;
-    mw_err rc;
-    size_t i;
-
     if ((d->state.flags & MW_IPSTATE_VALID) == 0 || !d->reputation_enabled ||
         d->reputation_count == 0)
         return;
-    for (i = 0; i < d->reputation_count; i++)
-        templates[i] = d->reputation_urls[i];
-    rc = mw_reputation_check(templates, d->reputation_count,
-                             d->state.ip.address, &r);
-    r.at = (unsigned long long)(mono_ms() / 1000);
-    d->reputation = r;
-    if (r.state == MW_REPUTATION_FLAGGED)
-        log_line(d, MW_LOG_WARN, "ip reputation for %s: flagged (%s)",
-                 r.ip, r.detail[0] ? r.detail : "no detail given");
-    else if (rc != MW_OK)
-        log_line(d, MW_LOG_WARN, "ip reputation check for %s failed: %s",
-                 r.ip, mw_strerror(rc));
-    else
-        log_line(d, MW_LOG_INFO, "ip reputation for %s: clean", r.ip);
+    d->rep_pending = 1;
+    net_job_kick(d);
 }
 
 /* Shared tail for a ksctl transition result: logs it and fires the owner's
@@ -4264,16 +4317,12 @@ static void log_ks_transition(struct daemon *d, const mw_ks_result *ks,
     }
 }
 
-static void check_ip(struct daemon *d, const char *reason)
+static void apply_ip_result(struct daemon *d, const char *reason, mw_err rc,
+                            const mw_public_ip *result_ip)
 {
     mw_public_ip ip;
-    mw_err rc;
     time_t now;
 
-    if (d->endpoint_count == 0)
-        return;
-
-    rc = mw_ipcheck_fetch(d->endpoints, d->endpoint_count, &ip);
     if (rc != MW_OK) {
         log_line(d, MW_LOG_WARN, "ip check failed (%s): %s", reason,
                  mw_strerror(rc));
@@ -4299,6 +4348,9 @@ static void check_ip(struct daemon *d, const char *reason)
         return;
     }
 
+    memset(&ip, 0, sizeof ip);
+    if (result_ip)
+        ip = *result_ip;
     d->state.tunnel = tunnel_present();
     now = time(NULL);
     if (d->ks_enabled) {
@@ -4349,6 +4401,372 @@ static void check_ip(struct daemon *d, const char *reason)
     }
     apply_rules(d); /* identity may have changed: refresh resolver policy */
     tz_follow_profile(d, reason); /* identity may make a profile's zone apply */
+}
+
+/* Hidden worker entry point: exec'd as a fresh single-threaded process so
+ * libcurl/DNS initialization never inherits a lock held by the watchdog
+ * thread at fork time. The job request arrives on stdin (never argv), and
+ * one struct net_job_result is written to stdout. */
+static int net_job_worker_main(void)
+{
+    struct net_job_request req;
+    struct net_job_result res;
+    size_t off = 0, got = 0;
+    mw_err rc = MW_ERR_INVALID;
+    int ok = 0;
+
+    (void)prctl(PR_SET_PDEATHSIG, SIGKILL);
+    if (getppid() == 1)
+        return 1;
+    memset(&req, 0, sizeof req);
+    while (got < sizeof req) {
+        ssize_t r = read(STDIN_FILENO, (char *)&req + got, sizeof req - got);
+
+        if (r < 0 && errno == EINTR)
+            continue;
+        if (r <= 0)
+            break;
+        got += (size_t)r;
+    }
+    if (got != sizeof req)
+        return 2;
+    for (off = 0; off < 8; off++)
+        req.items[off][sizeof req.items[off] - 1] = '\0';
+    req.ip[sizeof req.ip - 1] = '\0';
+    memset(&res, 0, sizeof res);
+    off = 0;
+    if (req.kind == NET_JOB_IP && req.count >= 1 &&
+        req.count <= MW_ENDPOINT_MAX) {
+        const char *urls[MW_ENDPOINT_MAX];
+        int i;
+
+        for (i = 0; i < req.count; i++)
+            urls[i] = req.items[i];
+        rc = mw_ipcheck_fetch(urls, (size_t)req.count, &res.ip);
+        ok = 1;
+    } else if (req.kind == NET_JOB_GEO && req.items[0][0] && req.ip[0]) {
+        rc = mw_geo_fetch(req.items[0], req.ip, &res.geo);
+        ok = 1;
+    } else if (req.kind == NET_JOB_REP && req.ip[0] && req.count >= 1 &&
+               req.count <= MW_REPUTATION_SOURCES_MAX) {
+        const char *urls[MW_REPUTATION_SOURCES_MAX];
+        int i;
+
+        for (i = 0; i < req.count; i++)
+            urls[i] = req.items[i];
+        rc = mw_reputation_check(urls, (size_t)req.count, req.ip, &res.rep);
+        ok = 1;
+    }
+    if (!ok)
+        return 2;
+    res.rc = rc;
+    while (off < sizeof res) {
+        ssize_t w = write(STDOUT_FILENO, (const char *)&res + off,
+                          sizeof res - off);
+
+        if (w < 0 && errno == EINTR)
+            continue;
+        if (w <= 0)
+            break;
+        off += (size_t)w;
+    }
+    return off == sizeof res ? 0 : 1;
+}
+
+static int net_job_timeout_ms(int kind)
+{
+    const char *override = getenv("MW_TEST_NET_JOB_TIMEOUT_MS");
+
+    if (override && override[0]) {
+        char *end = NULL;
+        long v;
+
+        errno = 0;
+        v = strtol(override, &end, 10);
+        if (errno == 0 && end && *end == '\0' && v > 0 && v <= 600000)
+            return (int)v;
+    }
+    return kind == NET_JOB_GEO ? MW_NET_JOB_GEO_TIMEOUT_MS :
+           kind == NET_JOB_REP ? MW_NET_JOB_REP_TIMEOUT_MS :
+                                 MW_NET_JOB_IP_TIMEOUT_MS;
+}
+
+static int net_job_start(struct daemon *d, int kind, unsigned gen,
+                         const char *const *args, size_t argc,
+                         const char *reason)
+{
+    struct net_job_request req;
+    char *wargv[3];
+    int in_pipe[2], out_pipe[2];
+    ssize_t written = 0;
+    pid_t pid;
+    size_t i;
+    int n;
+
+    if (!d || d->check_running || argc > 8)
+        return 0;
+    memset(&req, 0, sizeof req);
+    req.kind = kind;
+    if (kind == NET_JOB_GEO) {
+        if (argc != 2 || strlen(args[0]) >= sizeof req.items[0] ||
+            strlen(args[1]) >= sizeof req.ip)
+            return 0;
+        (void)snprintf(req.items[0], sizeof req.items[0], "%s", args[0]);
+        (void)snprintf(req.ip, sizeof req.ip, "%s", args[1]);
+    } else if (kind == NET_JOB_REP) {
+        if (argc < 2 || argc > MW_REPUTATION_SOURCES_MAX + 1 ||
+            strlen(args[0]) >= sizeof req.ip)
+            return 0;
+        (void)snprintf(req.ip, sizeof req.ip, "%s", args[0]);
+        req.count = (int)argc - 1;
+        for (i = 0; i + 1 < argc; i++) {
+            if (strlen(args[i + 1]) >= sizeof req.items[0])
+                return 0;
+            (void)snprintf(req.items[i], sizeof req.items[i], "%s",
+                           args[i + 1]);
+        }
+    } else {
+        if (argc < 1 || argc > MW_ENDPOINT_MAX)
+            return 0;
+        req.count = (int)argc;
+        for (i = 0; i < argc; i++) {
+            if (strlen(args[i]) >= sizeof req.items[0])
+                return 0;
+            (void)snprintf(req.items[i], sizeof req.items[i], "%s", args[i]);
+        }
+    }
+    if (pipe(in_pipe) != 0)
+        return 0;
+    for (i = 0; i < 2; i++) {
+        int fl = fcntl(in_pipe[i], F_GETFD);
+
+        if (fl >= 0)
+            (void)fcntl(in_pipe[i], F_SETFD, fl | FD_CLOEXEC);
+    }
+    while (written < (ssize_t)sizeof req) {
+        ssize_t w = write(in_pipe[1], (const char *)&req + written,
+                          sizeof req - (size_t)written);
+
+        if (w < 0 && errno == EINTR)
+            continue;
+        if (w <= 0) {
+            (void)close(in_pipe[0]);
+            (void)close(in_pipe[1]);
+            return 0;
+        }
+        written += w;
+    }
+    (void)close(in_pipe[1]);
+    if (pipe(out_pipe) != 0) {
+        (void)close(in_pipe[0]);
+        return 0;
+    }
+    for (i = 0; i < 2; i++) {
+        int fl = fcntl(out_pipe[i], F_GETFD);
+
+        if (fl >= 0)
+            (void)fcntl(out_pipe[i], F_SETFD, fl | FD_CLOEXEC);
+    }
+    wargv[0] = (char *)"/proc/self/exe";
+    wargv[1] = (char *)"--internal-netjob";
+    wargv[2] = NULL;
+    pid = fork();
+    if (pid < 0) {
+        (void)close(in_pipe[0]);
+        (void)close(out_pipe[0]);
+        (void)close(out_pipe[1]);
+        return 0;
+    }
+    if (pid == 0) {
+        (void)prctl(PR_SET_PDEATHSIG, SIGKILL);
+        if (in_pipe[0] != STDIN_FILENO) {
+            if (dup2(in_pipe[0], STDIN_FILENO) < 0)
+                _exit(127);
+            (void)close(in_pipe[0]);
+        }
+        if (out_pipe[1] != STDOUT_FILENO) {
+            if (dup2(out_pipe[1], STDOUT_FILENO) < 0)
+                _exit(127);
+            (void)close(out_pipe[1]);
+        }
+        (void)close(out_pipe[0]);
+        execv("/proc/self/exe", wargv);
+        _exit(127);
+    }
+    (void)close(in_pipe[0]);
+    (void)close(out_pipe[1]);
+    d->check_pid = pid;
+    d->check_fd = out_pipe[0];
+    d->check_running = 1;
+    d->check_kind = kind;
+    d->check_gen = gen;
+    d->check_deadline = mono_ms() + net_job_timeout_ms(kind);
+    n = snprintf(d->check_reason, sizeof d->check_reason, "%s", reason);
+    if (n < 0 || (size_t)n >= sizeof d->check_reason)
+        (void)snprintf(d->check_reason, sizeof d->check_reason, "%s", "check");
+    return 1;
+}
+
+/* Starts one detached IP-check worker child. The child only fetches/parses
+ * the public IP (endpoint/geo/reputation state is applied on the main loop
+ * after the result arrives), and dies with the daemon. */
+static int ip_check_spawn(struct daemon *d, const char *reason)
+{
+    const char *args[MW_ENDPOINT_MAX];
+    size_t i;
+
+    if (!d || d->endpoint_count == 0 || d->check_running ||
+        d->endpoint_count > MW_ENDPOINT_MAX)
+        return 0;
+    for (i = 0; i < d->endpoint_count; i++)
+        args[i] = d->endpoints[i];
+    return net_job_start(d, NET_JOB_IP, 0, args, d->endpoint_count, reason);
+}
+
+static int spawn_geo_job(struct daemon *d)
+{
+    const char *args[2];
+
+    if (!d || d->geo_mode != 1 || !d->geo_url_text[0] ||
+        (d->state.flags & MW_IPSTATE_VALID) == 0)
+        return 0;
+    args[0] = d->geo_url_text;
+    args[1] = d->state.ip.address;
+    return net_job_start(d, NET_JOB_GEO, d->geo_gen, args, 2, "geo");
+}
+
+static int spawn_rep_job(struct daemon *d)
+{
+    const char *args[1 + MW_REPUTATION_SOURCES_MAX];
+    size_t i;
+
+    if (!d || !d->reputation_enabled || d->reputation_count == 0 ||
+        d->reputation_count > MW_REPUTATION_SOURCES_MAX ||
+        (d->state.flags & MW_IPSTATE_VALID) == 0)
+        return 0;
+    args[0] = d->state.ip.address;
+    for (i = 0; i < d->reputation_count; i++)
+        args[i + 1] = d->reputation_urls[i];
+    return net_job_start(d, NET_JOB_REP, d->rep_gen, args,
+                         d->reputation_count + 1, "reputation");
+}
+
+static void net_job_kick(struct daemon *d)
+{
+    if (!d || d->check_running)
+        return;
+    if (d->geo_pending) {
+        d->geo_pending = 0;
+        if (spawn_geo_job(d))
+            return;
+    }
+    if (d->rep_pending) {
+        d->rep_pending = 0;
+        if (spawn_rep_job(d))
+            return;
+    }
+}
+
+static void net_job_finish(struct daemon *d, int timeout_kill)
+{
+    struct net_job_result res;
+    char reason[sizeof d->check_reason];
+    size_t off = 0;
+    int status = 0;
+    int kind;
+    unsigned gen;
+
+    if (!d || !d->check_running)
+        return;
+    kind = d->check_kind;
+    gen = d->check_gen;
+    (void)snprintf(reason, sizeof reason, "%s", d->check_reason);
+    if (timeout_kill && d->check_pid > 0)
+        (void)kill(d->check_pid, SIGKILL);
+    memset(&res, 0, sizeof res);
+    while (off < sizeof res) {
+        ssize_t r = read(d->check_fd, (char *)&res + off, sizeof res - off);
+
+        if (r < 0 && errno == EINTR)
+            continue;
+        if (r <= 0)
+            break;
+        off += (size_t)r;
+    }
+    if (d->check_pid > 0) {
+        while (waitpid(d->check_pid, &status, 0) < 0 && errno == EINTR)
+            ;
+    }
+    (void)close(d->check_fd);
+    d->check_fd = -1;
+    d->check_pid = 0;
+    if (timeout_kill || off != sizeof res) {
+        res.rc = timeout_kill ? MW_ERR_TIMEOUT : MW_ERR_IO;
+        memset(&res.ip, 0, sizeof res.ip);
+        memset(&res.geo, 0, sizeof res.geo);
+        memset(&res.rep, 0, sizeof res.rep);
+        res.rep.state = MW_REPUTATION_UNKNOWN;
+        if ((d->state.flags & MW_IPSTATE_VALID) != 0)
+            (void)snprintf(res.rep.ip, sizeof res.rep.ip, "%s",
+                           d->state.ip.address);
+    }
+    /* Keep check_running set during dispatch so fetch_geo/fetch_reputation
+     * only queue follow-ups instead of spawning them re-entrantly. */
+    if (kind == NET_JOB_IP) {
+        apply_ip_result(d, reason, res.rc, &res.ip);
+        if (d->check_reschedule) {
+            d->check_reschedule = 0;
+            d->next_check = mono_ms() + MW_EVENT_DELAY_MS;
+        } else {
+            d->next_check = mono_ms() + d->check_interval_ms;
+        }
+    } else if (kind == NET_JOB_GEO) {
+        if (gen == d->geo_gen)
+            apply_geo_result(d, res.rc, &res.geo);
+        if (d->check_reschedule) {
+            d->check_reschedule = 0;
+            d->next_check = mono_ms() + MW_EVENT_DELAY_MS;
+        }
+    } else if (kind == NET_JOB_REP) {
+        if (gen == d->rep_gen)
+            apply_reputation_result(d, res.rc, &res.rep);
+        if (d->check_reschedule) {
+            d->check_reschedule = 0;
+            d->next_check = mono_ms() + MW_EVENT_DELAY_MS;
+        }
+    }
+    d->check_running = 0;
+    d->check_deadline = 0;
+    net_job_kick(d);
+}
+
+static void net_job_expire(struct daemon *d)
+{
+    if (!d || !d->check_running || d->check_deadline <= 0)
+        return;
+    if (mono_ms() < d->check_deadline)
+        return;
+    net_job_finish(d, 1);
+}
+
+static void net_job_cancel(struct daemon *d)
+{
+    int status = 0;
+
+    if (!d || !d->check_running)
+        return;
+    if (d->check_pid > 0) {
+        (void)kill(d->check_pid, SIGKILL);
+        while (waitpid(d->check_pid, &status, 0) < 0 && errno == EINTR)
+            ;
+    }
+    if (d->check_fd >= 0)
+        (void)close(d->check_fd);
+    d->check_fd = -1;
+    d->check_pid = 0;
+    d->check_running = 0;
+    d->check_deadline = 0;
+    d->check_reschedule = 0;
 }
 
 static void expire_pause(struct daemon *d)
@@ -5987,6 +6405,8 @@ static mw_err set_geo_runtime(struct daemon *d, int mode, const char *url,
     d->geo_mode = mode;
     (void)snprintf(d->geo_url_text, sizeof d->geo_url_text, "%s", url);
     (void)snprintf(d->geodb_path_text, sizeof d->geodb_path_text, "%s", path);
+    d->geo_gen++;
+    d->geo_pending = 0;
     d->geo_valid = 0;
     memset(&d->geo, 0, sizeof d->geo);
     if (d->state.flags & MW_IPSTATE_VALID)
@@ -6147,6 +6567,8 @@ static void handle_reputation_settings(struct daemon *d, mw_ipc_conn *conn,
         (void)memcpy(d->reputation_urls[i], urls[i], sizeof urls[i]);
     d->reputation_count = (size_t)count;
     d->reputation_enabled = (int)enabled;
+    d->rep_gen++;
+    d->rep_pending = 0;
     sync_dns_exempt(d);
     log_line(d, MW_LOG_INFO,
              "reputation check changed over ipc: enabled=%llu, %llu source(s)",
@@ -6671,6 +7093,7 @@ static void warn_firewall_left(struct daemon *d)
 static void startup_cleanup(struct daemon *d, int lock_fd, int signal_fd,
                             int system_changed)
 {
+    net_job_cancel(d);
     if (system_changed) {
         mw_err rc = stop_takeover(d);
 
@@ -6720,6 +7143,9 @@ static void startup_cleanup(struct daemon *d, int lock_fd, int signal_fd,
 int main(int argc, char **argv)
 {
     struct daemon d;
+
+    if (argc >= 2 && strcmp(argv[1], "--internal-netjob") == 0)
+        return net_job_worker_main();
     mw_public_ip expected = {0};
     int expected_set = 0;
     char default_socket[128];
@@ -6757,6 +7183,7 @@ int main(int argc, char **argv)
     memset(&watchdog, 0, sizeof watchdog);
 
     memset(&d, 0, sizeof d);
+    d.check_fd = -1;
     d.runtime_dir_fd = -1;
     d.resolvconf.dir_fd = -1;
     d.check_interval_ms = MW_CHECK_INTERVAL_MS;
@@ -7666,19 +8093,18 @@ int main(int argc, char **argv)
 
     if (d.endpoint_count > 0) {
         mw_hb_tick();
-        check_ip(&d, "startup");
-        mw_hb_tick();
-        d.next_check = mono_ms() + d.check_interval_ms;
+        d.next_check = mono_ms(); /* first pass starts the startup worker */
     }
 
     for (;;) {
-        struct pollfd fds[4 + MW_IPC_PENDING];
+        struct pollfd fds[5 + MW_IPC_PENDING];
         int pending_index[MW_IPC_PENDING];
         int pending_fdi[MW_IPC_PENDING];
         nfds_t nfds = 0;
         nfds_t pending_nfds = 0;
         int timeout = -1;
         int dns_index = -1;
+        int check_index = -1;
         int rc;
         size_t pi;
 
@@ -7693,6 +8119,7 @@ int main(int argc, char **argv)
         reap_pending(&d);
         retry_ks_pending(&d);
         retry_dns_takeover(&d);
+        net_job_expire(&d);
 
         fds[nfds].fd = signal_fd;
         fds[nfds].events = POLLIN;
@@ -7719,6 +8146,13 @@ int main(int argc, char **argv)
             fds[nfds].revents = 0;
             nfds++;
         }
+        if (d.check_running && d.check_fd >= 0) {
+            check_index = (int)nfds;
+            fds[nfds].fd = d.check_fd;
+            fds[nfds].events = POLLIN;
+            fds[nfds].revents = 0;
+            nfds++;
+        }
         for (pi = 0; pi < MW_IPC_PENDING; pi++) {
             if (!d.pending[pi].conn)
                 continue;
@@ -7736,7 +8170,7 @@ int main(int argc, char **argv)
             pending_nfds++;
         }
 
-        if (d.endpoint_count > 0) {
+        if (d.endpoint_count > 0 && !d.check_running) {
             int64_t now = mono_ms();
 
             if (d.next_check <= now) {
@@ -7746,6 +8180,14 @@ int main(int argc, char **argv)
             } else {
                 timeout = (int)(d.next_check - now);
             }
+        }
+        if (d.check_running && d.check_deadline > 0) {
+            int64_t now = mono_ms();
+            int64_t left = d.check_deadline > now ? d.check_deadline - now : 0;
+            int job_timeout = left > INT_MAX ? INT_MAX : (int)left;
+
+            if (timeout < 0 || job_timeout < timeout)
+                timeout = job_timeout;
         }
         if (pending_nfds > 0 && (timeout < 0 || timeout > 100))
             timeout = 100;
@@ -7807,10 +8249,15 @@ int main(int argc, char **argv)
         if (rc == 0) {
             int64_t now = mono_ms();
 
+            net_job_expire(&d);
             expire_pause(&d);
-            if (d.endpoint_count > 0 && d.next_check <= now) {
-                check_ip(&d, "periodic");
-                d.next_check = mono_ms() + d.check_interval_ms;
+            if (d.endpoint_count > 0 && !d.check_running &&
+                d.next_check <= now) {
+                if (!ip_check_spawn(&d, "periodic")) {
+                    log_line(&d, MW_LOG_WARN,
+                             "ip check: cannot start worker");
+                    d.next_check = now + d.check_interval_ms;
+                }
             }
             continue;
         }
@@ -7970,8 +8417,12 @@ int main(int argc, char **argv)
                             d.dns_last_error[0] = '\0';
                     }
                 }
-                if (events != 0 && d.endpoint_count > 0)
-                    d.next_check = mono_ms() + MW_EVENT_DELAY_MS;
+                if (events != 0 && d.endpoint_count > 0) {
+                    if (d.check_running)
+                        d.check_reschedule = 1;
+                    else
+                        d.next_check = mono_ms() + MW_EVENT_DELAY_MS;
+                }
             }
         }
 
@@ -7987,8 +8438,14 @@ int main(int argc, char **argv)
                 d.dns_failing = 0;
             }
         }
+
+        if (check_index >= 0 &&
+            (fds[check_index].revents & (POLLIN | POLLHUP | POLLERR))) {
+            net_job_finish(&d, 0);
+        }
     }
 
+    net_job_cancel(&d);
     watchdog_stop(&watchdog);
     for (i = 0; i < MW_IPC_PENDING; i++) {
         if (d.pending[i].conn)

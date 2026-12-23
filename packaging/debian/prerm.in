@@ -1,9 +1,12 @@
 #!/bin/sh
 # @MW_PRODUCT_NAME@ prerm: stop the daemon, remove its firewall table and
-# restore any DNS/timezone takeover left behind. remove/purge also disable the
-# unit so no dangling enable symlink remains; upgrade keeps it enabled.
-# Every step is idempotent and best-effort so package upgrade/removal never
-# hangs or fails on a missing service or already-clean system.
+# restore any DNS/timezone takeover left behind on remove/purge (and
+# deconfigure). remove/purge also disable the unit so no dangling enable
+# symlink remains. Upgrade leaves the running service, firewall rules, DNS
+# takeover and timezone untouched; postinst reloads the unit and restarts an
+# active service, preserving the administrator's stopped/disabled choice.
+# Every step is idempotent and best-effort so package removal never hangs or
+# fails on a missing service or already-clean system.
 set -u
 
 root=${DPKG_ROOT:-}
@@ -36,8 +39,10 @@ case "${1:-}" in
             systemctl disable "$unit" >/dev/null 2>&1 || true
         fi
         ;;
-    upgrade|deconfigure)
+    deconfigure)
         stop_and_cleanup
+        ;;
+    upgrade)
         ;;
 esac
 

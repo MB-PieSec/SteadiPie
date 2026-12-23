@@ -6,6 +6,7 @@
 #define _GNU_SOURCE
 
 #include <mw/resolved.h>
+#include <mw/exec.h>
 #include <mw/mem.h>
 #include <mw/mono.h>
 #include <errno.h>
@@ -48,8 +49,7 @@ struct mw_resolved {
 
 /* Runs argv without a shell, like the nft backend. A missing resolvectl shows
  * up as exit 127 from the child.
- * shortcut: no timeout — a wedged resolved blocks the daemon until it answers;
- * add a reap timer if that is ever observed in the field. */
+ * Bounded by the shared exec helper's timeout. */
 static mw_err run(const char *const argv[])
 {
     pid_t pid;
@@ -62,10 +62,9 @@ static mw_err run(const char *const argv[])
         execvp(argv[0], (char *const *)argv);
         _exit(127);
     }
-    while (waitpid(pid, &status, 0) < 0) {
-        if (errno != EINTR)
-            return MW_ERR_IO;
-    }
+    if (mw_exec_finish(pid, -1, NULL, 0, NULL,
+                       MW_EXEC_DEFAULT_TIMEOUT_MS, &status) != MW_OK)
+        return MW_ERR_IO;
     return WIFEXITED(status) && WEXITSTATUS(status) == 0 ? MW_OK : MW_ERR_IO;
 }
 
@@ -216,10 +215,10 @@ static mw_err state_load(mw_resolved *r)
     char buf[MW_RESOLVED_STATE_MAX];
     struct stat st;
     size_t need;
-    size_t got = 0;
     size_t magic_len = strlen(MW_RESOLVED_STATE_MAGIC);
     const char *p;
     const char *end;
+    size_t got = 0;
     int fd;
 
     fd = openat(r->state_fd, MW_RESOLVED_STATE_FILE,
@@ -302,7 +301,6 @@ static mw_err read_link_dns(const char *name, struct resolved_link *out)
     pid_t pid;
     int status = 0;
     char buf[1024];
-    size_t got = 0;
     int overflow = 0;
     const char *p;
     const char *rparen;
@@ -330,29 +328,10 @@ static mw_err read_link_dns(const char *name, struct resolved_link *out)
         _exit(127);
     }
     (void)close(fds[1]);
-    for (;;) {
-        char tmp[256];
-        ssize_t r = read(fds[0], tmp, sizeof tmp);
-
-        if (r < 0 && errno == EINTR)
-            continue;
-        if (r <= 0)
-            break;
-        if (got + (size_t)r >= sizeof buf) {
-            overflow = 1;
-            continue;
-        }
-        memcpy(buf + got, tmp, (size_t)r);
-        got += (size_t)r;
-    }
-    (void)close(fds[0]);
-    while (waitpid(pid, &status, 0) < 0) {
-        if (errno != EINTR)
-            return MW_ERR_IO;
-    }
-    if (overflow || !WIFEXITED(status) || WEXITSTATUS(status) != 0)
+    if (mw_exec_finish(pid, fds[0], buf, sizeof buf, &overflow,
+                       MW_EXEC_DEFAULT_TIMEOUT_MS, &status) != MW_OK ||
+        overflow || !WIFEXITED(status) || WEXITSTATUS(status) != 0)
         return MW_ERR_IO;
-    buf[got] = '\0';
     p = buf;
     if (strncmp(p, "Link ", 5) != 0)
         return MW_ERR_PARSE;

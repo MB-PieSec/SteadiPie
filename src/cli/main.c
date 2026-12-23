@@ -2,6 +2,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include <mw/branding.h>
+#include <mw/nm.h>
 #include <mw/config.h>
 #include <mw/diagnostics.h>
 #include <mw/fw.h>
@@ -351,14 +352,17 @@ static int fw_cmd(int argc, char **argv)
 
 /* Emergency local path: never talks to the daemon, so it works when the
  * daemon is dead or was never started. */
-/* Undoes a resolv.conf takeover without the daemon: restores the backup a
- * crash left behind, or is a no-op when there is none. The fallback when the
- * daemon cannot start again. */
+/* Undoes a DNS takeover without the daemon: restores the resolv.conf backup
+ * a crash left behind and, for the default invocation, also the product
+ * NetworkManager drop-in/marker, or is a no-op when there is none. The
+ * fallback when the daemon cannot start again or before package removal. */
 static int dns_restore_cmd(int argc, char **argv)
 {
-    const char *path = argc == 1 ? argv[0] : MW_RC_DEFAULT_PATH;
+    int explicit_path = argc == 1;
+    const char *path = explicit_path ? argv[0] : MW_RC_DEFAULT_PATH;
     mw_err err;
-    int recovered = 0;
+    int recovered = 0, nm_recovered = 0;
+    int lock_fd = -1;
 
     if (argc == 1 && (strcmp(argv[0], "-h") == 0 ||
                       strcmp(argv[0], "--help") == 0)) {
@@ -371,16 +375,35 @@ static int dns_restore_cmd(int argc, char **argv)
     }
     if (require_root())
         return 1;
-    err = mw_rc_recover(path, &recovered);
+    err = mw_rc_lock_acquire(&lock_fd);
     if (err != MW_OK) {
         fprintf(stderr, "%sctl: cannot restore %s: %s\n", MW_PRODUCT_SLUG, path,
                 mw_strerror(err));
         return 1;
     }
+    err = mw_rc_recover_locked(path, &recovered);
+    if (err != MW_OK) {
+        mw_rc_lock_release(lock_fd);
+        fprintf(stderr, "%sctl: cannot restore %s: %s\n", MW_PRODUCT_SLUG, path,
+                mw_strerror(err));
+        return 1;
+    }
+    if (!explicit_path) {
+        err = mw_nm_recover_locked(NULL, &nm_recovered);
+        if (err != MW_OK) {
+            mw_rc_lock_release(lock_fd);
+            fprintf(stderr, "%sctl: cannot restore NetworkManager DNS "
+                    "settings: %s\n", MW_PRODUCT_SLUG, mw_strerror(err));
+            return 1;
+        }
+    }
+    mw_rc_lock_release(lock_fd);
     if (recovered)
         printf("%s restored\n", path);
     else
         printf("%s unchanged (no takeover backup)\n", path);
+    if (nm_recovered)
+        printf("NetworkManager DNS drop-in restored\n");
     return 0;
 }
 

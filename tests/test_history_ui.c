@@ -226,12 +226,14 @@ int main(void)
         memset(&parsed, 0, sizeof parsed);
         CHECK(add_sites_chunk("bank.example\t203.0.113.7\n"
                               "shop.example.co.uk\t198.51.100.4\n",
-                              &parsed));
+                              parsed.sites, &parsed.sites_count));
         CHECK(parsed.sites_count == 2);
         CHECK(strcmp(parsed.sites[1].host, "shop.example.co.uk") == 0);
         CHECK(strcmp(parsed.sites[1].ip, "198.51.100.4") == 0);
-        CHECK(!add_sites_chunk("no-tab.example\n", &parsed));
-        CHECK(!add_sites_chunk("\t203.0.113.7\n", &parsed));
+        CHECK(!add_sites_chunk("no-tab.example\n", parsed.sites,
+                               &parsed.sites_count));
+        CHECK(!add_sites_chunk("\t203.0.113.7\n", parsed.sites,
+                               &parsed.sites_count));
 
         CHECK(name_ok("bank.example"));
         CHECK(name_ok("shop-1.example.co.uk"));

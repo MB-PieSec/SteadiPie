@@ -18,7 +18,8 @@ esac
 
 if [ "${1:-}" = "purge" ]; then
     rm -rf "$root/var/lib/$slug" "$root/var/log/$slug" "$root/run/$slug"
-    rm -f "$root/etc/$slug/users.conf"
+    rm -f "$root/etc/$slug/users.conf" "$root/etc/$slug/daemon.conf"
+    rm -f "$root/etc/$slug"/.users.conf.*
     rmdir "$root/etc/$slug" 2>/dev/null || true
 fi
 

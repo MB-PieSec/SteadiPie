@@ -2302,6 +2302,13 @@ int main(int argc, char **argv)
                            "\"url0\":\"https://127.0.0.1:9/ip-lookup/{ip}\","
                            "\"url1\":\"https://127.0.0.1:9/ip/{ip}\"}",
                            45, &reply) == 1);
+        /* sync_dns_exempt must be a no-op with the forwarder off. */
+        {
+            char lb[65536];
+            long ll = read_file(log_path, lb, sizeof lb);
+
+            MW_CHECK(ll >= 0 && strstr(lb, "cannot set exempt hosts") == NULL);
+        }
         MW_CHECK(send_json(socket_path,
                            "{\"id\":37,\"cmd\":\"reputation-settings\"}",
                            37, &reply) == 1);

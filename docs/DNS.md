@@ -238,7 +238,11 @@ steadipie-daemon --dns-listen 127.0.0.1:53 --dns-upstream 203.0.113.9:53 \
   unchanged. With a backup it
   validates, restores, unlinks the backup and fsyncs the directory; if that
   directory fsync fails after the unlink it recreates the backup and returns
-  `MW_ERR_IO` for a retry. `dns-restore --help|-h` prints usage and exits 0.
+  `MW_ERR_IO` for a retry. For the default invocation (no custom path) the
+  same product lock is held while `mw_nm_recover_locked` restores any leftover
+  product NetworkManager drop-in backup, clears any `reload-pending` marker,
+  and reloads a running manager. `dns-restore --help|-h` prints usage and exits
+  0.
 - `--allow-ipv6-tunnel` is a kill-switch firewall option for IPv6-capable VPNs.
   By default the blocked ruleset drops every IPv6 packet. The opt-in adds
   kernel link kinds `tun`, `wireguard`, `vti`, `gre`, `sit`, `ip6tnl`, `ipip`
@@ -326,17 +330,22 @@ resolved itself at the forwarder, through the `resolvectl` CLI:
 ## NetworkManager (M4.2c)
 
 NetworkManager suppression writes one drop-in and runs `nmcli general reload`
-without a shell. Missing NetworkManager (`nmcli` absent, exec exit 127, or
-`nmcli` exit 8 "NetworkManager is not running") or a missing drop-in parent
+without a shell. Absent `nmcli` (exec exit 127) or a missing drop-in parent
 directory returns `MW_ERR_NOTFOUND`/`nm_state=4` (skipped), not a takeover
-error. A present `nmcli` that refuses reload returns
-`MW_ERR_IO` and is an error (not skipped), distinct from the absent case; the
-status is `nm_state=2` while the error is retained, and after a clean startup
-rollback clears it the result can be degraded with `nm_state=0`. A capture/write/reload failure attempts to restore the
+error. `nmcli` exit 8 ("NetworkManager is not running") at boot—the unit runs
+before `network-pre.target`, while NetworkManager starts after it—keeps the
+drop-in in place and succeeds: the manager reads it on its next start instead
+of the drop-in being rolled back and lost. A present `nmcli` that refuses
+reload returns `MW_ERR_IO` and is an error (not skipped), distinct from the
+absent case; the status is `nm_state=2` while the error is retained, and after
+a clean startup rollback clears it the result can be degraded with
+`nm_state=0`. A capture/write/reload failure attempts to restore the
 original; restore keeps the drop-in active until both the file is back and the
 reload succeeds. Once file restore succeeds, a reload-only retry does not
 rewrite the restored drop-in (`nm->file_restored`), and a failed reload leaves
-`nm_state=3` (restore pending). In that reload-only case a durable
+`nm_state=3` (restore pending). During restore, absent `nmcli` or exit 8 means
+there is no live manager to reload, so the restored file state is accepted.
+In that reload-only case a durable
 `<nm-conf>.<slug>-reload-pending` marker is created beside the drop-in (with a
 resolvconf backup recording the marker's absence) and survives process exit;
 the next apply or restore retries the reload first and clears the marker only
@@ -501,10 +510,11 @@ recovery, and a start without DNS takeover discards any stale snapshot.
   recovery and restore-retry link retention/count behavior (including dropping
   a vanished link without wedging retries).
 - Unit: `ctest --test-dir build -R '^nm$'` covers absent/existing drop-ins,
-  absent `nmcli`/missing parent `MW_ERR_NOTFOUND` versus a present `nmcli`
-  refusing reload (`MW_ERR_IO`), rollback/retry, reload-only retry not
-  rewriting the restored file, durable reload-pending marker across process
-  exit and retry/clear, and invalid states.
+  absent `nmcli`/missing parent `MW_ERR_NOTFOUND`, exit 8 keeping the drop-in
+  through apply/restore, a present `nmcli` refusing reload (`MW_ERR_IO`),
+  rollback/retry, reload-only retry not rewriting the restored file, durable
+  reload-pending marker across process exit and retry/clear, offline
+  `mw_nm_recover` leftovers, and invalid states.
 - Unit: `ctest --test-dir build -R '^http$'` is always built and uses
   `MW_OPENSSL_EXECUTABLE`; without python3/openssl it runs the API-only
   invalid-override/startup checks and skips the loopback-server TLS subtests.

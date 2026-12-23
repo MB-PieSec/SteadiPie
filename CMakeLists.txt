@@ -105,6 +105,7 @@ add_library(mw_common STATIC
     src/common/eventlog.c
     src/common/http.c
     src/common/heartbeat.c
+    src/common/exec.c
     src/common/tls.c
     src/daemon/ipc_linux.c
     src/net/netmon_linux.c
@@ -494,6 +495,11 @@ file(WRITE ${CMAKE_SOURCE_DIR}/extension/chromium/overrides-main.js
 # configure with -DCMAKE_INSTALL_PREFIX=/usr. Everything below is in the
 # Runtime component; CPack packs only that component, which also keeps
 # CUI's own (unconditional) lib/header install rules out of the package.
+# Make directory modes independent of the packager's umask (a 002 umask
+# otherwise stages /etc/<slug> as 0775 instead of the documented 0755).
+set(CMAKE_INSTALL_DEFAULT_DIRECTORY_PERMISSIONS
+    OWNER_READ OWNER_WRITE OWNER_EXECUTE
+    GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
 set(CMAKE_INSTALL_DEFAULT_COMPONENT_NAME Runtime)
 install(TARGETS ${MW_PRODUCT_SLUG} ${MW_PRODUCT_SLUG}-daemon
         ${MW_PRODUCT_SLUG}ctl ${MW_PRODUCT_SLUG}-run ${MW_PRODUCT_SLUG}-hotkey
@@ -505,8 +511,16 @@ install(FILES ${CMAKE_BINARY_DIR}/${MW_PRODUCT_SLUG}.service
 install(FILES ${CMAKE_BINARY_DIR}/${MW_PRODUCT_SLUG}-users.conf.example
         DESTINATION /etc/${MW_PRODUCT_SLUG}
         RENAME users.conf.example)
+# Firefox searches its own libdir (/usr/lib or /usr/lib64), not Debian's
+# multiarch libdir (/usr/lib/<triplet>), so strip a multiarch suffix there.
+if(CMAKE_INSTALL_LIBDIR MATCHES "^lib/[^/]+-linux-gnu$")
+    set(MW_FIREFOX_NATIVE_HOST_DIR "lib/mozilla/native-messaging-hosts")
+else()
+    set(MW_FIREFOX_NATIVE_HOST_DIR
+        "${CMAKE_INSTALL_LIBDIR}/mozilla/native-messaging-hosts")
+endif()
 install(FILES ${CMAKE_BINARY_DIR}/${MW_PRODUCT_SLUG}-native-host.firefox.json
-        DESTINATION ${CMAKE_INSTALL_LIBDIR}/mozilla/native-messaging-hosts
+        DESTINATION ${MW_FIREFOX_NATIVE_HOST_DIR}
         RENAME ${MW_PRODUCT_SLUG}_native_host.json)
 install(FILES ${CMAKE_BINARY_DIR}/${MW_PRODUCT_SLUG}-native-host.chromium.json
         DESTINATION /etc/opt/chrome/native-messaging-hosts

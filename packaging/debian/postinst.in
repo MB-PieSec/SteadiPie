@@ -78,6 +78,16 @@ users_file_needs_repair() {
     return 1
 }
 
+normalize_etc_dir() {
+    if [ -L "$etc_dir" ] || [ ! -d "$etc_dir" ]; then
+        return 0
+    fi
+    owner=$(stat -c '%u' "$etc_dir" 2>/dev/null) || return 0
+    if [ "$owner" = "0" ] || [ "$owner" = "$(id -u)" ]; then
+        chmod 0755 "$etc_dir" 2>/dev/null || true
+    fi
+}
+
 add_installing_user() {
     want_uid=""
     root_install=0
@@ -250,18 +260,32 @@ add_installing_user() {
 
 case "${1:-}" in
     configure)
+        normalize_etc_dir
         add_installing_user
         if command -v systemctl >/dev/null 2>&1; then
             systemctl daemon-reload >/dev/null 2>&1 || true
-            systemctl enable "$unit" >/dev/null 2>&1 || true
-            systemctl try-restart "$unit" >/dev/null 2>&1 || true
-            systemctl start "$unit" >/dev/null 2>&1 || true
+            if [ -z "${2:-}" ]; then
+                # Fresh install: enable and start the service. An upgrade or
+                # reconfigure keeps the administrator's enabled/stopped state
+                # and only restarts a service that is already running.
+                systemctl enable "$unit" >/dev/null 2>&1 || true
+                systemctl try-restart "$unit" >/dev/null 2>&1 || true
+                systemctl start "$unit" >/dev/null 2>&1 || true
+            else
+                systemctl try-restart "$unit" >/dev/null 2>&1 || true
+            fi
         else
             echo "systemctl unavailable; enable and start the service manually:" >&2
             echo "  sudo systemctl enable --now $unit" >&2
         fi
         ;;
-    abort-upgrade|abort-remove|abort-deconfigure)
+    abort-upgrade)
+        if command -v systemctl >/dev/null 2>&1; then
+            systemctl daemon-reload >/dev/null 2>&1 || true
+            systemctl try-restart "$unit" >/dev/null 2>&1 || true
+        fi
+        ;;
+    abort-remove|abort-deconfigure)
         if command -v systemctl >/dev/null 2>&1; then
             systemctl daemon-reload >/dev/null 2>&1 || true
             systemctl try-restart "$unit" >/dev/null 2>&1 || true

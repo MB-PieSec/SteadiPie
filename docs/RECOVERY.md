@@ -95,8 +95,10 @@ steadipiectl dns-restore
 ```
 
 This restores the saved `/etc/resolv.conf` from
-`/etc/resolv.conf.steadipie-backup` (root required; uses `mw_rc_recover` and
-works only when the daemon is stopped or at least not holding
+`/etc/resolv.conf.steadipie-backup` and, for the default invocation, also any
+leftover product NetworkManager drop-in backup and reload-pending marker
+(root required; holds the product lock once across both recoveries and works
+only when the daemon is stopped or at least not holding
 `/run/steadipie/daemon.lock`). It refuses with `MW_ERR_BUSY` while a live
 daemon holds the product lock, so stop the daemon first if needed. It creates
 a missing `0755` runtime directory and lock file, migrates an owned legacy
@@ -226,6 +228,6 @@ rm -rf /var/lib/steadipie /var/log/steadipie /etc/steadipie /run/steadipie
 Then remove the package (`sudo apt remove steadipie` / `dpkg -r steadipie`);
 its `prerm` stops the service, disarms, restores DNS and timezone, and keeps
 state on remove. Use `sudo apt purge steadipie` (`dpkg --purge steadipie`) to
-delete `/var/lib/steadipie`, `/var/log/steadipie` and generated `users.conf`
-as well. The encrypted site history lives under the state directory above;
+delete `/var/lib/steadipie`, `/var/log/steadipie`, generated `users.conf` and
+the optional `daemon.conf` as well. The encrypted site history lives under the state directory above;
 deleting it is irreversible — use the UI's export first if you need it.

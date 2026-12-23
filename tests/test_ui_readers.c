@@ -124,7 +124,7 @@ int main(void)
                            "\"ok\":1,\"events\":\"abcdef\"");
         CHECK(child > 0);
         CHECK(read_events(path, buf, sizeof buf) == 0);
-        CHECK(buf[0] == '\0');
+        CHECK(strcmp(buf, "xxx") == 0);
         stop_fake(child, path);
 
         (void)snprintf(buf, sizeof buf, "%s", "xxx");
@@ -132,7 +132,7 @@ int main(void)
                            "\"ok\":1,\"periods\":\"12345\"");
         CHECK(child > 0);
         CHECK(read_unsafe_periods(path, buf, sizeof buf) == 0);
-        CHECK(buf[0] == '\0');
+        CHECK(strcmp(buf, "xxx") == 0);
         stop_fake(child, path);
     }
 

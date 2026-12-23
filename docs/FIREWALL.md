@@ -205,14 +205,18 @@ network:
   (`Restart=on-failure`) while installed rules persist. No libsystemd is
   linked.
 - Restart/directory defaults: `RuntimeDirectory`=0755, `StateDirectory`=0700,
-  `ConfigurationDirectory`=0755, `LogsDirectory`=0750. The optional root-owned
+  `ConfigurationDirectory`=0755, `LogsDirectory`=0750. `ExecStartPre` creates
+  `/sys/fs/cgroup/<slug>-run` with full privileges before the daemon's reduced
+  capability set (the cgroupfs root is 0555 here); per-app grouping stays off
+  with a warning if creation fails. The optional root-owned
   `/etc/<slug>/daemon.conf` can still supply `MW_DAEMON_ARGS` for extra flags
   (for example `--endpoint ...`); it is not required for a fresh start.
   Expected IP, pins and "Arm at startup" live in the persisted settings
   (Settings -> Kill switch or `settings.conf`).
 - Hardening keeps nft, `resolv.conf`/NetworkManager drop-in writes and
-  timezone changes working: `ProtectSystem=full` (/usr read-only, /etc
-  writable), `ProtectHome=yes`, `PrivateTmp=yes` (atomic nft temp file uses
+  timezone changes working: `ProtectSystem=yes` (/usr read-only, /etc
+  writable; `full` also makes /etc read-only and breaks DNS takeover),
+  `ProtectHome=yes`, `PrivateTmp=yes` (atomic nft temp file uses
   the private `/tmp`), `NoNewPrivileges=yes`, `ProtectKernelTunables=yes`,
   `ProtectKernelModules=yes`, `ProtectKernelLogs=yes`, `ProtectClock=yes`,
   `RestrictRealtime=yes`, `LockPersonality=yes`, `MemoryDenyWriteExecute=yes`,

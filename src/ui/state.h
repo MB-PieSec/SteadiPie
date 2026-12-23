@@ -332,6 +332,7 @@ typedef struct dashboard_state {
     double link_retry_at;     /* monotonic seconds; 0 = retry now */
     double last_updated;      /* monotonic time of last complete refresh */
     int have_updated;         /* last_updated is valid (old data may remain) */
+    double link_transient_since; /* connected; brief daemon-timeout grace start */
     unsigned long long daemon_pid; /* last status pid, detects restarts */
     int events_ok;
     int unsafe_ok;

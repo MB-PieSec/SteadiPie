@@ -13,6 +13,7 @@ import os
 import pathlib
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -68,7 +69,7 @@ def main():
                  "RuntimeDirectory=steadipie", "RuntimeDirectoryMode=0755",
                  "ConfigurationDirectory=steadipie",
                  "ConfigurationDirectoryMode=0755",
-                 "ProtectSystem=full", "ProtectHome=yes", "PrivateTmp=yes",
+                 "ProtectSystem=yes", "ProtectHome=yes", "PrivateTmp=yes",
                  "NoNewPrivileges=yes"):
         check(re.search(r"^" + re.escape(line) + r"$", unit, re.M) is not None,
               f"unit must declare {line}")
@@ -87,8 +88,12 @@ def main():
                  "MemoryDenyWriteExecute=yes"):
         check(re.search(r"^" + re.escape(line) + r"$", unit, re.M) is not None,
               f"unit must declare {line}")
-    check(re.search(r"^ProtectSystem=strict$", unit, re.M) is None,
-          "unit must not use ProtectSystem=strict (/etc writable)")
+    check(re.search(r"^ProtectSystem=(full|strict)$", unit, re.M) is None,
+          "unit must not use ProtectSystem=full/strict (/etc must stay writable)")
+    check(re.search(
+        r"^ExecStartPre=-\+/usr/bin/mkdir -p -m 0755 "
+        r"/sys/fs/cgroup/steadipie-run$", unit, re.M) is not None,
+        "unit must create the shared cgroup subtree before dropping caps")
     check(re.search(r"^PrivateNetwork=yes$", unit, re.M) is None,
           "unit must not isolate network (nft/DNS/netlink)")
     m = re.search(r"^CapabilityBoundingSet=(.*)$", unit, re.M)
@@ -437,6 +442,20 @@ def main():
                              "/etc/chromium/native-messaging-hosts/"
                              "steadipie_native_host.json"):
                     check(path in ct, f"conffiles must list {path}")
+        cache_now = (build / "CMakeCache.txt").read_text()
+        prefix_m = re.search(r"^CMAKE_INSTALL_PREFIX:PATH=(.*)$",
+                             cache_now, re.M)
+        libdir_m = re.search(r"^CMAKE_INSTALL_LIBDIR:PATH=(.*)$",
+                             cache_now, re.M)
+        prefix = prefix_m.group(1).strip() if prefix_m else "/usr"
+        libdir = libdir_m.group(1).strip() if libdir_m else "lib"
+        if re.match(r"^lib/[^/]+-linux-gnu$", libdir):
+            firefox_libdir = "lib"
+        else:
+            firefox_libdir = libdir
+        firefox_rel = (prefix.lstrip("/") + "/" + firefox_libdir +
+                       "/mozilla/native-messaging-hosts/"
+                       "steadipie_native_host.json").lstrip("/")
         listing = subprocess.run(["dpkg-deb", "-c", deb], capture_output=True,
                                  text=True)
         check(listing.returncode == 0,
@@ -448,9 +467,12 @@ def main():
                 "/etc/logrotate.d/steadipie",
                 "/etc/opt/chrome/native-messaging-hosts/steadipie_native_host.json",
                 "/etc/chromium/native-messaging-hosts/steadipie_native_host.json",
-                "mozilla/native-messaging-hosts/steadipie_native_host.json"):
+                firefox_rel):
             check(suffix in listing.stdout,
                   f"deb must install {suffix}")
+        check("/mozilla/native-messaging-hosts/steadipie_native_host.json"
+              not in listing.stdout.replace(firefox_rel, ""),
+              "deb must install only the canonical Firefox manifest path")
         with tempfile.TemporaryDirectory() as td:
             ext = subprocess.run(["dpkg-deb", "-x", deb, td],
                                  capture_output=True, text=True)
@@ -548,6 +570,11 @@ def main():
             check(chrome is not None and chromium is not None and
                   firefox is not None,
                   "deb must contain Chrome, Chromium and Firefox native manifests")
+            check(firefox is not None and
+                  firefox.relative_to(root).as_posix() == firefox_rel,
+                  "packaged Firefox manifest must be at canonical path "
+                  f"{firefox_rel}, got "
+                  f"{firefox.relative_to(root).as_posix() if firefox else None}")
             for label, path in (("Chrome", chrome), ("Chromium", chromium),
                                 ("Firefox", firefox)):
                 if path is not None:
@@ -570,6 +597,10 @@ def main():
                   "packaged desktop entry must match generated desktop entry")
             ilist = list(root.rglob("steadipie.svg"))
             check(len(ilist) == 1, "packaged icon missing")
+            etc_dir = root / "etc/steadipie"
+            check(etc_dir.is_dir() and
+                  stat.S_IMODE(etc_dir.stat().st_mode) == 0o755,
+                  "packaged /etc/steadipie must be mode 0755")
             llist = list(root.rglob("logrotate.d/steadipie"))
             check(len(llist) == 1 and llist[0].read_text() == logrotate_text,
                   "packaged logrotate snippet must match generated snippet")

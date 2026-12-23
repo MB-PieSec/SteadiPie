@@ -6,6 +6,7 @@
 
 #include <mw/nm.h>
 #include <mw/branding.h>
+#include <mw/exec.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -32,10 +33,12 @@ mw_err mw_nm_default_path(char *out, size_t cap)
 }
 
 /* Runs "nmcli general reload" without a shell, like the nft and resolvectl
- * backends. Exit 127 means execvp could not find nmcli (absent); any other
+ * backends. Exit 127 means execvp could not find nmcli (absent), exit 8
+ * means NetworkManager is not running yet (at boot it starts after
+ * network-pre.target, while this daemon starts before it); any other
  * non-zero exit or wait/fork failure is a refusal/error, not absence.
- * shortcut: no timeout — a wedged NetworkManager blocks the daemon until it
- * answers; add a reap timer if that is ever observed in the field. */
+ * Bounded by the shared exec helper's timeout so a wedged manager cannot
+ * stall the daemon forever. */
 static mw_err run_nmcli(void)
 {
     static const char *const argv[] = { MW_NMCLI, "general", "reload", NULL };
@@ -49,17 +52,15 @@ static mw_err run_nmcli(void)
         execvp(argv[0], (char *const *)argv);
         _exit(127);
     }
-    while (waitpid(pid, &status, 0) < 0) {
-        if (errno != EINTR)
-            return MW_ERR_IO;
-    }
+    if (mw_exec_finish(pid, -1, NULL, 0, NULL,
+                       MW_EXEC_DEFAULT_TIMEOUT_MS, &status) != MW_OK)
+        return MW_ERR_IO;
     if (WIFEXITED(status) && WEXITSTATUS(status) == 0)
         return MW_OK;
-    /* nmcli(1) exit 8 is "NetworkManager is not running", 127 is execvp not
-     * finding nmcli: both mean there is no manager to suppress. */
-    if (WIFEXITED(status) &&
-        (WEXITSTATUS(status) == 127 || WEXITSTATUS(status) == 8))
+    if (WIFEXITED(status) && WEXITSTATUS(status) == 127)
         return MW_ERR_NOTFOUND;
+    if (WIFEXITED(status) && WEXITSTATUS(status) == 8)
+        return MW_ERR_BUSY;
     return MW_ERR_IO;
 }
 
@@ -101,7 +102,9 @@ static mw_err recover_pending_reload(mw_nm *nm)
     if (!pending)
         return MW_OK;
     err = run_nmcli();
-    if (err != MW_OK)
+    /* No manager is running or installed to reload: the restored drop-in
+     * state takes effect the next time NetworkManager starts. */
+    if (err != MW_OK && err != MW_ERR_NOTFOUND && err != MW_ERR_BUSY)
         return err;
     memset(&marker, 0, sizeof marker);
     err = mw_rc_capture(&marker, nm->marker_path);
@@ -180,7 +183,10 @@ mw_err mw_nm_apply(mw_nm *nm)
     err = mw_rc_write(&nm->conf, text);
     if (err == MW_OK) {
         reload = run_nmcli();
-        if (reload == MW_OK) {
+        /* NetworkManager not running yet (normal at boot): keep the drop-in
+         * in place; its next start reads the file. Removing it here was the
+         * boot-time leak. */
+        if (reload == MW_OK || reload == MW_ERR_BUSY) {
             nm->active = 1;
             nm->file_restored = 0;
             return MW_OK;
@@ -218,6 +224,10 @@ mw_err mw_nm_restore(mw_nm *nm)
     /* Reload even when the file restore failed: a half-restored file and a
      * reload is closer to the original than the drop-in staying live. */
     reload = run_nmcli();
+    /* No manager running/installed: there is nothing live to reload and the
+     * restored file state is what its next start will read. */
+    if (reload == MW_ERR_NOTFOUND || reload == MW_ERR_BUSY)
+        reload = MW_OK;
     if (reload != MW_OK && nm->file_restored)
         marker_err = create_pending_marker(nm);
     /* Keep the state unless both steps worked, so a retry can finish the job
@@ -230,6 +240,96 @@ mw_err mw_nm_restore(mw_nm *nm)
     nm->active = 0;
     nm->file_restored = 0;
     return MW_OK;
+}
+
+mw_err mw_nm_recover_locked(const char *path, int *recovered)
+{
+    char default_path[MW_RC_PATH_MAX];
+    char marker_path[MW_RC_PATH_MAX];
+    char marker_backup[MW_RC_PATH_MAX + 64];
+    const char *use = path;
+    mw_err err;
+    mw_err reload = MW_OK;
+    int rec1 = 0, rec2 = 0;
+    int had_marker;
+    int n;
+
+    if (recovered)
+        *recovered = 0;
+    if (!use || !use[0]) {
+        err = mw_nm_default_path(default_path, sizeof default_path);
+        if (err != MW_OK)
+            return err;
+        use = default_path;
+    }
+    n = snprintf(marker_path, sizeof marker_path, "%s.%s-reload-pending",
+                 use, MW_PRODUCT_SLUG);
+    if (n < 0 || (size_t)n >= sizeof marker_path)
+        return MW_ERR_RANGE;
+    n = snprintf(marker_backup, sizeof marker_backup, "%s.%s-backup",
+                 marker_path, MW_PRODUCT_SLUG);
+    if (n < 0 || (size_t)n >= sizeof marker_backup)
+        return MW_ERR_RANGE;
+    had_marker = path_present(marker_path) || path_present(marker_backup);
+    err = mw_rc_recover_locked(use, &rec1);
+    if (err == MW_ERR_NOTFOUND)
+        err = MW_OK;
+    if (err != MW_OK)
+        return err;
+    if (rec1 || had_marker) {
+        /* A running manager picks up the restored file; a stopped/missing
+         * one reads it on its next start. */
+        reload = run_nmcli();
+        if (reload == MW_ERR_NOTFOUND || reload == MW_ERR_BUSY)
+            reload = MW_OK;
+        if (reload != MW_OK) {
+            /* Keep the retry handle: if no old marker exists, create one so
+             * a later recovery retries the reload; the drop-in itself is
+             * already restored. */
+            mw_err marker_err = MW_OK;
+
+            if (!had_marker) {
+                mw_nm tmp;
+
+                memset(&tmp, 0, sizeof tmp);
+                (void)snprintf(tmp.path, sizeof tmp.path, "%s", use);
+                if (build_marker_path(&tmp) != MW_OK)
+                    marker_err = MW_ERR_RANGE;
+                else
+                    marker_err = create_pending_marker(&tmp);
+                mw_nm_free(&tmp);
+            }
+            if (recovered && (rec1 || had_marker))
+                *recovered = 1;
+            return marker_err != MW_OK ? marker_err : reload;
+        }
+        err = mw_rc_recover_locked(marker_path, &rec2);
+        if (err == MW_ERR_NOTFOUND)
+            err = MW_OK;
+        if (err != MW_OK) {
+            if (recovered && (rec1 || had_marker))
+                *recovered = 1;
+            return err;
+        }
+        if (recovered && (rec1 || rec2 || had_marker))
+            *recovered = 1;
+    }
+    return MW_OK;
+}
+
+mw_err mw_nm_recover(const char *path, int *recovered)
+{
+    int lock_fd = -1;
+    mw_err err;
+
+    if (recovered)
+        *recovered = 0;
+    err = mw_rc_lock_acquire(&lock_fd);
+    if (err != MW_OK)
+        return err;
+    err = mw_nm_recover_locked(path, recovered);
+    mw_rc_lock_release(lock_fd);
+    return err;
 }
 
 void mw_nm_free(mw_nm *nm)

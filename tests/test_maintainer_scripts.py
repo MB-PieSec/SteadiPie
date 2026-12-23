@@ -29,7 +29,7 @@ def write_exec(path, text):
     path.chmod(0o755)
 
 
-def run_script(script, arg, root, fakebin, extra_env=None):
+def run_script(script, arg, root, fakebin, extra_env=None, version=None):
     env = {
         "PATH": f"{fakebin}:/usr/bin:/bin",
         "DPKG_ROOT": str(root),
@@ -38,7 +38,10 @@ def run_script(script, arg, root, fakebin, extra_env=None):
     }
     if extra_env:
         env.update(extra_env)
-    return subprocess.run(["sh", str(script), arg], capture_output=True,
+    argv = ["sh", str(script), arg]
+    if version is not None:
+        argv.append(version)
+    return subprocess.run(argv, capture_output=True,
                           text=True, env=env, timeout=20)
 
 
@@ -122,6 +125,37 @@ def main():
               "postinst must daemon-reload before try-restart")
         check(0 <= reload_at < enable_at < start_at,
               "postinst must daemon-reload/enable before start")
+        etc_mode = stat.S_IMODE((root / f"etc/{slug}").stat().st_mode)
+        check(etc_mode == 0o755,
+              f"postinst must normalize /etc/{slug} to 0755 (got {etc_mode:o})")
+
+        # Upgrade/reconfigure ($2 nonempty): reload + try-restart only;
+        # never re-enable or start a service the administrator stopped.
+        root = fresh_root("upgrade")
+        r = run_script(build / "postinst", "configure", root, fakebin,
+                       {"PKEXEC_UID": "1234"}, version="0.2.0")
+        check(r.returncode == 0, f"postinst upgrade failed: {r.stderr}")
+        log = calls.read_text() if calls.exists() else ""
+        check(f"systemctl daemon-reload" in log,
+              "postinst upgrade must daemon-reload")
+        check(f"systemctl try-restart {slug}.service" in log,
+              "postinst upgrade must try-restart an active service")
+        check(f"systemctl enable {slug}.service" not in log,
+              "postinst upgrade must not re-enable a disabled service")
+        check(f"systemctl start {slug}.service" not in log,
+              "postinst upgrade must not start a stopped service")
+
+        # Existing 0775 config directory from an older package is repaired.
+        root = fresh_root("etcmode")
+        etc = root / f"etc/{slug}"
+        etc.mkdir(parents=True)
+        etc.chmod(0o775)
+        r = run_script(build / "postinst", "configure", root, fakebin,
+                       {"PKEXEC_UID": "1234"}, version="0.2.0")
+        check(r.returncode == 0, f"postinst etcmode failed: {r.stderr}")
+        mode = stat.S_IMODE(etc.stat().st_mode)
+        check(mode == 0o755,
+              f"postinst must normalize existing 0775 /etc/{slug} (got {mode:o})")
 
         # Idempotent second configure: no duplicate uid.
         before = users.read_text() if users.exists() else ""
@@ -293,8 +327,8 @@ def main():
         check(users.read_text() == "# allow-list\n42\n99\n",
               f"unexpected appended users.conf: {users.read_text()!r}")
 
-        # Aborted upgrade/removal/deconfigure must reload and restore the
-        # service that prerm stopped/disarmed (try-restart then start).
+        # Aborted upgrade keeps the running service untouched (only reload +
+        # try-restart); aborted remove/deconfigure restore what prerm stopped.
         for action in ("abort-upgrade", "abort-remove", "abort-deconfigure"):
             root = fresh_root("postinst-" + action)
             r = run_script(build / "postinst", action, root, fakebin,
@@ -305,18 +339,25 @@ def main():
                   f"postinst {action} must daemon-reload")
             check(f"systemctl try-restart {slug}.service" in log,
                   f"postinst {action} must try-restart the service")
-            check(f"systemctl start {slug}.service" in log,
-                  f"postinst {action} must start the service")
             reload_at = log.find("systemctl daemon-reload")
             try_at = log.find(f"systemctl try-restart {slug}.service")
-            start_at = log.find(f"systemctl start {slug}.service")
-            check(0 <= reload_at < try_at < start_at,
-                  f"postinst {action} must reload before restart/start")
+            check(0 <= reload_at < try_at,
+                  f"postinst {action} must reload before restart")
+            if action == "abort-upgrade":
+                check(f"systemctl start {slug}.service" not in log,
+                      "postinst abort-upgrade must not start a stopped service")
+            else:
+                check(f"systemctl start {slug}.service" in log,
+                      f"postinst {action} must start the service")
+                start_at = log.find(f"systemctl start {slug}.service")
+                check(try_at < start_at,
+                      f"postinst {action} must try-restart before start")
             check(f"systemctl enable {slug}.service" not in log,
                   f"postinst {action} must not re-enable")
 
-        # prerm: stop, disarm, dns-restore, tz-restore; missing tool safe.
-        root = fresh_root("prerm")
+        # prerm upgrade leaves the daemon/rules/DNS/timezone running so the
+        # postinst restart has no unfiltered gap.
+        root = fresh_root("prerm-upgrade")
         ctl = root / ctl_rel.lstrip("/")
         write_exec(ctl,
                    "#!/bin/sh\n"
@@ -325,16 +366,30 @@ def main():
         r = run_script(build / "prerm", "upgrade", root, fakebin)
         check(r.returncode == 0, f"prerm upgrade failed: {r.stderr}")
         log = calls.read_text() if calls.exists() else ""
+        check(log == "", f"prerm upgrade must not stop/disarm/restore: {log!r}")
+
+        # prerm remove/purge: stop, then disarm/dns-restore/tz-restore and
+        # disable; missing tool safe.
+        root = fresh_root("prerm-cleanup")
+        ctl = root / ctl_rel.lstrip("/")
+        write_exec(ctl,
+                   "#!/bin/sh\n"
+                   f"printf 'ctl %s\\n' \"$*\" >> '{calls}'\n"
+                   "exit 0\n")
+        r = run_script(build / "prerm", "deconfigure", root, fakebin)
+        check(r.returncode == 0, f"prerm deconfigure failed: {r.stderr}")
+        log = calls.read_text() if calls.exists() else ""
         check(f"systemctl stop {slug}.service" in log,
-              "prerm must stop the service")
+              "prerm deconfigure must stop the service")
         for action in ("disarm", "dns-restore", "tz-restore"):
-            check(f"ctl {action}" in log, f"prerm must run {action}")
+            check(f"ctl {action}" in log,
+                  f"prerm deconfigure must run {action}")
         stop_at = log.find(f"systemctl stop {slug}.service")
         disarm_at = log.find("ctl disarm")
         check(0 <= stop_at < disarm_at,
               "prerm must stop before running local control commands")
         check(f"systemctl disable {slug}.service" not in log,
-              "prerm upgrade must keep the unit enabled")
+              "prerm deconfigure must keep the unit enabled")
         # remove/purge disables the unit after stopping it.
         for action in ("remove", "purge"):
             root_d = fresh_root("prerm-" + action)
@@ -367,7 +422,9 @@ def main():
         state = root / f"var/lib/{slug}/history.bin"
         logs = root / f"var/log/{slug}/events.log"
         users = root / f"etc/{slug}/users.conf"
-        for p in (state, logs, users):
+        daemon_conf = root / f"etc/{slug}/daemon.conf"
+        temp_conf = root / f"etc/{slug}/.users.conf.abc123"
+        for p in (state, logs, users, daemon_conf, temp_conf):
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text("x")
         r = run_script(build / "postrm", "remove", root, fakebin)
@@ -383,6 +440,10 @@ def main():
         check(not (root / f"var/log/{slug}").exists(),
               "postrm purge must remove log directory")
         check(not users.exists(), "postrm purge must remove users.conf")
+        check(not daemon_conf.exists(),
+              "postrm purge must remove operator daemon.conf")
+        check(not temp_conf.exists(),
+              "postrm purge must remove stale users.conf temp files")
         check(not (root / f"run/{slug}").exists(),
               "postrm purge must remove runtime directory")
         r = run_script(build / "postrm", "purge", root, fakebin)

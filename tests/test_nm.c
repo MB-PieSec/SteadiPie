@@ -1,9 +1,11 @@
 /* NetworkManager drop-in handling against a temporary directory and a fake
  * nmcli: no root and no real NetworkManager is touched. */
 
+#define _GNU_SOURCE
 #define _DEFAULT_SOURCE
 
 #include "mw_test.h"
+#include "test_sandbox.h"
 #include <mw/branding.h>
 #include <mw/nm.h>
 #include <fcntl.h>
@@ -223,15 +225,22 @@ static void test_no_networkmanager(void)
     reset(&nm);
     MW_CHECK(setenv("PATH", saved_path, 1) == 0);
 
-    /* nmcli exit 8 means NetworkManager itself is not running. */
+    /* nmcli exit 8 means NetworkManager itself is not running yet (normal
+     * at boot before network-pre.target). Keep the drop-in installed so
+     * NetworkManager reads it on its next start, and restore it cleanly even
+     * if the manager is still not running. */
     MW_CHECK(setenv("MW_NM_NOT_RUNNING", "1", 1) == 0);
     memset(&nm, 0, sizeof nm);
     (void)snprintf(nm.path, sizeof nm.path, "%s", conf);
-    MW_CHECK(mw_nm_apply(&nm) == MW_ERR_NOTFOUND);
+    MW_CHECK(mw_nm_apply(&nm) == MW_OK);
+    MW_CHECK(nm.active == 1);
+    MW_CHECK(contains(conf, "dns=none"));
+    MW_CHECK(access(backup, F_OK) == 0);
+    MW_CHECK(mw_nm_apply(&nm) == MW_OK);
+    MW_CHECK(mw_nm_restore(&nm) == MW_OK);
     MW_CHECK(nm.active == 0);
     MW_CHECK(access(conf, F_OK) != 0);
     MW_CHECK(access(backup, F_OK) != 0);
-    MW_CHECK(mw_nm_restore(&nm) == MW_OK);
     reset(&nm);
     MW_CHECK(unsetenv("MW_NM_NOT_RUNNING") == 0);
 
@@ -333,6 +342,97 @@ static void test_reload_only_marker_survives_exit(void)
     MW_CHECK(mw_nm_restore(&next) == MW_OK);
     MW_CHECK(contains(conf, "the user's own file"));
     reset(&next);
+}
+
+/* Offline crash recovery: leftover drop-in backup is restored and the
+ * manager reloaded; a second call is a no-op. */
+static void test_recover_leftovers(void)
+{
+    static const char original[] = "[main]\n# the user's own file\n";
+    char conf[300], backup[400];
+    mw_nm nm;
+    int recovered = 0;
+
+    path_of(conf, sizeof conf, "recover.conf");
+    (void)snprintf(backup, sizeof backup, "%s.%s-backup", conf,
+                   MW_PRODUCT_SLUG);
+    (void)unlink(conf);
+    (void)unlink(backup);
+    MW_CHECK(write_text(conf, original, 0640) == MW_OK);
+    (void)unlink(log_path);
+    memset(&nm, 0, sizeof nm);
+    (void)snprintf(nm.path, sizeof nm.path, "%s", conf);
+    MW_CHECK(mw_nm_apply(&nm) == MW_OK);
+    reset(&nm); /* crash/exit without restoring */
+    MW_CHECK(access(backup, F_OK) == 0);
+    MW_CHECK(contains(conf, "dns=none"));
+    MW_CHECK(mw_nm_recover(conf, &recovered) == MW_OK);
+    MW_CHECK(recovered == 1);
+    MW_CHECK(contains(conf, "the user's own file"));
+    MW_CHECK(access(backup, F_OK) != 0);
+    MW_CHECK(count_lines(log_path) == 2);
+    recovered = 0;
+    MW_CHECK(mw_nm_recover(conf, &recovered) == MW_OK);
+    MW_CHECK(recovered == 0);
+    MW_CHECK(count_lines(log_path) == 2);
+
+    /* Reload refusal after file recovery keeps/creates a retry marker; the
+     * next recovery retries the reload and clears it. */
+    (void)unlink(conf);
+    (void)unlink(backup);
+    MW_CHECK(write_text(conf, original, 0640) == MW_OK);
+    memset(&nm, 0, sizeof nm);
+    (void)snprintf(nm.path, sizeof nm.path, "%s", conf);
+    MW_CHECK(mw_nm_apply(&nm) == MW_OK);
+    reset(&nm);
+    MW_CHECK(contains(conf, "dns=none"));
+    MW_CHECK(setenv("MW_NM_FAIL", "1", 1) == 0);
+    recovered = 0;
+    MW_CHECK(mw_nm_recover(conf, &recovered) == MW_ERR_IO);
+    MW_CHECK(recovered == 1);
+    MW_CHECK(contains(conf, "the user's own file"));
+    MW_CHECK(access(backup, F_OK) != 0);
+    {
+        char marker[400];
+
+        (void)snprintf(marker, sizeof marker, "%s.%s-reload-pending", conf,
+                       MW_PRODUCT_SLUG);
+        MW_CHECK(access(marker, F_OK) == 0);
+    }
+    MW_CHECK(unsetenv("MW_NM_FAIL") == 0);
+    recovered = 0;
+    MW_CHECK(mw_nm_recover(conf, &recovered) == MW_OK);
+    MW_CHECK(recovered == 1);
+    {
+        char marker[400];
+
+        (void)snprintf(marker, sizeof marker, "%s.%s-reload-pending", conf,
+                       MW_PRODUCT_SLUG);
+        MW_CHECK(access(marker, F_OK) != 0);
+    }
+
+    /* Product-lock contention blocks recovery before touching files. */
+    (void)unlink(conf);
+    (void)unlink(backup);
+    MW_CHECK(write_text(conf, original, 0640) == MW_OK);
+    memset(&nm, 0, sizeof nm);
+    (void)snprintf(nm.path, sizeof nm.path, "%s", conf);
+    MW_CHECK(mw_nm_apply(&nm) == MW_OK);
+    reset(&nm);
+    {
+        int lock_fd = -1;
+
+        MW_CHECK(mw_rc_lock_acquire(&lock_fd) == MW_OK);
+        recovered = 0;
+        MW_CHECK(mw_nm_recover(conf, &recovered) == MW_ERR_BUSY);
+        MW_CHECK(recovered == 0);
+        MW_CHECK(contains(conf, "dns=none"));
+        mw_rc_lock_release(lock_fd);
+    }
+    recovered = 0;
+    MW_CHECK(mw_nm_recover(conf, &recovered) == MW_OK);
+    MW_CHECK(recovered == 1);
+    MW_CHECK(contains(conf, "the user's own file"));
 }
 
 static void test_invalid(void)
@@ -487,8 +587,9 @@ static void test_reload_only_retry_does_not_rewrite(void)
     reset(&nm);
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+    mw_test_sandbox_enter(argc, argv);
     setup();
     test_default_path();
     test_absent_dropin();
@@ -500,6 +601,7 @@ int main(void)
     test_missing_parent_directory();
     test_reload_only_retry_does_not_rewrite();
     test_reload_only_marker_survives_exit();
+    test_recover_leftovers();
     test_invalid();
     printf("nm: %d failure(s)\n", mw_test_failures);
     return mw_test_failures == 0 ? 0 : 1;
