@@ -11,11 +11,13 @@
 #include <mw/resolvconf.h>
 #include <mw/tz.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -494,10 +496,95 @@ static int events_export_cmd(int argc, char **argv, const char *sock_opt)
     return 0;
 }
 
+/* BUG-161: tell a live daemon that this is a local disarm before clearing the
+ * table, so its next state transition/settings sync does not re-lock the host.
+ * Uses the same root-owned /run/<slug> contract as the daemon runtime lock.
+ * The daemon removes stale markers on startup, so this is harmless when no
+ * daemon is running. Returns 0 on success, -1 with errno set on failure. */
+static int write_local_disarm_marker(void)
+{
+    int run_fd = -1;
+    int dir_fd = -1;
+    int fd = -1;
+    int rc = -1;
+    int saved = 0;
+    struct stat st;
+    static const char marker[] = "1\n";
+
+    run_fd = open("/run", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (run_fd < 0)
+        return -1;
+    {
+        mode_t old_mask = umask(0);
+        int mrc = mkdirat(run_fd, MW_PRODUCT_SLUG, 0755);
+
+        (void)umask(old_mask);
+        if (mrc != 0 && errno != EEXIST)
+            goto out;
+    }
+    dir_fd = openat(run_fd, MW_PRODUCT_SLUG,
+                    O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (dir_fd < 0)
+        goto out;
+    if (fstat(dir_fd, &st) != 0 || !S_ISDIR(st.st_mode) ||
+        (st.st_uid != 0 && st.st_uid != geteuid()) ||
+        (st.st_mode & 07777) != 0755) {
+        errno = EPERM;
+        goto out;
+    }
+    fd = openat(dir_fd, MW_LOCAL_DISARM_MARKER,
+                O_WRONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0)
+        goto out;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) ||
+        (st.st_uid != 0 && st.st_uid != geteuid()) || st.st_nlink != 1) {
+        errno = EPERM;
+        goto out;
+    }
+    if (ftruncate(fd, 0) != 0)
+        goto out;
+    {
+        size_t off = 0;
+
+        while (off + 1 < sizeof marker) {
+            ssize_t n = write(fd, marker + off,
+                              (sizeof marker - 1) - off);
+
+            if (n < 0) {
+                if (errno == EINTR)
+                    continue;
+                goto out;
+            }
+            if (n == 0) {
+                errno = EIO;
+                goto out;
+            }
+            off += (size_t)n;
+        }
+    }
+    rc = 0;
+
+out:
+    saved = errno;
+    if (fd >= 0 && close(fd) != 0 && rc == 0) {
+        rc = -1;
+        saved = errno;
+    }
+    if (dir_fd >= 0)
+        (void)close(dir_fd);
+    if (run_fd >= 0)
+        (void)close(run_fd);
+    if (rc != 0)
+        errno = saved;
+    return rc;
+}
+
 static int disarm_cmd(int argc, char **argv)
 {
     mw_fw_backend *fw = NULL;
     mw_err rc;
+    int marker_rc;
+    int marker_errno = 0;
 
     if (argc == 1 && is_help(argv[0])) {
         usage();
@@ -515,6 +602,10 @@ static int disarm_cmd(int argc, char **argv)
                 mw_strerror(rc));
         return 1;
     }
+    /* Write the marker first so a daemon transition racing this clear sees
+     * it before reapplying; the daemon also checks after apply. */
+    marker_rc = write_local_disarm_marker();
+    marker_errno = marker_rc == 0 ? 0 : errno;
     rc = mw_fw_clear(fw);
     mw_fw_close(fw);
     if (rc != MW_OK) {
@@ -522,6 +613,11 @@ static int disarm_cmd(int argc, char **argv)
                 mw_strerror(rc));
         return 1;
     }
+    if (marker_rc != 0)
+        fprintf(stderr,
+                "%sctl: warning: could not notify a running daemon of the"
+                " local disarm: %s; stop the daemon if it re-applies rules\n",
+                MW_PRODUCT_SLUG, strerror(marker_errno));
     printf("disarmed\n");
     return 0;
 }

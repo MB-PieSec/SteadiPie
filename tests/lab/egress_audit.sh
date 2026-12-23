@@ -112,7 +112,7 @@ HPID=""
 sock_mode=""
 cleanup() {
     if [ -n "$DPID" ] && kill -0 "$DPID" 2>/dev/null; then
-        "$C" --socket "$sock" disarm >/dev/null 2>&1 || true
+        "$C" disarm >/dev/null 2>&1 || true
         kill "$DPID" 2>/dev/null
         wait_gone "$DPID" 10 || kill -9 "$DPID" 2>/dev/null
     fi
@@ -182,7 +182,7 @@ else
     # socket file on exit, so there would be nothing left to stat afterward.
     sock_mode=$(stat -c '%a' "$sock" 2>/dev/null || echo "")
 
-    "$C" --socket "$sock" disarm >/dev/null 2>&1 || true
+    "$C" disarm >/dev/null 2>&1 || true
     kill "$DPID" 2>/dev/null
     if ! wait_gone "$DPID" 10; then
         echo "NOTE: daemon (pid $DPID) did not exit within 10s of SIGTERM after disarm; escalating to SIGKILL" >&2

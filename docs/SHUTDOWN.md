@@ -32,7 +32,8 @@ setting are delivered by D7 (`TestPhase.md` §7 D7).
 - **Crash (`kill -9`):** no handler runs, so firewall rules, `resolv.conf`
   takeover and timezone state stay as they were. The next daemon start
   recovers leftovers: stale timezone restore is retried before capturing the
-  original, DNS takeover is recovered/re-applied, and the kill switch starts
+  original, DNS takeover is recovered/re-applied, a stale local-disarm marker
+  is discarded, and the kill switch starts
   fail-closed (blocking rules are installed before `READY=1`). If a product
   firewall table survives a crash/restart while `ks_arm_at_startup=0` (an
   interactively armed daemon), the daemon adopts/re-arms it before `READY=1`

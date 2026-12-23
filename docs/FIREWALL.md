@@ -85,8 +85,17 @@ removes the rules. If the timer cannot remove the rules, the CLI prints a
 `COULD NOT REMOVE rules` error with the `disarm` recovery hint and exits
 nonzero.
 
-`steadipiectl disarm` never talks to the daemon, so it works when the daemon is
-dead or was never started. It is the emergency recovery command.
+`steadipiectl disarm` runs locally and needs no IPC, so it works when the
+daemon is dead or was never started. Before clearing the table it writes a
+root-owned marker (`/run/<slug>/local-disarm`, inside the same validated
+`0755` runtime directory as `daemon.lock`). A running daemon sees the marker
+before its next state change or settings sync, clears any concurrently-applied
+table, and disables the kill switch instead of re-locking the host (BUG-161);
+the marker is removed once honored. If no daemon is running, the marker is
+stale and is discarded on the next daemon startup, which applies its normal
+arming policy. If the marker cannot be written (for example a read-only
+runtime directory), `disarm` still clears the table but warns; stop the daemon
+if it later re-applies rules. It is the emergency recovery command.
 
 ## Kill switch in the daemon (M3.4, fail-closed in M3.5)
 
@@ -136,10 +145,13 @@ pass it.)
 - `PAUSED_BY_USER` and disabled states are the only states that clear the
   product table. Resume and pause expiry restore the previous armed baseline or
   blocked rules.
-- A failed IP check is logged but does **not** block: it cannot be told apart
-  from a broken endpoint. User controls are available in the UI whenever the
+- A failed IP check is logged and feeds `MW_KS_EV_CONNECTION_LOST`, because an
+  endpoint outage cannot be told apart from a broken tunnel: `ARMED_OK`
+  transitions to `BLOCKED_NO_CONNECTION` and the blocking ruleset is applied
+  (BUG-138, fail-closed). User controls are available in the UI whenever the
   daemon is running; the backend is always open and the UI can arm/disarm
-  without restarting the service.
+  without restarting the service. An explicit local `disarm` marker disables
+  the kill switch instead of letting the next failed check re-lock the host.
 - Checks keep working while blocked: the daemon resolves its endpoint hostnames
   through its own marked DNS client (the system nameservers over TCP, preferring
   systemd-resolved's upstream list) and its HTTPS sockets carry the same mark. A
@@ -301,8 +313,9 @@ namespace against an existing path).
   accepted as the explicit user endpoint allowlist; expected public-IP
   observation still gates `ARMED_OK`, and a wrong pin cuts the VPN transport
   so fail-closed blocking follows. Known gateway mismatches remain blocked.
-- A failed IP check does not block. `BLOCKED_NO_CONNECTION` exists in the state
-  machine but is not wired to a reliable link-down signal.
+- A failed IP check transitions `ARMED_OK` to `BLOCKED_NO_CONNECTION` and
+  installs the blocking ruleset (BUG-138), so a dead tunnel/endpoint fails
+  closed instead of being treated as a transient warning.
 - The panic latch is in memory only. A crash (`kill -9`) or a systemd
   `restart` leaves the firewall rules on daemon exit; a clean stop removes
   them unless "block on stop" is enabled (see `docs/SHUTDOWN.md` for the full
@@ -311,8 +324,12 @@ namespace against an existing path).
   unfiltered table). During a user-requested pause the rules are intentionally
   removed; if a manually launched daemon crashes during that pause, its timer
   cannot restore protection until the daemon is started again.
-- After a local `disarm` while blocked, the daemon keeps reporting blocked until
-  the next state change.
+- A local `disarm` while the daemon runs is honored on the next main-loop
+  wakeup or firewall sync: the daemon clears the product table, disables the
+  kill switch, and logs `kill switch: local disarm detected`; an explicit UI
+  re-arm or restart is required to enable it again. Marker probe failures or
+  a failed clear never disable protection silently and leave the marker for
+  retry.
 - Traffic behaviour and the boot path are covered by the namespace test above,
   not by a run on a host; the boot unit has never been enabled on a real
   machine.

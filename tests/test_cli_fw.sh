@@ -14,17 +14,17 @@ if [ "${1:-}" != "--inside" ]; then
         echo "test_cli_fw: missing executable $ctl" >&2
         exit 1
     }
-    for tool in unshare timeout; do
+    for tool in unshare timeout mount; do
         if ! command -v "$tool" >/dev/null 2>&1; then
             echo "test_cli_fw: $tool unavailable; skipping" >&2
             exit 77
         fi
     done
-    if ! unshare --user --map-root-user --net true >/dev/null 2>&1; then
-        echo "test_cli_fw: user/net namespace unavailable; skipping" >&2
+    if ! unshare --user --map-root-user --mount --net true >/dev/null 2>&1; then
+        echo "test_cli_fw: user/mount/net namespace unavailable; skipping" >&2
         exit 77
     fi
-    exec unshare --user --map-root-user --net \
+    exec unshare --user --map-root-user --mount --net \
         bash "$0" --inside "$ctl"
 fi
 shift
@@ -53,6 +53,15 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 mkdir -p "$tmp/bin"
+# Isolate the product runtime marker path (BUG-161) from host /run.
+mount --make-rprivate / || {
+    echo "test_cli_fw: cannot make mounts private" >&2
+    exit 1
+}
+mount -t tmpfs tmpfs /run || {
+    echo "test_cli_fw: cannot mount private /run" >&2
+    exit 1
+}
 cat > "$tmp/bin/nft" <<'EOF'
 #!/bin/sh
 count_file=${MW_FAKE_NFT_COUNT:?}
@@ -200,6 +209,38 @@ timeout 15 "$ctl" tz-restore --help >"$tmp/tzhelp.out" 2>&1 ||
     fail "tz-restore --help failed"
 grep -Fq "tz-restore" "$tmp/tzhelp.out" ||
     fail "tz-restore --help omitted command name"
+
+# BUG-161: disarm writes the root-owned runtime marker before clearing so a
+# live daemon disables its kill switch instead of reapplying rules later.
+rm -f "$MW_FAKE_NFT_COUNT"
+timeout 15 "$ctl" disarm >"$tmp/disarm.out" 2>"$tmp/disarm.err"
+rc=$?
+[ "$rc" -eq 0 ] || fail "disarm exited $rc: $(cat "$tmp/disarm.err")"
+[ "$(cat "$tmp/disarm.out")" = "disarmed" ] ||
+    fail "disarm output was $(cat "$tmp/disarm.out")"
+[ ! -s "$tmp/disarm.err" ] ||
+    fail "disarm wrote unexpected stderr: $(cat "$tmp/disarm.err")"
+[ "$(cat "$MW_FAKE_NFT_COUNT")" = "1" ] ||
+    fail "disarm did not run one nft clear transaction"
+[ -f /run/steadipie/local-disarm ] ||
+    fail "disarm did not write local-disarm marker"
+[ "$(cat /run/steadipie/local-disarm)" = "1" ] ||
+    fail "local-disarm marker content wrong"
+
+# Marker write failure still clears (recovery must not be blocked) and warns.
+rm -rf /run/steadipie
+ln -s /tmp /run/steadipie
+rm -f "$MW_FAKE_NFT_COUNT"
+timeout 15 "$ctl" disarm >"$tmp/disarm2.out" 2>"$tmp/disarm2.err"
+rc=$?
+[ "$rc" -eq 0 ] || fail "disarm with bad runtime dir exited $rc"
+[ "$(cat "$tmp/disarm2.out")" = "disarmed" ] ||
+    fail "disarm with bad runtime dir lost output"
+grep -Fq "could not notify a running daemon" "$tmp/disarm2.err" ||
+    fail "disarm with bad runtime dir omitted warning"
+[ "$(cat "$MW_FAKE_NFT_COUNT")" = "1" ] ||
+    fail "disarm with bad runtime dir did not clear rules"
+rm -f /run/steadipie
 
 echo "test_cli_fw: all checks passed"
 exit 0

@@ -150,7 +150,7 @@ check_invariant() {
 # shellcheck disable=SC2317 # invoked by trap
 cleanup() {
     stop_daemon
-    "$C" --socket "$sock" disarm >/dev/null 2>&1 || true
+    "$C" disarm >/dev/null 2>&1 || true
     labctl tunnel up >/dev/null 2>&1 || true
     labctl dns up >/dev/null 2>&1 || true
 }

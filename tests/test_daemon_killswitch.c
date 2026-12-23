@@ -11,6 +11,7 @@
 #include "mw_test.h"
 #include "test_sandbox.h"
 #include <mw/branding.h>
+#include <mw/fw.h>
 #include <mw/ipc.h>
 #include <mw/json.h>
 #include <arpa/inet.h>
@@ -282,6 +283,65 @@ static int wait_armed(const char *socket_path)
             if (state && strcmp(state, "armed-ok") == 0)
                 return 1;
         }
+        wait_ms(20);
+    }
+    return 0;
+}
+
+static int wait_killswitch_present(const char *socket_path)
+{
+    int i;
+
+    for (i = 0; i < 500; i++) {
+        mw_json_obj reply;
+
+        if (send_json(socket_path, "{\"id\":1,\"cmd\":\"status\"}", 1,
+                      &reply) == 1 &&
+            mw_json_str(&reply, "killswitch") != NULL)
+            return 1;
+        wait_ms(20);
+    }
+    return 0;
+}
+
+static int wait_disarmed_status(const char *socket_path)
+{
+    int i;
+
+    for (i = 0; i < 500; i++) {
+        mw_json_obj reply;
+
+        if (send_json(socket_path, "{\"id\":1,\"cmd\":\"status\"}", 1,
+                      &reply) == 1 &&
+            mw_json_str(&reply, "killswitch") == NULL)
+            return 1;
+        wait_ms(20);
+    }
+    return 0;
+}
+
+static int wait_log_contains(const char *path, const char *needle)
+{
+    int i;
+
+    for (i = 0; i < 500; i++) {
+        char buf[16384];
+        long len = read_file(path, buf, sizeof buf);
+
+        if (len > 0 && strstr(buf, needle) != NULL)
+            return 1;
+        wait_ms(20);
+    }
+    return 0;
+}
+
+static int wait_path_gone(const char *path)
+{
+    int i;
+
+    for (i = 0; i < 500; i++) {
+        if (access(path, F_OK) != 0)
+            return 1;
         wait_ms(20);
     }
     return 0;
@@ -872,6 +932,7 @@ int main(int argc, char **argv)
                 MW_CHECK(len > 0 &&
                          strstr(buf, "resync pending") == NULL);
             }
+
             if (server_pid > 0) {
                 (void)kill(server_pid, SIGTERM);
                 MW_CHECK(waitpid(server_pid, &status, 0) == server_pid);
@@ -886,6 +947,119 @@ int main(int argc, char **argv)
         (void)unlink(key_path);
         (void)unlink(answer_path);
         (void)unlink(server_log);
+    }
+
+    /* 5. BUG-161: a local-disarm marker from steadipiectl disarm disables a
+     * live daemon, clears any table, survives a failed clear for retry, and an
+     * explicit re-arm works. A stale marker present at startup is discarded.
+     * Uses a closed loopback endpoint (no OpenSSL server needed) so periodic
+     * connection-loss checks exercise the transition that used to re-lock. */
+    {
+        char marker[300];
+        const char *dead_endpoint = "https://127.0.0.1:1/ip";
+        int tries;
+
+        MW_CHECK(snprintf(marker, sizeof marker, "/run/%s/%s",
+                          MW_PRODUCT_SLUG, MW_LOCAL_DISARM_MARKER) > 0);
+        (void)unlink(socket_path);
+        (void)unlink(log_path);
+        (void)unlink(config_path);
+        (void)unlink(state_path);
+        (void)unlink(fail_path);
+        (void)unlink(marker);
+        pid = start_daemon(socket_path, log_path, profiles_path, rules_path,
+                           apps_path, history_path, config_path,
+                           dead_endpoint, 1);
+        MW_CHECK(pid > 0);
+        if (pid > 0) {
+            MW_CHECK(wait_listen(socket_path));
+            MW_CHECK(wait_killswitch_present(socket_path));
+            for (tries = 0; tries < 300; tries++) {
+                len = read_file(state_path, buf, sizeof buf);
+                if (len > 0 && strstr(buf, "policy drop") != NULL)
+                    break;
+                wait_ms(20);
+            }
+            len = read_file(state_path, buf, sizeof buf);
+            MW_CHECK(len > 0 && strstr(buf, "policy drop") != NULL);
+
+            /* Clear failure handling: marker stays, daemon stays enabled,
+             * error is logged once and retried. */
+            make_fail_file(fail_path);
+            MW_CHECK(write_text_file(marker, "1\n", 0600));
+            MW_CHECK(wait_log_contains(
+                log_path, "cannot clear firewall for local disarm"));
+            MW_CHECK(send_json(socket_path,
+                               "{\"id\":1,\"cmd\":\"status\"}", 1,
+                               &reply) == 1);
+            MW_CHECK(mw_json_str(&reply, "killswitch") != NULL);
+            MW_CHECK(access(marker, F_OK) == 0);
+            (void)unlink(fail_path);
+
+            /* Marker clears the backend and disables the kill switch; status
+             * no longer reports it and the marker is removed. */
+            MW_CHECK(wait_disarmed_status(socket_path));
+            MW_CHECK(wait_path_gone(marker));
+            MW_CHECK(wait_log_contains(
+                log_path, "kill switch: local disarm detected"));
+            len = read_file(state_path, buf, sizeof buf);
+            MW_CHECK(len >= 0 && (len == 0 || buf[0] == '\0'));
+            /* Failing periodic checks after disarm must not reapply rules. */
+            for (tries = 0; tries < 3; tries++) {
+                wait_ms(1200);
+                len = read_file(state_path, buf, sizeof buf);
+                MW_CHECK(len >= 0 && (len == 0 || buf[0] == '\0'));
+                MW_CHECK(send_json(socket_path,
+                                   "{\"id\":1,\"cmd\":\"status\"}", 1,
+                                   &reply) == 1);
+                MW_CHECK(mw_json_str(&reply, "killswitch") == NULL);
+            }
+
+            /* Explicit UI re-arm after local disarm works (with this dead
+             * endpoint it stays armed/blocked, not disabled). */
+            MW_CHECK(send_json(socket_path,
+                               "{\"id\":41,\"cmd\":\"set-kill-switch\","
+                               "\"enabled\":1,"
+                               "\"expected\":\"198.51.100.7\","
+                               "\"allow_lan\":0,\"allow_ipv6_tunnel\":0,"
+                               "\"pin_count\":0,\"auto_resume\":0}",
+                               41, &reply) == 1);
+            MW_CHECK(wait_killswitch_present(socket_path));
+            for (tries = 0; tries < 300; tries++) {
+                len = read_file(state_path, buf, sizeof buf);
+                if (len > 0 && strstr(buf, "policy drop") != NULL)
+                    break;
+                wait_ms(20);
+            }
+            len = read_file(state_path, buf, sizeof buf);
+            MW_CHECK(len > 0 && strstr(buf, "policy drop") != NULL);
+            MW_CHECK(stop_daemon(pid));
+
+            /* A stale marker left while no daemon was running is discarded
+             * on startup, so arming policy still applies. */
+            MW_CHECK(write_text_file(marker, "1\n", 0600));
+            (void)unlink(log_path);
+            (void)unlink(state_path);
+            pid = start_daemon(socket_path, log_path, profiles_path,
+                               rules_path, apps_path, history_path,
+                               config_path, dead_endpoint, 1);
+            MW_CHECK(pid > 0);
+            if (pid > 0) {
+                MW_CHECK(wait_listen(socket_path));
+                MW_CHECK(wait_path_gone(marker));
+                MW_CHECK(wait_killswitch_present(socket_path));
+                for (tries = 0; tries < 300; tries++) {
+                    len = read_file(state_path, buf, sizeof buf);
+                    if (len > 0 && strstr(buf, "policy drop") != NULL)
+                        break;
+                    wait_ms(20);
+                }
+                len = read_file(state_path, buf, sizeof buf);
+                MW_CHECK(len > 0 && strstr(buf, "policy drop") != NULL);
+                MW_CHECK(stop_daemon(pid));
+            }
+        }
+        (void)unlink(marker);
     }
 
     (void)unlink(socket_path);

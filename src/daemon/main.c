@@ -214,6 +214,8 @@ struct daemon {
     int config_present; /* settings file exists (even if empty/bad, BUG-152) */
     int config_error;   /* existing settings file failed to load */
     int ks_adopted;     /* surviving product table adopted before READY */
+    int local_disarm_warned; /* marker probe error already logged */
+    int local_disarm_clear_warned; /* marker clear failure already logged */
     mw_ksctl ksctl;
     mw_nft_config nft_cfg;
     unsigned auto_resume;
@@ -267,7 +269,7 @@ struct daemon {
     char dns_active_doh_text[MW_IPC_DNS_DOH_MAX];
     char dns_active_dot_text[MW_IPC_DNS_DOT_MAX];
     int dns_active_mode;
-    int runtime_dir_fd; /* validated /run/<slug> fd until socket setup */
+    int runtime_dir_fd; /* validated /run/<slug> fd kept for local disarm */
     mw_profile_set profiles;
     const char *profiles_path;
     mw_rule_set rules;
@@ -708,18 +710,108 @@ static void log_line(struct daemon *d, mw_log_level level, const char *fmt, ...)
         (void)mw_eventlog_write(d->events, level, "%s", msg);
 }
 
+/* BUG-161: a root-owned local-disarm marker in /run/<slug> is written by
+ * steadipiectl disarm before it clears the product table. The daemon must
+ * honor it by clearing any concurrently-applied table and disabling the kill
+ * switch, instead of re-locking the host on the next state transition or
+ * settings sync. Probe failures never disable protection. */
+static int local_disarm_marker_present(struct daemon *d)
+{
+    int fd;
+    struct stat st;
+
+    if (d->runtime_dir_fd < 0)
+        return 0;
+    fd = openat(d->runtime_dir_fd, MW_LOCAL_DISARM_MARKER,
+                O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    if (fd < 0) {
+        if (errno == ENOENT)
+            return 0;
+        return -1;
+    }
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) ||
+        (st.st_uid != 0 && st.st_uid != geteuid()) || st.st_nlink != 1) {
+        (void)close(fd);
+        errno = EPERM;
+        return -1;
+    }
+    (void)close(fd);
+    return 1;
+}
+
+static void local_disarm_marker_remove(struct daemon *d)
+{
+    if (d->runtime_dir_fd >= 0)
+        (void)unlinkat(d->runtime_dir_fd, MW_LOCAL_DISARM_MARKER, 0);
+}
+
+static int honor_local_disarm(struct daemon *d)
+{
+    int marker;
+    mw_err crc;
+
+    if (!d || !d->fw)
+        return 0;
+    marker = local_disarm_marker_present(d);
+    if (marker < 0) {
+        if (!d->local_disarm_warned) {
+            log_line(d, MW_LOG_WARN,
+                     "kill switch: cannot inspect local disarm marker: %s",
+                     strerror(errno));
+            d->local_disarm_warned = 1;
+        }
+        return 0;
+    }
+    d->local_disarm_warned = 0;
+    if (marker == 0)
+        return 0;
+    crc = mw_fw_clear(d->fw);
+    if (crc != MW_OK) {
+        if (!d->local_disarm_clear_warned) {
+            log_line(d, MW_LOG_ERROR,
+                     "kill switch: cannot clear firewall for local disarm: %s",
+                     mw_strerror(crc));
+            d->local_disarm_clear_warned = 1;
+        }
+        return 0;
+    }
+    d->local_disarm_clear_warned = 0;
+    if (!d->ks_enabled && !mw_ksctl_applied(&d->ksctl) &&
+        !mw_ksctl_rules_applied(&d->ksctl) && !d->ksctl.resync_pending) {
+        local_disarm_marker_remove(d);
+        return 0;
+    }
+    d->ks_enabled = 0;
+    d->ksctl.applied = 0;
+    d->ksctl.rules_applied = 0;
+    d->ksctl.resync_pending = 0;
+    d->ksctl.resync_target = MW_KS_RESYNC_NONE;
+    d->ks_retry_at = 0;
+    d->ks_resync_retry_at = 0;
+    d->ks_resync_retry_logged = 0;
+    local_disarm_marker_remove(d);
+    log_line(d, MW_LOG_WARN,
+             "kill switch: local disarm detected; firewall cleared and kill"
+             " switch disabled (re-arm in the UI to enable it again)");
+    return 1;
+}
+
 /* Reset pending-retry bookkeeping whenever the controller pending flag
  * clears; a previously logged failure emits one recovery line regardless of
- * which handler cleared pending. */
-static void ks_sync_cleared(struct daemon *d)
+ * which handler cleared pending. Returns 1 when a local-disarm marker was
+ * honored and the kill switch was disabled by it. */
+static int ks_sync_cleared(struct daemon *d)
 {
+    if (honor_local_disarm(d))
+        return 1;
     if (d->ksctl.resync_pending)
-        return;
+        return 0;
     if (d->ks_resync_retry_logged)
         log_line(d, MW_LOG_INFO,
                  "kill switch: pending firewall sync retry succeeded");
     d->ks_resync_retry_at = 0;
     d->ks_resync_retry_logged = 0;
+    return 0;
 }
 
 /* A post-rename directory-fsync failure means the file already holds the new
@@ -1673,15 +1765,31 @@ static void handle_kill_switch_settings(struct daemon *d, mw_ipc_conn *conn,
         if (!d->ks_enabled) {
             rc = mw_ksctl_init(&d->ksctl, d->fw, &cfg, &expected,
                                (unsigned)auto_resume);
-            ks_sync_cleared(d);
             if (rc != MW_OK) {
+                ks_sync_cleared(d);
                 log_line(d, MW_LOG_ERROR,
                          "cannot arm kill switch: %s", mw_strerror(rc));
                 reply_error(d, conn, id, "cannot arm kill switch");
                 return;
             }
             d->ks_enabled = 1;
+            if (ks_sync_cleared(d)) {
+                /* A local disarm marker appeared during init and was
+                 * honored; never overwrite its disabled state. */
+                log_line(d, MW_LOG_WARN,
+                         "kill switch: arming superseded by local disarm");
+                reply_error(d, conn, id, "local disarm in progress");
+                return;
+            }
             apply_rules(d); /* ksctl_init reset controller; restore user rules */
+            if (!d->ks_enabled) {
+                /* A local disarm marker arrived during apply_rules() and was
+                 * honored; never overwrite that disabled state. */
+                log_line(d, MW_LOG_WARN,
+                         "kill switch: arming superseded by local disarm");
+                reply_error(d, conn, id, "local disarm in progress");
+                return;
+            }
         } else {
             const mw_public_ip *old_expected = mw_ksctl_expected(&d->ksctl);
             const mw_public_ip *observed = NULL;
@@ -1702,6 +1810,12 @@ static void handle_kill_switch_settings(struct daemon *d, mw_ipc_conn *conn,
                          "cannot update kill switch settings: %s",
                          mw_strerror(rc));
                 reply_error(d, conn, id, "cannot update kill switch");
+                return;
+            }
+            if (!d->ks_enabled) {
+                log_line(d, MW_LOG_WARN,
+                         "kill switch: update superseded by local disarm");
+                reply_error(d, conn, id, "local disarm in progress");
                 return;
             }
             if (observed && ks.changed)
@@ -1822,7 +1936,12 @@ static void handle_ks_command(struct daemon *d, mw_ipc_conn *conn,
          * just did; a failure is logged and retried at next start. */
         (void)tz_restore_logged(d, "panic");
     }
-    ks_sync_cleared(d);
+    if (ks_sync_cleared(d)) {
+        log_line(d, MW_LOG_WARN,
+                 "kill switch command %s superseded by local disarm", cmd);
+        reply_error(d, conn, id, "local disarm in progress");
+        return;
+    }
 
     if (rc != MW_OK) {
         log_line(d, MW_LOG_WARN, "kill switch command %s failed: %s", cmd,
@@ -6921,6 +7040,9 @@ int main(int argc, char **argv)
             }
         }
     }
+    /* BUG-161: a marker left behind while no daemon was running is stale;
+     * this start applies its configured arming policy afresh. */
+    local_disarm_marker_remove(&d);
     /* Before the kill switch, so a bad DNS option can never leave the machine
      * blocked by a daemon that then refuses to start. */
     if (d.dns_listen) {
@@ -7225,10 +7347,6 @@ int main(int argc, char **argv)
             return EXIT_FAILURE;
         }
     }
-    if (d.runtime_dir_fd >= 0) {
-        (void)close(d.runtime_dir_fd);
-        d.runtime_dir_fd = -1;
-    }
     if (mw_netmon_open(&d.netmon) != MW_OK) {
         d.netmon = NULL; /* periodic checks still work */
         log_line(&d, MW_LOG_WARN, "netlink monitor unavailable");
@@ -7436,6 +7554,10 @@ int main(int argc, char **argv)
             exit_code = EXIT_FAILURE;
             break;
         }
+        /* Honor a CLI local disarm before servicing any wakeup event, so a
+         * status/rearm request or periodic check sees the disabled state and
+         * no state-transition handler can reapply the rules first. */
+        (void)honor_local_disarm(&d);
         if (rc == 0) {
             int64_t now = mono_ms();
 

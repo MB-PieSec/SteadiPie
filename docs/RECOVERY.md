@@ -13,15 +13,58 @@ until you act. In a root shell:
 steadipiectl disarm
 ```
 
-`disarm` removes only this product's nftables table (`inet steadipie`).
-If the CLI binary is unavailable, the equivalent manual step is:
+`disarm` removes only this product's nftables table (`inet steadipie`). It
+writes a local runtime marker first so a live daemon disables its kill switch
+instead of re-applying rules on the next state change; no IPC or daemon
+connection is needed. If the CLI binary is unavailable, stop the daemon or
+service first (so it cannot reapply the table), then the equivalent manual
+step is:
 
 ```
 nft delete table inet steadipie
 ```
 
 (Delete **only** that table — never flush ruleset-wide; other tables are
-not ours.)
+not ours. A manual `nft delete` writes no local-disarm marker, so a live
+daemon could reapply rules afterwards.)
+
+### Still offline after `disarm`: check for a stale VPN table
+
+If `curl` still fails after `disarm`, first confirm whether the product table
+is actually gone and list every table (read-only, root):
+
+```
+nft list tables
+```
+
+`steadipiectl doctor` (run as root for the firewall read) also prints the
+current nftables tables and warns when the product table is absent while other
+tables remain. No `table inet steadipie` line means SteadiPie is not blocking.
+Other output is allowed: `ip filter`/`ip6 filter` are commonly other firewall
+tooling, and a VPN client can own its own table (for example Throne/sing-box
+uses `inet sing-box` with redirects to a local proxy port). If the VPN engine
+was killed directly instead of shutting it down through its own
+Disconnect/Quit, its nft table can survive and redirect traffic to dead local
+ports even after SteadiPie's table is gone.
+
+Inspect the suspect table before deleting anything:
+
+```
+nft list table inet sing-box
+```
+
+Only after confirming it is a stale table belonging to a stopped VPN client,
+remove that one table:
+
+```
+nft delete table inet sing-box
+```
+
+Never run `nft flush ruleset`, and never delete `ip filter` or `ip6 filter`
+blindly. If you are unsure, stop the VPN client cleanly or restart the network
+manager/machine; on a VM, revert the snapshot. When testing a VPN drop, use the
+VPN client's own Disconnect/Quit (or bring its tunnel interface down), not
+`kill`/`pkill` of its engine, so it can clean its own nftables state.
 
 If the systemd unit keeps restarting the daemon and re-arming:
 
@@ -33,6 +76,9 @@ systemctl disable steadipie.service   # until your config is fixed
 
 A clean `systemctl stop` already disarms unless "block on stop" is enabled;
 running `disarm` afterwards is always safe and also covers a crashed daemon.
+If you started a standalone daemon (no systemd), stopping its PID first, then
+running `disarm`, is the fastest way to guarantee nothing can re-arm until the
+next start.
 
 The packaged service starts disarmed unless "Arm the kill switch at startup"
 is on, so a stale setting normally only matters when that setting is enabled.

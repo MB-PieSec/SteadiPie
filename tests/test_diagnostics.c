@@ -41,6 +41,7 @@ int main(void)
 {
     char dir[512], sock[600], users[600], resolv[600], nm[600], dbus[600];
     char manifest[600], helper[600], config[600], helper_json[1200];
+    char fake_nft[600];
     char uid[32], cmd[2048];
     mw_ipc_server *server = NULL;
     mw_diag_report r;
@@ -56,6 +57,10 @@ int main(void)
     snprintf(manifest, sizeof manifest, "%s/manifest.json", dir);
     snprintf(helper, sizeof helper, "%s/helper", dir);
     snprintf(config, sizeof config, "%s/settings.conf", dir);
+    snprintf(fake_nft, sizeof fake_nft, "%s/fake-nft", dir);
+    put(fake_nft,
+        "#!/bin/sh\nprintf '%s\\n' 'table inet filter' 'table inet steadipie'\n",
+        0755);
     CHECK(mkdir(nm, 0700) == 0);
     put(dbus, "x", 0600);
     put(resolv, "nameserver 127.0.0.1\n", 0644);
@@ -77,7 +82,7 @@ int main(void)
     setenv("MW_DIAG_NET_DIR", nm, 1);
     setenv("MW_DIAG_RESOLVED_DIR", "/no/resolved", 1);
     setenv("MW_DIAG_DBUS", dbus, 1);
-    setenv("MW_DIAG_NFT", "/bin/true", 1);
+    setenv("MW_DIAG_NFT", fake_nft, 1);
     setenv("MW_DIAG_MANIFEST", manifest, 1);
     setenv("MW_DIAG_CONFIG", config, 1);
     setenv("MW_DIAG_DAEMON_UID", uid, 1);
@@ -86,12 +91,31 @@ int main(void)
         if (nl) *nl = '\0';
     }
     mw_diag_run(&r);
-    CHECK(r.count == 10);
-    CHECK(r.failed == 0 && r.warned == 0 && r.passed == 10);
+    CHECK(r.count == 11);
+    CHECK(r.failed == 0 && r.warned == 0 && r.passed == 11);
     c = find_check(&r, "Service active");
     CHECK(c && c->status == MW_DIAG_PASS);
+    c = find_check(&r, "nft tables");
+    CHECK(c && c->status == MW_DIAG_PASS &&
+          strstr(c->detail, "product table present") != NULL &&
+          strstr(c->detail, "inet steadipie") != NULL);
     c = find_check(&r, "Extension id set");
     CHECK(c && c->status == MW_DIAG_PASS);
+
+    /* BUG-164: absent product table with another (e.g. VPN) table warns and
+     * points at the recovery triage instead of pretending nothing exists. */
+    put(fake_nft,
+        "#!/bin/sh\nprintf '%s\\n' 'table inet filter' 'table inet sing-box'\n",
+        0755);
+    mw_diag_run(&r);
+    c = find_check(&r, "nft tables");
+    CHECK(c && c->status == MW_DIAG_WARN &&
+          strstr(c->detail, "product table absent") != NULL &&
+          strstr(c->detail, "inet sing-box") != NULL &&
+          strstr(c->fix, "RECOVERY.md") != NULL);
+    put(fake_nft,
+        "#!/bin/sh\nprintf '%s\\n' 'table inet filter' 'table inet steadipie'\n",
+        0755);
 
     /* Failing branches: socket mode, unsafe/empty allow-list, resolv modes,
      * broken manifest/helper, missing/placeholder extension id. */
@@ -245,6 +269,7 @@ int main(void)
     (void)unlink(dbus);
     (void)unlink(manifest);
     (void)unlink(helper);
+    (void)unlink(fake_nft);
     (void)unlink(config);
     (void)rmdir(nm);
     (void)rmdir(dir);

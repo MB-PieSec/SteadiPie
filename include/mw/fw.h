@@ -4,6 +4,13 @@
 #include <mw/err.h>
 #include <stddef.h>
 
+/* Runtime-dir marker written by steadipiectl disarm before it clears the
+ * product table (BUG-161). A live daemon observes it through its validated
+ * /run/<slug> directory fd, clears any concurrently-applied rules, and
+ * disables the kill switch instead of reapplying on the next state change.
+ * A stale marker is discarded on daemon startup. */
+#define MW_LOCAL_DISARM_MARKER "local-disarm"
+
 /* Firewall backends apply a complete ruleset atomically: callers generate the
  * text, and a backend replaces its own state in one step. Nothing is ever
  * edited incrementally, so a crash cannot leave a half-applied ruleset.

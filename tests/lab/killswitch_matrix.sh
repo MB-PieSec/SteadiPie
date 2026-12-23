@@ -112,7 +112,7 @@ ipc_ok() { grep -q '"ok":1' "$W/ipc_last.json" 2>/dev/null; }
 
 cleanup() {
     stop_daemon
-    "$C" --socket "$sock" disarm >/dev/null 2>&1 || true
+    "$C" disarm >/dev/null 2>&1 || true
     labctl tunnel up >/dev/null 2>&1 || true
     labctl captive off >/dev/null 2>&1 || true
     labctl loss 0 >/dev/null 2>&1 || true

@@ -12,6 +12,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#ifndef _WIN32
+#include <sys/wait.h>
+#endif
 #include <unistd.h>
 
 static const char *env_or(const char *name, const char *fallback)
@@ -108,6 +111,181 @@ static int find_in_path(const char *prog)
     }
     return 0;
 }
+
+#ifndef _WIN32
+/* Read-only `nft list tables` capture for doctor's firewall triage check. */
+static int nft_tables_capture(const char *prog, char *out, size_t cap)
+{
+    int pfd[2];
+    pid_t pid;
+    int status = 0;
+    int read_err = 0;
+    int overflow = 0;
+    size_t used = 0;
+    char drain[256];
+    char *argv[4];
+
+    if (!out || cap == 0 || !prog || !prog[0])
+        return -1;
+    out[0] = '\0';
+    if (pipe(pfd) != 0)
+        return -1;
+    pid = fork();
+    if (pid < 0) {
+        (void)close(pfd[0]);
+        (void)close(pfd[1]);
+        return -1;
+    }
+    if (pid == 0) {
+        int nul;
+
+        (void)close(pfd[0]);
+        nul = open("/dev/null", O_WRONLY);
+        if (dup2(pfd[1], STDOUT_FILENO) < 0 ||
+            (nul >= 0 && dup2(nul, STDERR_FILENO) < 0)) {
+            if (nul >= 0)
+                (void)close(nul);
+            _exit(126);
+        }
+        (void)close(pfd[1]);
+        if (nul >= 0)
+            (void)close(nul);
+        argv[0] = (char *)prog;
+        argv[1] = (char *)"list";
+        argv[2] = (char *)"tables";
+        argv[3] = NULL;
+        execvp(prog, argv);
+        _exit(127);
+    }
+    (void)close(pfd[1]);
+    for (;;) {
+        ssize_t n = read(pfd[0], drain, sizeof drain);
+        size_t i;
+
+        if (n < 0) {
+            if (errno == EINTR)
+                continue;
+            read_err = 1;
+            break;
+        }
+        if (n == 0)
+            break;
+        for (i = 0; i < (size_t)n; i++) {
+            if (used + 1 < cap)
+                out[used++] = drain[i];
+            else
+                overflow = 1;
+        }
+    }
+    (void)close(pfd[0]);
+    while (waitpid(pid, &status, 0) < 0) {
+        if (errno != EINTR)
+            return -1;
+    }
+    out[used] = '\0';
+    if (read_err || overflow || !WIFEXITED(status) ||
+        WEXITSTATUS(status) != 0)
+        return -1;
+    return 0;
+}
+
+static void nft_tables_check(mw_diag_report *r, const char *prog)
+{
+    char out[4096];
+    char names[512];
+    char detail[512];
+    const char *p;
+    size_t ni = 0;
+    int count = 0;
+    int product = 0;
+    int malformed = 0;
+
+    names[0] = '\0';
+    if (nft_tables_capture(prog, out, sizeof out) != 0) {
+        set_check(r, "nft tables", MW_DIAG_WARN,
+                  "cannot read nftables tables (needs root/CAP_NET_ADMIN?)",
+                  "Run as root: sudo " MW_PRODUCT_SLUG "ctl doctor");
+        return;
+    }
+    p = out;
+    while (*p != '\0') {
+        const char *line = p;
+        const char *end = strchr(p, '\n');
+        const char *q;
+        char tok[3][64];
+        int ntok = 0;
+
+        if (!end)
+            end = p + strlen(p);
+        p = *end == '\n' ? end + 1 : end;
+        while (line < end && (*line == ' ' || *line == '\t'))
+            line++;
+        while (end > line &&
+               (end[-1] == ' ' || end[-1] == '\t' || end[-1] == '\r'))
+            end--;
+        if (line == end)
+            continue;
+        q = line;
+        while (q < end) {
+            const char *t;
+
+            while (q < end && (*q == ' ' || *q == '\t'))
+                q++;
+            if (q == end)
+                break;
+            t = q;
+            while (q < end && *q != ' ' && *q != '\t')
+                q++;
+            if (ntok >= 3 || (size_t)(q - t) >= sizeof tok[0]) {
+                malformed = 1;
+                break;
+            }
+            memcpy(tok[ntok], t, (size_t)(q - t));
+            tok[ntok][q - t] = '\0';
+            ntok++;
+        }
+        if (malformed)
+            break;
+        if (ntok != 3 || strcmp(tok[0], "table") != 0) {
+            malformed = 1;
+            break;
+        }
+        count++;
+        if (strcmp(tok[1], "inet") == 0 &&
+            strcmp(tok[2], MW_PRODUCT_SLUG) == 0)
+            product = 1;
+        if (ni + 1 < sizeof names) {
+            int n = snprintf(names + ni, sizeof names - ni, "%s%s %s",
+                             ni ? ", " : "", tok[1], tok[2]);
+
+            if (n > 0 && (size_t)n < sizeof names - ni)
+                ni += (size_t)n;
+        }
+    }
+    if (malformed) {
+        set_check(r, "nft tables", MW_DIAG_FAIL,
+                  "unexpected output from 'nft list tables'",
+                  "Check the nftables package/version and rerun doctor");
+        return;
+    }
+    if (product) {
+        (void)snprintf(detail, sizeof detail,
+                       "product table present; tables: %.440s",
+                       names[0] ? names : "none");
+        set_check(r, "nft tables", MW_DIAG_PASS, detail, "");
+    } else if (count > 0) {
+        (void)snprintf(detail, sizeof detail,
+                       "product table absent; tables: %.460s", names);
+        set_check(r, "nft tables", MW_DIAG_WARN, detail,
+                  "If still offline, see docs/RECOVERY.md: a stopped VPN can"
+                  " leave its own table (e.g. inet sing-box); delete only that"
+                  " table, never flush ruleset");
+    } else {
+        set_check(r, "nft tables", MW_DIAG_PASS,
+                  "no nftables tables installed", "");
+    }
+}
+#endif
 
 static int manifest_info(const char *path, char *detail, size_t cap,
                          int *id_ok)
@@ -319,12 +497,30 @@ void mw_diag_run_for(mw_diag_report *r, const char *socket_path)
 
     nft_ok = getenv("MW_DIAG_NFT");
     if ((nft_ok && nft_ok[0]) || find_in_path("nft")) {
+        const char *prog = nft_ok && nft_ok[0] ? nft_ok : "nft";
+
         set_check(r, "nft present", MW_DIAG_PASS,
                   nft_ok && nft_ok[0] ? nft_ok : "nft found on PATH", "");
+#ifndef _WIN32
+        nft_tables_check(r, prog);
+#else
+        (void)prog;
+        set_check(r, "nft tables", MW_DIAG_WARN, "not checked on Windows",
+                  "Inspect Windows Filtering Platform rules with netsh or the"
+                  " app");
+#endif
     } else {
         set_check(r, "nft present", MW_DIAG_FAIL,
                   "nft executable not found",
                   "Install nftables (sudo apt install nftables)");
+#ifndef _WIN32
+        set_check(r, "nft tables", MW_DIAG_WARN, "not checked: nft not found",
+                  "Install nftables (sudo apt install nftables)");
+#else
+        set_check(r, "nft tables", MW_DIAG_WARN, "not checked on Windows",
+                  "Inspect Windows Filtering Platform rules with netsh or the"
+                  " app");
+#endif
     }
 
     rc = read_text(resolv, buf, sizeof buf);

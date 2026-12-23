@@ -103,6 +103,10 @@ static const msg_fix message_fixes[] = {
     { "kill switch is not enabled",
       "The kill switch is not armed.",
       "Arm the kill switch in Settings before using pause/resume." },
+    { "local disarm in progress",
+      "A local disarm was detected while applying the change.",
+      "The kill switch was disabled locally; check the event log and re-arm"
+      " it when ready." },
     { "cannot set timezone",
       "The timezone change failed.",
       "Check that the timezone service is available and retry." },

@@ -105,6 +105,7 @@ Every literal `reply_error()` message in `src/daemon/main.c` is mapped here. `sr
 | `invalid timezone setting` | The timezone setting was rejected. | Check the timezone options and retry. |
 | `kill switch action failed` | The kill switch action failed. | Check the event log and kill-switch state, then retry. |
 | `kill switch is not enabled` | The kill switch is not armed. | Arm the kill switch in Settings before using pause/resume. |
+| `local disarm in progress` | A local disarm was detected while applying the change. | The kill switch was disabled locally; check the event log and re-arm it when ready. |
 | `launch-prep reply too large` | The launch preparation reply was too large. | Update app and daemon to matching versions. |
 | `mismatch reply too large` | The site-mismatch reply was too large. | Update app and daemon to matching versions. |
 | `missing apps` | The app list is missing from the request. | Retry saving; restart the app if the error repeats. |

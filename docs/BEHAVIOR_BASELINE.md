@@ -801,7 +801,8 @@ Global: `--socket PATH` (parsed in global loop for `status`, `selftest`,
 - `fw status`: root required; prints `armed: yes|no`, or exits nonzero with
   `cannot read firewall state` when the nft table probe/list-tables confirmation
   fails or returns malformed output.
-- `disarm`: root required; clears nft rules; prints `disarmed`.
+- `disarm`: root required; writes the local-disarm marker and clears nft rules;
+  prints `disarmed` (warns on stderr if the marker could not be written).
 - `dns-restore [PATH]`: root required; `--help|-h` prints usage and exits 2;
   calls `mw_rc_recover` for the default `/etc/resolv.conf` or given path.
   Refuses with `MW_ERR_BUSY` while `/run/<slug>/daemon.lock` is held by a live

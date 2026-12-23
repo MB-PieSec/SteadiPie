@@ -63,6 +63,16 @@ public IP. It does not change the IP; it aligns everything around it.
 - The firewall backend runs the system `nft` binary (found through `PATH`) and
   manages only its own dedicated table. Rulesets are replaced atomically; it
   never flushes or edits tables it did not create.
+- A local `steadipiectl disarm` marker (`/run/<slug>/local-disarm`) is honored
+  only from the daemon's validated root/euid-owned `0755` runtime directory,
+  opened relative to its kept runtime descriptor with `O_NOFOLLOW`, regular
+  single-link ownership checks, and removed once handled. Only root can create
+  it; root could already clear or edit the firewall directly. Probe failures
+  never disable protection; a successful clear disables the kill switch and is
+  logged. A stale marker is discarded on daemon startup. The firewall backend
+  never reads or modifies foreign rules/tables (including stale VPN tables);
+  `steadipiectl doctor` only lists table names read-only via `nft list tables`
+  for recovery triage.
 - State files (settings/config, profiles, rules, apps, history) are saved
   through one atomic helper that opens the parent directory once (final parent
   symlink rejected; non-canonical parent forms such as trailing slash beyond
