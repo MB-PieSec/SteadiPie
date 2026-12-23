@@ -97,6 +97,28 @@ static int file_count(const char *path, const char *needle)
     return count;
 }
 
+static int ipc_req(const char *path, const char *req, char *reply, size_t cap)
+{
+    mw_ipc_conn *conn = NULL;
+    const void *body = NULL;
+    size_t len = 0;
+    int ok = 0;
+
+    if (mw_ipc_client_connect_timeout(path, 500, &conn) != MW_OK)
+        return 0;
+    if (mw_ipc_conn_set_timeout_ms(conn, 500) == MW_OK &&
+        mw_ipc_conn_send(conn, req, strlen(req)) == MW_OK &&
+        mw_ipc_conn_recv(conn, &body, &len) == MW_OK && body != NULL) {
+        size_t n = len < cap - 1 ? len : cap - 1;
+
+        memcpy(reply, body, n);
+        reply[n] = '\0';
+        ok = 1;
+    }
+    mw_ipc_conn_close(conn);
+    return ok;
+}
+
 static int recv_notify(int fd, char *buf, size_t cap, int timeout_ms)
 {
     struct pollfd pfd;
@@ -124,6 +146,7 @@ int main(int argc, char **argv)
 {
     char dir[] = MW_TEST_TMP_DIR "/daemon-watchdog-XXXXXX";
     char buf[4096];
+    char probe[512], probe_out[512], script[1200];
     char paths[10][400];
     const char *names[10] = {
         "daemon.sock", "events.log", "profiles.conf", "rules.conf",
@@ -147,6 +170,14 @@ int main(int argc, char **argv)
     }
     (void)snprintf(buf, sizeof buf, "%s/cgroup", dir);
     if (mkdir(buf, 0755) != 0)
+        return 1;
+    (void)snprintf(probe, sizeof probe, "%s/notify-probe.sh", dir);
+    (void)snprintf(probe_out, sizeof probe_out, "%s/notify-probe.out", dir);
+    (void)snprintf(script, sizeof script,
+                   "#!/bin/sh\nif [ -n \"$NOTIFY_SOCKET\" ]; then"
+                   " printf '%%s\\n' \"$NOTIFY_SOCKET\" > '%s'; fi\n",
+                   probe_out);
+    if (!write_file(probe, script, 0755))
         return 1;
     if (!write_file(paths[8], "UTC", 0600))
         return 1;
@@ -239,6 +270,26 @@ int main(int argc, char **argv)
             MW_CHECK(body != NULL && blen > 0);
             mw_ipc_conn_close(conn);
         }
+    }
+
+    /* BUG-187: child helper/reconnect processes must not inherit
+     * NOTIFY_SOCKET and emit notifications while the daemon owns the notify
+     * socket. The daemon still sent READY/WATCHDOG above after unsetting it. */
+    {
+        char req[900], reply[512] = "";
+
+        (void)snprintf(req, sizeof req,
+                       "{\"id\":42,\"cmd\":\"set-reconnect\","
+                       "\"enabled\":1,\"argc\":1,\"arg0\":\"%s\"}",
+                       probe);
+        MW_CHECK(ipc_req(paths[0], req, reply, sizeof reply));
+        MW_CHECK(strstr(reply, "\"ok\":1") != NULL);
+        MW_CHECK(ipc_req(paths[0],
+                         "{\"id\":36,\"cmd\":\"reconnect-run\"}",
+                         reply, sizeof reply));
+        MW_CHECK(strstr(reply, "\"ok\":1") != NULL);
+        MW_CHECK(strstr(reply, "\"exit_ok\":1") != NULL);
+        MW_CHECK(access(probe_out, F_OK) != 0);
     }
 
     /* The watchdog thread must send another WATCHDOG=1 at ~2 s
@@ -360,6 +411,8 @@ int main(int argc, char **argv)
         (void)unsetenv("MW_TEST_NET_JOB_TIMEOUT_MS");
     }
     (void)close(notify_fd);
+    (void)unlink(probe);
+    (void)unlink(probe_out);
     for (i = 0; i < 10; i++)
         (void)unlink(paths[i]);
     (void)snprintf(buf, sizeof buf, "%s/cgroup/steadipie-run", dir);

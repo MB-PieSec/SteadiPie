@@ -114,16 +114,39 @@ static void send_reply(struct daemon *d, mw_ipc_conn *conn,
                  mw_strerror(rc));
 }
 
+/* The notify socket path is captured once at startup and removed from the
+ * environment so helper children (resolvectl/timedatectl and similar) cannot
+ * inherit NOTIFY_SOCKET and emit notifications systemd will reject under
+ * NotifyAccess=main (BUG-187). */
+static char notify_socket_path[sizeof(((struct sockaddr_un *)0)->sun_path)];
+static int notify_socket_set;
+
+static void notify_capture_env(void)
+{
+    const char *path = getenv("NOTIFY_SOCKET");
+
+    notify_socket_set = 0;
+    if (path && (path[0] == '/' || path[0] == '@')) {
+        size_t plen = strlen(path);
+
+        if (plen < sizeof notify_socket_path) {
+            memcpy(notify_socket_path, path, plen + 1);
+            notify_socket_set = 1;
+        }
+    }
+    (void)unsetenv("NOTIFY_SOCKET");
+}
+
 /* Tells systemd readiness/watchdog state directly; implemented without
  * linking libsystemd for two small datagrams. */
 static void notify_state(const char *state, size_t len)
 {
     struct sockaddr_un sa;
-    const char *path = getenv("NOTIFY_SOCKET");
+    const char *path = notify_socket_path;
     size_t plen;
     int fd;
 
-    if (!path || (path[0] != '/' && path[0] != '@'))
+    if (!notify_socket_set)
         return;
     plen = strlen(path);
     if (plen >= sizeof sa.sun_path)
@@ -153,9 +176,7 @@ static void notify_watchdog(void)
 
 static int notify_configured(void)
 {
-    const char *path = getenv("NOTIFY_SOCKET");
-
-    return path && (path[0] == '/' || path[0] == '@');
+    return notify_socket_set;
 }
 
 /* Send WATCHDOG=1 well inside systemd's WatchdogSec only while the main
@@ -7180,6 +7201,7 @@ int main(int argc, char **argv)
     int i;
     mw_err rc;
 
+    notify_capture_env();
     memset(&watchdog, 0, sizeof watchdog);
 
     memset(&d, 0, sizeof d);
