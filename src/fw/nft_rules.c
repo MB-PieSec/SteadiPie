@@ -198,7 +198,9 @@ mw_err mw_nft_ruleset(const mw_nft_config *cfg, char *out, size_t cap)
             "table inet " MW_PRODUCT_SLUG " {\n"
             "    chain output {\n"
             "        type filter hook output priority 0; policy drop;\n"
-            "        oifname \"lo\" accept\n");
+            "        oifname \"lo\" accept\n"
+            "        ip daddr 127.0.0.0/8 accept\n"
+            "        ip6 daddr ::1 accept\n");
     {
         char line[64];
 
@@ -579,6 +581,9 @@ mw_err mw_nft_parse_live(const char *text, mw_nft_live *out)
                 malformed = 1;
             continue;
         }
+        if (nft_line_is(s, len, "ip daddr 127.0.0.0/8 accept") ||
+            nft_line_is(s, len, "ip6 daddr ::1 accept"))
+            continue;
         if (nft_line_starts(s, len, "ip6 daddr ")) {
             mw_nft_pin pin;
 
@@ -653,7 +658,9 @@ mw_err mw_nft_ruleset_armed(const mw_nft_config *cfg, const char *lines,
             "table inet " MW_PRODUCT_SLUG " {\n"
             "    chain output {\n"
             "        type filter hook output priority 0; policy drop;\n"
-            "        oifname \"lo\" accept\n");
+            "        oifname \"lo\" accept\n"
+            "        ip daddr 127.0.0.0/8 accept\n"
+            "        ip6 daddr ::1 accept\n");
     {
         char line[64];
 

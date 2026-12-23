@@ -89,8 +89,10 @@ public IP. It does not change the IP; it aligns everything around it.
   definition; such a process could also edit the table directly.
 - The kill switch installs a persistent default-deny armed baseline whenever
   `ARMED_OK` is reached, even with no user cgroup rules: output policy `drop`,
-  with first-match accepts for loopback, the daemon mark, configured exempt
-  interfaces, pinned endpoints (tcp/udp), and IPv4 traffic over recognized
+  with first-match accepts for loopback (output interface `lo` or destination
+  127.0.0.0/8 / ::1, covering local nft redirect proxies), the daemon mark,
+  configured exempt interfaces, pinned endpoints (tcp/udp), and IPv4 traffic
+  over recognized
   tunnel interfaces (IPv6 over the tunnel only when `ipv6_allow_tunnel` is
   enabled), plus optional LAN ranges and a final IPv6 drop; DNS-takeover
   udp/tcp 53/853 drops come before compiled user cgroup rules, so a `direct`

@@ -40,6 +40,8 @@ int main(void)
                  "        type filter hook output priority 0;"
                  " policy drop;\n"
                  "        oifname \"lo\" accept\n"
+                 "        ip daddr 127.0.0.0/8 accept\n"
+                 "        ip6 daddr ::1 accept\n"
                  "        meta mark 0x4d570001 accept\n"
                  "        meta nfproto ipv6 drop\n"
                  "    }\n"
@@ -141,6 +143,8 @@ int main(void)
                  "        type filter hook output priority 0;"
                  " policy drop;\n"
                  "        oifname \"lo\" accept\n"
+                 "        ip daddr 127.0.0.0/8 accept\n"
+                 "        ip6 daddr ::1 accept\n"
                  "        meta mark 0x4d570001 accept\n"
                  "        meta nfproto ipv4 meta oifkind { \"tun\", \"wireguard\", \"vti\", \"gre\", \"sit\", \"ip6tnl\", \"ipip\" } accept\n"
                  "        meta nfproto ipv4 oifname { \"tun*\", \"wg*\","
@@ -182,6 +186,8 @@ int main(void)
                  "        type filter hook output priority 0;"
                  " policy drop;\n"
                  "        oifname \"lo\" accept\n"
+                 "        ip daddr 127.0.0.0/8 accept\n"
+                 "        ip6 daddr ::1 accept\n"
                  "        meta mark 0x4d570001 accept\n"
                  "        oifname { \"wg0\" } accept\n"
                  "        ip daddr 203.0.113.5 tcp dport 51820 accept\n"
@@ -358,6 +364,8 @@ int main(void)
                  "        type filter hook output priority 0;"
                  " policy drop;\n"
                  "        oifname \"lo\" accept\n"
+                 "        ip daddr 127.0.0.0/8 accept\n"
+                 "        ip6 daddr ::1 accept\n"
                  "        meta mark 0x4d570001 accept\n"
                  "        ip daddr 203.0.113.5 tcp dport 51820 accept\n"
                  "        ip daddr 203.0.113.5 udp dport 51820 accept\n"
@@ -476,6 +484,8 @@ int main(void)
                      "        type filter hook output priority filter;"
                      " policy drop;\n"
                      "        oifname \"lo\" accept\n"
+                     "        ip daddr 127.0.0.0/8 accept\n"
+                     "        ip6 daddr ::1 accept\n"
                      "    }\n"
                      "}\n",
                      &live) == MW_OK);
@@ -549,6 +559,8 @@ int main(void)
                      "table inet " MW_PRODUCT_SLUG " {\n"
                      "    chain output {\n"
                      "        oifname \"lo\" accept\n"
+                     "        ip daddr 127.0.0.0/8 accept\n"
+                     "        ip6 daddr ::1 accept\n"
                      "    }\n"
                      "}\n",
                      &live) == MW_OK);
@@ -563,6 +575,8 @@ int main(void)
                      "        type filter hook output priority 0;"
                      " policy drop;\n"
                      "        oifname \"lo\" accept\n"
+                     "        ip daddr 127.0.0.0/8 accept\n"
+                     "        ip6 daddr ::1 accept\n"
                      "        oifname \"wg0\" accept\n"
                      "    }\n"
                      "}\n",
@@ -766,6 +780,8 @@ int main(void)
                      "        type filter hook output priority 0;"
                      " policy drop;\n"
                      "        oifname \"lo\" accept\n"
+                     "        ip daddr 127.0.0.0/8 accept\n"
+                     "        ip6 daddr ::1 accept\n"
                      "        oifname \"bad name\" accept\n"
                      "    }\n"
                      "}\n",

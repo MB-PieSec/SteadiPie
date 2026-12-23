@@ -31,6 +31,8 @@ table inet steadipie {
     chain output {
         type filter hook output priority 0; policy drop;
         oifname "lo" accept
+        ip daddr 127.0.0.0/8 accept
+        ip6 daddr ::1 accept
         meta mark 0x4d570001 accept
         ip daddr 203.0.113.9 tcp dport 51820 accept
         ip daddr 203.0.113.9 udp dport 51820 accept
@@ -42,7 +44,11 @@ table inet steadipie {
 
 - Only **output** is filtered. Egress is where identity leaks happen; inbound
   filtering is not part of this ruleset.
-- Loopback is always allowed.
+- Loopback is always allowed: `oifname "lo"` plus destination `ip daddr
+  127.0.0.0/8` / `ip6 daddr ::1`. The destination rules cover local
+  transparent-proxy/redirect setups whose nft `redirect` rewrites output to a
+  loopback local port before this chain runs (BUG-160); they cannot admit
+  external egress.
 - `meta mark 0x4d570001` is the daemon's own traffic: its HTTPS sockets and its
   DNS lookups carry `SO_MARK` with that value. Without it the daemon could
   never check the IP again, and the machine would stay blocked forever. A mark

@@ -2401,5 +2401,40 @@ int main(void)
         mw_fw_close(fw7);
     }
 
+    /* BUG-159: unchanged compiled user rules must not re-sync the armed
+     * baseline on every periodic apply_rules() call, or a CLI disarm would
+     * be overwritten within one check interval; changing rules still syncs. */
+    {
+        mw_ksctl ctl9 = {0};
+        mw_fw_backend *fw9 = NULL;
+        mw_nft_config empty9;
+        mw_public_ip exp9 = ip_of("198.51.100.7");
+        mw_ks_result res9;
+        const char *rule_a =
+            "        socket cgroupv2 level 2 \"a/b\" drop\n";
+
+        memset(&empty9, 0, sizeof empty9);
+        MW_CHECK(mw_fw_open("mock", &fw9) == MW_OK);
+        MW_CHECK(mw_ksctl_init(&ctl9, fw9, &empty9, &exp9, 0) == MW_OK);
+        MW_CHECK(mw_ksctl_observe(&ctl9, &exp9, 1, &res9) == MW_OK);
+        MW_CHECK(mw_ksctl_state(&ctl9) == MW_KS_ARMED_OK);
+        MW_CHECK(fw_armed(fw9) == 1);
+
+        /* Emergency CLI disarm clears the backend; unchanged periodic rules
+         * sync must not reinstall the armed baseline. */
+        MW_CHECK(mw_fw_clear(fw9) == MW_OK);
+        MW_CHECK(fw_armed(fw9) == 0);
+        MW_CHECK(mw_ksctl_set_user_rules(&ctl9, "") == MW_OK);
+        MW_CHECK(fw_armed(fw9) == 0);
+
+        /* A real rule change still applies (and then unchanged repeats skip). */
+        MW_CHECK(mw_ksctl_set_user_rules(&ctl9, rule_a) == MW_OK);
+        MW_CHECK(fw_armed(fw9) == 1);
+        MW_CHECK(mw_fw_clear(fw9) == MW_OK);
+        MW_CHECK(mw_ksctl_set_user_rules(&ctl9, rule_a) == MW_OK);
+        MW_CHECK(fw_armed(fw9) == 0);
+        mw_fw_close(fw9);
+    }
+
     return mw_test_failures ? 1 : 0;
 }

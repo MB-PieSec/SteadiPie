@@ -549,6 +549,12 @@ mw_err mw_ksctl_set_user_rules(mw_ksctl *c, const char *compiled)
     len = strlen(compiled);
     if (len >= sizeof c->rules)
         return MW_ERR_RANGE; /* keep the previous statements */
+    /* Unchanged user rules need no sync: periodic IP checks call apply_rules
+     * with the same compiled text, and re-syncing there would overwrite an
+     * emergency CLI disarm (BUG-159). A pending resync still retries. */
+    if (!c->resync_pending && c->rules_applied &&
+        strcmp(c->rules, compiled) == 0)
+        return MW_OK;
     old = *c;
     logical_snapshot_flags(c, &old_applied, &old_rules);
     memcpy(c->rules, compiled, len + 1);
