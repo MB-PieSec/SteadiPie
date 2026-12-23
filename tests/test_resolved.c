@@ -6,11 +6,15 @@
 
 #include "mw_test.h"
 #include <mw/resolved.h>
+#include <fcntl.h>
+#include <linux/netlink.h>
+#include <linux/rtnetlink.h>
 #include <net/if.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -84,6 +88,103 @@ static void test_cap(void)
 
     MW_CHECK(n == 1);
     MW_CHECK_STR(names[0], "eth0");
+}
+
+/* Build one rtnetlink RTM_NEWROUTE message in buf; returns next aligned
+ * offset. dst_len is unused by the policy-route parser but keeps the fixture
+ * shape realistic. */
+static size_t add_nl_route(unsigned char *buf, size_t off, unsigned ifindex,
+                           unsigned table, int family, unsigned char type,
+                           unsigned char scope, int loopback)
+{
+    struct nlmsghdr *nh = (struct nlmsghdr *)(buf + off);
+    struct rtmsg *rtm;
+    struct rtattr *rta;
+    size_t len = NLMSG_LENGTH(sizeof *rtm);
+
+    memset(buf + off, 0, NLMSG_ALIGN(len) + RTA_SPACE(sizeof(unsigned)) * 2);
+    nh->nlmsg_len = (unsigned int)len;
+    nh->nlmsg_type = RTM_NEWROUTE;
+    rtm = (struct rtmsg *)NLMSG_DATA(nh);
+    rtm->rtm_family = (unsigned char)family;
+    rtm->rtm_type = type;
+    rtm->rtm_scope = scope;
+    rtm->rtm_table = (unsigned char)(table > 255 ? RT_TABLE_UNSPEC : table);
+    rtm->rtm_dst_len = loopback ? 32 : 2;
+    rta = (struct rtattr *)(buf + off + NLMSG_ALIGN(len));
+    if (table > 255) {
+        rta->rta_type = RTA_TABLE;
+        rta->rta_len = (unsigned short)RTA_LENGTH(sizeof(unsigned));
+        memcpy(RTA_DATA(rta), &table, sizeof table);
+        len = NLMSG_ALIGN(len) + RTA_ALIGN(rta->rta_len);
+        rta = (struct rtattr *)(buf + off + len);
+    }
+    rta->rta_type = RTA_OIF;
+    rta->rta_len = (unsigned short)RTA_LENGTH(sizeof(unsigned));
+    memcpy(RTA_DATA(rta), &ifindex, sizeof ifindex);
+    len += RTA_ALIGN(rta->rta_len);
+    nh->nlmsg_len = (unsigned int)len;
+    return off + NLMSG_ALIGN(len);
+}
+
+static void test_policy_routes(void)
+{
+    unsigned char buf[1024];
+    char names[8][MW_IFNAME_MAX];
+    struct if_nameindex *ifs;
+    struct if_nameindex *it;
+    unsigned ifindex = 0;
+    const char *ifname = NULL;
+    size_t len = 0;
+    size_t n;
+
+    ifs = if_nameindex();
+    MW_CHECK(ifs != NULL);
+    if (!ifs)
+        return;
+    for (it = ifs; it->if_index != 0; it++) {
+        if (strcmp(it->if_name, "lo") != 0) {
+            ifindex = it->if_index;
+            ifname = it->if_name;
+            break;
+        }
+    }
+    if (!ifindex) {
+        if_freenameindex(ifs);
+        printf("resolved: SKIP policy-route parser (no non-loopback iface)\n");
+        return;
+    }
+    memset(buf, 0, sizeof buf);
+    len = add_nl_route(buf, len, ifindex, 2022, AF_INET, RTN_UNICAST,
+                       RT_SCOPE_UNIVERSE, 0);
+    len = add_nl_route(buf, len, ifindex, 2022, AF_INET, RTN_UNICAST,
+                       RT_SCOPE_LINK, 0);
+    len = add_nl_route(buf, len, ifindex, 2022, AF_INET, RTN_UNICAST,
+                       RT_SCOPE_UNIVERSE, 0);
+    len = add_nl_route(buf, len, ifindex, 2022, AF_INET, RTN_UNICAST,
+                       RT_SCOPE_HOST, 0);
+    len = add_nl_route(buf, len, ifindex, RT_TABLE_MAIN, AF_INET,
+                       RTN_UNICAST, RT_SCOPE_UNIVERSE, 0);
+    len = add_nl_route(buf, len, ifindex, RT_TABLE_DEFAULT, AF_INET,
+                       RTN_UNICAST, RT_SCOPE_UNIVERSE, 0);
+    len = add_nl_route(buf, len, ifindex, RT_TABLE_LOCAL, AF_INET,
+                       RTN_UNICAST, RT_SCOPE_UNIVERSE, 0);
+    len = add_nl_route(buf, len, ifindex, RT_TABLE_UNSPEC, AF_INET,
+                       RTN_UNICAST, RT_SCOPE_UNIVERSE, 0);
+    len = add_nl_route(buf, len, ifindex, 1175180380u, AF_INET, RTN_LOCAL,
+                       RT_SCOPE_UNIVERSE, 0);
+    len = add_nl_route(buf, len, 1, 2022, AF_INET, RTN_UNICAST,
+                       RT_SCOPE_UNIVERSE, 1);
+    n = mw_resolved_scan_routes(buf, len, names, 8, 0);
+    MW_CHECK(n == 1);
+    if (n == 1)
+        MW_CHECK_STR(names[0], ifname);
+    /* Truncated/malformed messages and invalid arguments are ignored. */
+    MW_CHECK(mw_resolved_scan_routes(buf, 3, names, 8, 0) == 0);
+    MW_CHECK(mw_resolved_scan_routes(NULL, len, names, 8, 0) == 0);
+    MW_CHECK(mw_resolved_scan_routes(buf, len, NULL, 8, 0) == 0);
+    MW_CHECK(mw_resolved_scan_routes(buf, len, names, 1, 1) == 1);
+    if_freenameindex(ifs);
 }
 
 static void test_open_checks(void)
@@ -198,7 +299,11 @@ static void test_apply_at_cap(void)
     f = fopen(script, "w");
     MW_CHECK(f != NULL);
     if (f) {
-        MW_CHECK(fprintf(f, "#!/bin/sh\nprintf '%%s\\n' \"$*\" >> '%s'\nexit 0\n",
+        MW_CHECK(fprintf(f,
+                         "#!/bin/sh\n"
+                         "if [ \"$1\" = dns ] && [ \"$#\" -eq 2 ]; then "
+                         "printf 'Link 1 (%%s):\\n' \"$2\"; exit 0; fi\n"
+                         "printf '%%s\\n' \"$*\" >> '%s'\nexit 0\n",
                          calls) > 0);
         MW_CHECK(fclose(f) == 0);
     }
@@ -230,7 +335,8 @@ static void test_apply_at_cap(void)
                 while (fgets(line, sizeof line, logf) != NULL) {
                     if (strncmp(line, "dns wlan", 8) == 0)
                         wlan_dns++;
-                    if (strncmp(line, "revert eth", 10) == 0)
+                    if (strncmp(line, "dns eth", 7) == 0 &&
+                        strstr(line, "127.0.0.1") == NULL)
                         eth_revert++;
                 }
                 MW_CHECK(fclose(logf) == 0);
@@ -269,14 +375,15 @@ static int count_calls(const char *path, const char *prefix)
  * handle and the next revert retries it. */
 static void test_revert_retry(void)
 {
-    static const char table[] =
-        "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU"
-        "\tWindow\tIRTT\n"
-        "eth0\t00000000\t0101A8C0\t0003\t0\t0\t100\t00000000\t0\t0\t0\n"
-        "eth1\t00000000\t0101A8C0\t0003\t0\t0\t100\t00000000\t0\t0\t0\n";
-    char tmpl[PATH_MAX];
+    /* A live non-loopback interface makes a fake revert failure retryable;
+     * ghost0 is a vanished link and is dropped without wedging the retry. */
+    struct if_nameindex *ifs;
+    struct if_nameindex *it;
+    char fail_if[IF_NAMESIZE];
+    char table[512];
     char script[512];
     char calls[512];
+    char tmpl[PATH_MAX];
     char newpath[1024];
     const char *old_path = getenv("PATH");
     char *saved_path = NULL;
@@ -285,6 +392,32 @@ static void test_revert_retry(void)
     FILE *f;
     int n;
 
+    fail_if[0] = '\0';
+    ifs = if_nameindex();
+    MW_CHECK(ifs != NULL);
+    if (ifs) {
+        for (it = ifs; it->if_index != 0; it++) {
+            if (strcmp(it->if_name, "lo") != 0) {
+                (void)snprintf(fail_if, sizeof fail_if, "%s", it->if_name);
+                break;
+            }
+        }
+    }
+    if (fail_if[0] == '\0') {
+        if (ifs)
+            if_freenameindex(ifs);
+        printf("resolved: SKIP revert-retry (no non-loopback interface)\n");
+        return;
+    }
+    n = snprintf(table, sizeof table,
+                 "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric"
+                 "\tMask\tMTU\tWindow\tIRTT\n"
+                 "app0\t00000000\t0101A8C0\t0003\t0\t0\t100\t00000000\t0\t0\t0\n"
+                 "%s\t00000000\t0101A8C0\t0003\t0\t0\t100\t00000000\t0\t0\t0\n"
+                 "ghost0\t00000000\t0101A8C0\t0003\t0\t0\t100\t00000000\t0\t0\t0\n",
+                 fail_if);
+    if_freenameindex(ifs);
+    MW_CHECK(n > 0 && (size_t)n < sizeof table);
     if (old_path) {
         size_t len = strlen(old_path) + 1;
 
@@ -304,12 +437,19 @@ static void test_revert_retry(void)
     f = fopen(script, "w");
     MW_CHECK(f != NULL);
     if (f) {
-        /* Only the revert of eth1 fails, and only while the env var is set. */
         MW_CHECK(fprintf(f,
-                         "#!/bin/sh\nprintf '%%s\\n' \"$*\" >> '%s'\n"
-                         "[ \"$1\" = revert ] && [ \"$2\" = eth1 ] && "
-                         "[ -n \"$MW_RESOLVECTL_FAIL\" ] && exit 1\nexit 0\n",
-                         calls) > 0);
+                         "#!/bin/sh\n"
+                         "if [ \"$1\" = dns ] && [ \"$#\" -eq 2 ]; then "
+                         "printf 'Link 1 (%%s):\\n' \"$2\"; exit 0; fi\n"
+                         "if [ \"$1\" = dns ] && [ \"$#\" -eq 3 ] && "
+                         "[ -z \"$3\" ]; then\n"
+                         "  printf 'restore %%s\\n' \"$2\" >> '%s'\n"
+                         "  if [ \"$2\" = ghost0 ]; then exit 1; fi\n"
+                         "  if [ \"$2\" = %s ] && [ -n \"$MW_RESOLVECTL_FAIL\" ]; then exit 1; fi\n"
+                         "  exit 0\n"
+                         "fi\n"
+                         "printf '%%s\\n' \"$*\" >> '%s'\nexit 0\n",
+                         calls, fail_if, calls) > 0);
         MW_CHECK(fclose(f) == 0);
     }
     MW_CHECK(chmod(script, 0755) == 0);
@@ -323,28 +463,429 @@ static void test_revert_retry(void)
     MW_CHECK(r != NULL);
     if (r) {
         MW_CHECK(mw_resolved_apply_tables(r, table, NULL, &changed) == MW_OK);
-        MW_CHECK(changed == 2);
+        MW_CHECK(changed == 3);
 
-        MW_CHECK(mw_resolved_link_count(r) == 2);
+        MW_CHECK(mw_resolved_link_count(r) == 3);
         MW_CHECK(setenv("MW_RESOLVECTL_FAIL", "1", 1) == 0);
         MW_CHECK(mw_resolved_revert(r) == MW_ERR_IO);
         MW_CHECK(mw_resolved_link_count(r) == 1);
-        MW_CHECK(count_calls(calls, "revert eth0") == 1);
-        MW_CHECK(count_calls(calls, "revert eth1") == 1);
+        MW_CHECK(count_calls(calls, "restore app0") == 1);
+        MW_CHECK(count_calls(calls, "restore ghost0") == 1);
 
         /* Failure removed: the retry covers the link that was kept. */
         MW_CHECK(unsetenv("MW_RESOLVECTL_FAIL") == 0);
         MW_CHECK(mw_resolved_revert(r) == MW_OK);
         MW_CHECK(mw_resolved_link_count(r) == 0);
-        MW_CHECK(count_calls(calls, "revert eth0") == 1);
-        MW_CHECK(count_calls(calls, "revert eth1") == 2);
+        MW_CHECK(count_calls(calls, "restore app0") == 1);
 
         /* Nothing is left to revert, so a third call runs nothing. */
         MW_CHECK(mw_resolved_revert(r) == MW_OK);
-        MW_CHECK(count_calls(calls, "revert eth0") == 1);
-        MW_CHECK(count_calls(calls, "revert eth1") == 2);
+        MW_CHECK(count_calls(calls, "restore app0") == 1);
         mw_resolved_close(r);
     }
+    if (saved_path) {
+        MW_CHECK(setenv("PATH", saved_path, 1) == 0);
+        free(saved_path);
+    }
+    (void)unlink(script);
+    (void)unlink(calls);
+    (void)rmdir(tmpl);
+}
+
+/* Captures a link's prior DNS list, persists it before overriding, and
+ * restores that exact list from a fresh handle after an unclean close. */
+static void test_prior_restore_and_state(void)
+{
+    struct if_nameindex *ifs;
+    struct if_nameindex *it;
+    char ifname[IF_NAMESIZE];
+    char tmpl[PATH_MAX];
+    char script[512];
+    char calls[512];
+    char state[PATH_MAX + 64];
+    char newpath[1024];
+    char table[512];
+    const char *old_path = getenv("PATH");
+    char *saved_path = NULL;
+    mw_resolved *r = NULL;
+    unsigned changed = 99;
+    FILE *f;
+    int dfd = -1;
+    int n;
+
+    ifname[0] = '\0';
+    ifs = if_nameindex();
+    MW_CHECK(ifs != NULL);
+    if (ifs) {
+        for (it = ifs; it->if_index != 0; it++) {
+            if (strcmp(it->if_name, "lo") != 0) {
+                (void)snprintf(ifname, sizeof ifname, "%s", it->if_name);
+                break;
+            }
+        }
+    }
+    if (ifname[0] == '\0') {
+        if (ifs)
+            if_freenameindex(ifs);
+        printf("resolved: SKIP prior-restore test (no non-loopback interface)\n");
+        return;
+    }
+    if_freenameindex(ifs);
+    if (old_path) {
+        size_t len = strlen(old_path) + 1;
+
+        saved_path = malloc(len);
+        MW_CHECK(saved_path != NULL);
+        if (saved_path)
+            memcpy(saved_path, old_path, len);
+    }
+    n = snprintf(tmpl, sizeof tmpl, "%s/resolved-prior-XXXXXX",
+                 MW_TEST_TMP_DIR);
+    MW_CHECK(n > 0 && (size_t)n < sizeof tmpl);
+    MW_CHECK(mkdtemp(tmpl) != NULL);
+    n = snprintf(script, sizeof script, "%s/resolvectl", tmpl);
+    MW_CHECK(n > 0 && (size_t)n < sizeof script);
+    n = snprintf(calls, sizeof calls, "%s/calls.log", tmpl);
+    MW_CHECK(n > 0 && (size_t)n < sizeof calls);
+    n = snprintf(state, sizeof state, "%s/%s", tmpl,
+                 MW_RESOLVED_STATE_FILE);
+    MW_CHECK(n > 0 && (size_t)n < sizeof state);
+    f = fopen(script, "w");
+    MW_CHECK(f != NULL);
+    if (f) {
+        MW_CHECK(fprintf(f,
+                         "#!/bin/sh\n"
+                         "if [ \"$1\" = dns ] && [ \"$#\" -eq 2 ]; then\n"
+                         "  printf 'Link 1 (%%s): 192.0.2.53 2001:db8::53\\n' \"$2\"\n"
+                         "  exit 0\n"
+                         "fi\n"
+                         "printf '%%s\\n' \"$*\" >> '%s'\nexit 0\n", calls) > 0);
+        MW_CHECK(fclose(f) == 0);
+    }
+    MW_CHECK(chmod(script, 0755) == 0);
+    n = snprintf(newpath, sizeof newpath, "%s:%s", tmpl,
+                 saved_path ? saved_path : "/usr/bin:/bin");
+    MW_CHECK(n > 0 && (size_t)n < sizeof newpath);
+    MW_CHECK(setenv("PATH", newpath, 1) == 0);
+    n = snprintf(table, sizeof table,
+                 "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric"
+                 "\tMask\tMTU\tWindow\tIRTT\n"
+                 "%s\t00000000\t0101A8C0\t0003\t0\t0\t100\t00000000\t0\t0\t0\n",
+                 ifname);
+    MW_CHECK(n > 0 && (size_t)n < sizeof table);
+    dfd = open(tmpl, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    MW_CHECK(dfd >= 0);
+    MW_CHECK(mw_resolved_open("127.0.0.1", &r) == MW_OK);
+    if (r && dfd >= 0) {
+        MW_CHECK(mw_resolved_bind_state(r, dfd) == MW_OK);
+        MW_CHECK(mw_resolved_apply_tables(r, table, NULL, &changed) == MW_OK);
+        MW_CHECK(changed == 1);
+        MW_CHECK(access(state, F_OK) == 0);
+        {
+            char namecall[128];
+
+            (void)snprintf(namecall, sizeof namecall, "dns %s 127.0.0.1",
+                           ifname);
+            MW_CHECK(count_calls(calls, namecall) == 1);
+        }
+        mw_resolved_close(r);
+        r = NULL;
+        /* State survives the handle (simulating a daemon crash). */
+        MW_CHECK(access(state, F_OK) == 0);
+        MW_CHECK(mw_resolved_open("127.0.0.1", &r) == MW_OK);
+        if (r) {
+            char restorecall[256];
+
+            MW_CHECK(mw_resolved_bind_state(r, dfd) == MW_OK);
+            MW_CHECK(mw_resolved_link_count(r) == 1);
+            MW_CHECK(mw_resolved_revert(r) == MW_OK);
+            MW_CHECK(mw_resolved_link_count(r) == 0);
+            (void)snprintf(restorecall, sizeof restorecall,
+                           "dns %s 192.0.2.53 2001:db8::53", ifname);
+            MW_CHECK(count_calls(calls, restorecall) == 1);
+            MW_CHECK(access(state, F_OK) != 0);
+            mw_resolved_close(r);
+        }
+    }
+    if (dfd >= 0)
+        (void)close(dfd);
+    if (saved_path) {
+        MW_CHECK(setenv("PATH", saved_path, 1) == 0);
+        free(saved_path);
+    }
+    (void)unlink(script);
+    (void)unlink(calls);
+    (void)rmdir(tmpl);
+}
+
+/* Unexpected resolvectl query output skips the link rather than clobbering
+ * it, and malformed / wrong-mode / symlinked / oversized state files are
+ * rejected before any restore action. */
+static void test_bad_query_and_state_files(void)
+{
+    char tmpl[PATH_MAX], script[512], calls[512], state[PATH_MAX + 64];
+    char target[PATH_MAX + 64], newpath[1024], table[512];
+    const char *old_path = getenv("PATH");
+    char *saved_path = NULL;
+    mw_resolved *r = NULL;
+    unsigned changed = 99;
+    FILE *f;
+    int dfd = -1;
+    int n;
+    size_t i;
+
+    if (old_path) {
+        size_t len = strlen(old_path) + 1;
+
+        saved_path = malloc(len);
+        MW_CHECK(saved_path != NULL);
+        if (saved_path)
+            memcpy(saved_path, old_path, len);
+    }
+    n = snprintf(tmpl, sizeof tmpl, "%s/resolved-bad-XXXXXX",
+                 MW_TEST_TMP_DIR);
+    MW_CHECK(n > 0 && (size_t)n < sizeof tmpl);
+    MW_CHECK(mkdtemp(tmpl) != NULL);
+    n = snprintf(script, sizeof script, "%s/resolvectl", tmpl);
+    MW_CHECK(n > 0 && (size_t)n < sizeof script);
+    n = snprintf(calls, sizeof calls, "%s/calls.log", tmpl);
+    MW_CHECK(n > 0 && (size_t)n < sizeof calls);
+    n = snprintf(state, sizeof state, "%s/%s", tmpl,
+                 MW_RESOLVED_STATE_FILE);
+    MW_CHECK(n > 0 && (size_t)n < sizeof state);
+    n = snprintf(target, sizeof target, "%s/target", tmpl);
+    MW_CHECK(n > 0 && (size_t)n < sizeof target);
+    f = fopen(script, "w");
+    MW_CHECK(f != NULL);
+    if (f) {
+        MW_CHECK(fprintf(f,
+                         "#!/bin/sh\n"
+                         "if [ \"$1\" = dns ] && [ \"$#\" -eq 2 ]; then\n"
+                         "  printf 'not a link header\\n'\n"
+                         "  exit 0\n"
+                         "fi\n"
+                         "printf '%%s\\n' \"$*\" >> '%s'\nexit 0\n",
+                         calls) > 0);
+        MW_CHECK(fclose(f) == 0);
+    }
+    MW_CHECK(chmod(script, 0755) == 0);
+    n = snprintf(newpath, sizeof newpath, "%s:%s", tmpl,
+                 saved_path ? saved_path : "/usr/bin:/bin");
+    MW_CHECK(n > 0 && (size_t)n < sizeof newpath);
+    MW_CHECK(setenv("PATH", newpath, 1) == 0);
+    n = snprintf(table, sizeof table,
+                 "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric"
+                 "\tMask\tMTU\tWindow\tIRTT\n"
+                 "app0\t00000000\t0101A8C0\t0003\t0\t0\t100\t00000000\t0\t0\t0\n");
+    MW_CHECK(n > 0 && (size_t)n < sizeof table);
+    MW_CHECK(mw_resolved_open("127.0.0.1", &r) == MW_OK);
+    if (r) {
+        MW_CHECK(mw_resolved_apply_tables(r, table, NULL, &changed) ==
+                 MW_ERR_PARSE);
+        MW_CHECK(changed == 0);
+        MW_CHECK(mw_resolved_link_count(r) == 0);
+        MW_CHECK(count_calls(calls, "dns app0 127.0.0.1") == 0);
+        mw_resolved_close(r);
+        r = NULL;
+    }
+    dfd = open(tmpl, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    MW_CHECK(dfd >= 0);
+    if (dfd >= 0) {
+        /* Malformed magic/payload. */
+        f = fopen(state, "w");
+        MW_CHECK(f != NULL);
+        if (f) {
+            MW_CHECK(fputs("not a state file\n", f) >= 0);
+            MW_CHECK(fclose(f) == 0);
+        }
+        MW_CHECK(chmod(state, 0600) == 0);
+        MW_CHECK(mw_resolved_open("127.0.0.1", &r) == MW_OK);
+        if (r) {
+            MW_CHECK(mw_resolved_bind_state(r, dfd) == MW_ERR_PARSE);
+            MW_CHECK(mw_resolved_link_count(r) == 0);
+            mw_resolved_close(r);
+            r = NULL;
+        }
+        /* Valid payload but wrong permissions. */
+        (void)unlink(state);
+        f = fopen(state, "w");
+        MW_CHECK(f != NULL);
+        if (f) {
+            MW_CHECK(fputs("MWRS1\napp0\t192.0.2.53\n", f) >= 0);
+            MW_CHECK(fclose(f) == 0);
+        }
+        MW_CHECK(chmod(state, 0644) == 0);
+        MW_CHECK(mw_resolved_open("127.0.0.1", &r) == MW_OK);
+        if (r) {
+            MW_CHECK(mw_resolved_bind_state(r, dfd) == MW_ERR_INVALID);
+            MW_CHECK(mw_resolved_link_count(r) == 0);
+            mw_resolved_close(r);
+            r = NULL;
+        }
+        /* Symlinked state is never followed. */
+        (void)unlink(state);
+        f = fopen(target, "w");
+        MW_CHECK(f != NULL);
+        if (f) {
+            MW_CHECK(fputs("MWRS1\napp0\t192.0.2.53\n", f) >= 0);
+            MW_CHECK(fclose(f) == 0);
+        }
+        MW_CHECK(chmod(target, 0600) == 0);
+        MW_CHECK(symlink(target, state) == 0);
+        MW_CHECK(mw_resolved_open("127.0.0.1", &r) == MW_OK);
+        if (r) {
+            MW_CHECK(mw_resolved_bind_state(r, dfd) != MW_OK);
+            MW_CHECK(mw_resolved_link_count(r) == 0);
+            mw_resolved_close(r);
+            r = NULL;
+        }
+        /* Oversized state file. */
+        (void)unlink(state);
+        f = fopen(state, "w");
+        MW_CHECK(f != NULL);
+        if (f) {
+            for (i = 0; i < 20000; i++)
+                MW_CHECK(fputc('x', f) != EOF);
+            MW_CHECK(fclose(f) == 0);
+        }
+        MW_CHECK(chmod(state, 0600) == 0);
+        MW_CHECK(mw_resolved_open("127.0.0.1", &r) == MW_OK);
+        if (r) {
+            MW_CHECK(mw_resolved_bind_state(r, dfd) == MW_ERR_INVALID);
+            MW_CHECK(mw_resolved_link_count(r) == 0);
+            mw_resolved_close(r);
+            r = NULL;
+        }
+        (void)unlink(state);
+        (void)unlink(target);
+    }
+    if (dfd >= 0)
+        (void)close(dfd);
+    if (saved_path) {
+        MW_CHECK(setenv("PATH", saved_path, 1) == 0);
+        free(saved_path);
+    }
+    (void)unlink(script);
+    (void)unlink(calls);
+    (void)rmdir(tmpl);
+}
+
+/* A failed override restores the captured prior DNS when possible; if even
+ * that restore fails, the persisted link stays recorded for a retry. */
+static void test_apply_failure_restores_prior(void)
+{
+    struct if_nameindex *ifs;
+    struct if_nameindex *it;
+    char ifname[IF_NAMESIZE];
+    char tmpl[PATH_MAX], script[512], calls[512], state[PATH_MAX + 64];
+    char newpath[1024], table[512], setcall[128], restorecall[128];
+    const char *old_path = getenv("PATH");
+    char *saved_path = NULL;
+    mw_resolved *r = NULL;
+    unsigned changed = 99;
+    FILE *f;
+    int dfd = -1;
+    int n;
+
+    ifname[0] = '\0';
+    ifs = if_nameindex();
+    MW_CHECK(ifs != NULL);
+    if (ifs) {
+        for (it = ifs; it->if_index != 0; it++) {
+            if (strcmp(it->if_name, "lo") != 0) {
+                (void)snprintf(ifname, sizeof ifname, "%s", it->if_name);
+                break;
+            }
+        }
+    }
+    if (ifname[0] == '\0') {
+        if (ifs)
+            if_freenameindex(ifs);
+        printf("resolved: SKIP apply-failure test (no non-loopback iface)\n");
+        return;
+    }
+    if_freenameindex(ifs);
+    if (old_path) {
+        size_t len = strlen(old_path) + 1;
+
+        saved_path = malloc(len);
+        MW_CHECK(saved_path != NULL);
+        if (saved_path)
+            memcpy(saved_path, old_path, len);
+    }
+    n = snprintf(tmpl, sizeof tmpl, "%s/resolved-fail-XXXXXX",
+                 MW_TEST_TMP_DIR);
+    MW_CHECK(n > 0 && (size_t)n < sizeof tmpl);
+    MW_CHECK(mkdtemp(tmpl) != NULL);
+    n = snprintf(script, sizeof script, "%s/resolvectl", tmpl);
+    MW_CHECK(n > 0 && (size_t)n < sizeof script);
+    n = snprintf(calls, sizeof calls, "%s/calls.log", tmpl);
+    MW_CHECK(n > 0 && (size_t)n < sizeof calls);
+    n = snprintf(state, sizeof state, "%s/%s", tmpl,
+                 MW_RESOLVED_STATE_FILE);
+    MW_CHECK(n > 0 && (size_t)n < sizeof state);
+    f = fopen(script, "w");
+    MW_CHECK(f != NULL);
+    if (f) {
+        MW_CHECK(fprintf(f,
+                         "#!/bin/sh\n"
+                         "if [ \"$1\" = dns ] && [ \"$#\" -eq 2 ]; then\n"
+                         "  printf 'Link 1 (%%s): 192.0.2.53\\n' \"$2\"\n"
+                         "  exit 0\n"
+                         "fi\n"
+                         "printf '%%s\\n' \"$*\" >> '%s'\n"
+                         "if [ \"$1\" = dns ] && [ \"$3\" = 127.0.0.1 ]; then exit 1; fi\n"
+                         "if [ -n \"$MW_FAIL_RESTORE\" ] && [ \"$1\" = dns ] && "
+                         "[ \"$3\" = 192.0.2.53 ]; then exit 1; fi\n"
+                         "exit 0\n",
+                         calls) > 0);
+        MW_CHECK(fclose(f) == 0);
+    }
+    MW_CHECK(chmod(script, 0755) == 0);
+    n = snprintf(newpath, sizeof newpath, "%s:%s", tmpl,
+                 saved_path ? saved_path : "/usr/bin:/bin");
+    MW_CHECK(n > 0 && (size_t)n < sizeof newpath);
+    MW_CHECK(setenv("PATH", newpath, 1) == 0);
+    MW_CHECK(unsetenv("MW_FAIL_RESTORE") == 0);
+    n = snprintf(setcall, sizeof setcall, "dns %s 127.0.0.1", ifname);
+    MW_CHECK(n > 0 && (size_t)n < sizeof setcall);
+    n = snprintf(restorecall, sizeof restorecall, "dns %s 192.0.2.53",
+                 ifname);
+    MW_CHECK(n > 0 && (size_t)n < sizeof restorecall);
+    n = snprintf(table, sizeof table,
+                 "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric"
+                 "\tMask\tMTU\tWindow\tIRTT\n"
+                 "%s\t00000000\t0101A8C0\t0003\t0\t0\t100\t00000000\t0\t0\t0\n",
+                 ifname);
+    MW_CHECK(n > 0 && (size_t)n < sizeof table);
+    dfd = open(tmpl, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    MW_CHECK(dfd >= 0);
+    MW_CHECK(mw_resolved_open("127.0.0.1", &r) == MW_OK);
+    if (r && dfd >= 0) {
+        MW_CHECK(mw_resolved_bind_state(r, dfd) == MW_OK);
+        MW_CHECK(mw_resolved_apply_tables(r, table, NULL, &changed) ==
+                 MW_ERR_IO);
+        MW_CHECK(changed == 0);
+        MW_CHECK(mw_resolved_link_count(r) == 0);
+        MW_CHECK(count_calls(calls, setcall) == 1);
+        MW_CHECK(count_calls(calls, restorecall) == 1);
+        MW_CHECK(access(state, F_OK) != 0);
+
+        MW_CHECK(setenv("MW_FAIL_RESTORE", "1", 1) == 0);
+        MW_CHECK(mw_resolved_apply_tables(r, table, NULL, &changed) ==
+                 MW_ERR_IO);
+        MW_CHECK(changed == 0);
+        MW_CHECK(mw_resolved_link_count(r) == 1);
+        MW_CHECK(access(state, F_OK) == 0);
+        MW_CHECK(unsetenv("MW_FAIL_RESTORE") == 0);
+        MW_CHECK(mw_resolved_revert(r) == MW_OK);
+        MW_CHECK(mw_resolved_link_count(r) == 0);
+        MW_CHECK(access(state, F_OK) != 0);
+        MW_CHECK(count_calls(calls, restorecall) == 3);
+        mw_resolved_close(r);
+    }
+    if (dfd >= 0)
+        (void)close(dfd);
     if (saved_path) {
         MW_CHECK(setenv("PATH", saved_path, 1) == 0);
         free(saved_path);
@@ -360,10 +901,14 @@ int main(void)
     test_v4_only();
     test_no_default_route();
     test_cap();
+    test_policy_routes();
     test_open_checks();
     test_live_tables();
     test_apply_at_cap();
     test_revert_retry();
+    test_prior_restore_and_state();
+    test_bad_query_and_state_files();
+    test_apply_failure_restores_prior();
     printf("resolved: %d failure(s)\n", mw_test_failures);
     return mw_test_failures == 0 ? 0 : 1;
 }

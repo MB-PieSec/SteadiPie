@@ -259,35 +259,64 @@ On hosts where programs resolve through systemd-resolved (`nss-resolve`), editin
 `/etc/resolv.conf` is not enough. With `--dns-takeover` the daemon also points
 resolved itself at the forwarder, through the `resolvectl` CLI:
 
-- Only interfaces that **currently carry a default route** are changed
+- Only interfaces that currently carry a default route or a universe/link-scope
+  unicast route in a non-main/non-local/non-default policy table are changed
   (`resolvectl dns <link> <listen address>`). `/proc/net/route` and
-  `/proc/net/ipv6_route` are the source; loopback and routes without the UP flag
-  (the throw routes some managers install for `::/0`) are ignored.
-- These are **transient** settings, so the undo is the documented
-  `resolvectl revert <link>` for the links we touched, on a clean stop.
-  `/etc/systemd/resolved.conf` and per-link static configuration are never
-  edited.
+  `/proc/net/ipv6_route` are the source for default routes; loopback and routes
+  without the UP flag (the throw routes some managers install for `::/0`) are
+  ignored. Interfaces used by policy routes are appended from a bounded
+  rtnetlink `RTM_GETROUTE` dump (covering policy-routed VPNs such as Throne's
+  split routes in table 2022, which `/proc/net/route` does not show); route
+  types other than universe/link-scope unicast, cloned routes,
+  host/nowhere-scope routes, and main/local/default tables are skipped. A
+  truncated or `NLM_F_DUMP_INTR`-interrupted dump fails the resolved step as
+  partial rather than claiming a complete link set. If that dump fails, the
+  resolved step reports an error/partial state rather than claiming a complete
+  takeover.
+- Before overriding a link, the daemon captures that link's current DNS server
+  list with `resolvectl dns <link>`. Only the stable `Link N (<name>): server
+  ...` token shape is accepted and the interface name must match; unexpected
+  output, a missing `resolvectl`, or a list over the bounded per-link cap makes
+  that link skipped rather than clobbered. The undo is to restore the exact
+  captured list with `resolvectl dns <link> <server...>` (or `resolvectl dns
+  <link> ""` when the list was empty), **not** `resolvectl revert`: revert also
+  erases runtime DNS/domain/default-route settings installed by VPN clients
+  (Throne, wg-quick) instead of restoring them. `/etc/systemd/resolved.conf`
+  and per-link static configuration are never edited.
+- The captured lists are persisted before each override in
+  `/run/<slug>/resolved-dns` (root/euid-owned `0600` single-link regular file,
+  written by temp+rename and fsynced under the validated runtime directory
+  fd). A clean stop removes it after restoring every link. A failed restore
+  keeps the remaining links in memory and in the state file for retry, and a
+  link that no longer exists is dropped instead of wedging retries forever.
+- At every daemon startup, before DoT hostname resolution or a new snapshot,
+  any leftover state file is restored (in the same boot `/run` survives a
+  crash); with no daemon running, `systemctl restart systemd-resolved` clears
+  transient per-link settings. Corrupt or malformed state fails closed and is
+  reported, never guessed.
 - The daemon **re-applies after netlink link/route events**. This matters twice:
   at boot the default route usually does not exist yet when the daemon starts,
   and DHCP or NetworkManager replaces the link's DNS whenever the network
-  changes. While a previous `resolvectl revert` is still pending (failed and
-  retained for retry), link/route events do not re-apply the takeover; retry
-  reverts only the links that failed, and `mw_resolved_link_count` reports the
-  retained revert-set size for status.
+  changes. While a previous restore is still pending (failed and retained for
+  retry), link/route events do not re-apply the takeover; retry restores only
+  the links that failed, and `mw_resolved_link_count` reports the retained
+  revert-set size for status.
 - No new dependency and no D-Bus client of our own (D7): `execve` of
-  `resolvectl`, exit status only, never parsing its text. A missing or failing
-  `resolvectl` is one warning line, not a fatal error — the forwarder keeps
-  running, `resolv.conf` still points at it (takeover is not rolled back), and
-  status reports `resolved_state=2`/`partial` until a later apply succeeds.
+  `resolvectl` (never a shell). Only the one query verb above is parsed, using
+  the fixed `resolvectl dns <link>` output shape from systemd 255; set/restore
+  still relies on exit status. A missing or failing `resolvectl` is one
+  warning line, not a fatal error — the forwarder keeps running, `resolv.conf`
+  still points at it (takeover is not rolled back), and status reports
+  `resolved_state=2`/`partial` until a later apply succeeds.
 - **Recovery after a crash:** the setting lives in resolved's memory, so a
   crash leaves resolved pointed at a dead listener (fail closed). The next
-  daemon start reapplies it, and stopping that one reverts it. With no daemon
-  run again, `resolvectl revert <link>` or `systemctl restart
-  systemd-resolved` clears it.
-- **Error state and retry:** a failed revert keeps the affected links in the
-  revert set and returns `MW_ERR_IO`; the daemon reports
-  `resolved_state=3` (restore pending) while retry remains. Without a fixed
-  default route the takeover is reported as active with no links touched
+  daemon start restores the saved original lists, reapplies takeover if still
+  requested, and a clean stop restores them again. With no daemon run again,
+  `systemctl restart systemd-resolved` clears the transient settings.
+- **Error state and retry:** a failed restore keeps the affected links in the
+  restore set and returns `MW_ERR_IO`; the daemon reports
+  `resolved_state=3` (restore pending) while retry remains. Without a selected
+  route link the takeover is reported as active with no links touched
   (`resolved_state=4`).
 - **Not covered:** per-link `DNSOverTLS`/`DNSSEC` settings are left as they are
   (a link forcing DoT to our plain-UDP forwarder will fail), and a
@@ -297,9 +326,10 @@ resolved itself at the forwarder, through the `resolvectl` CLI:
 ## NetworkManager (M4.2c)
 
 NetworkManager suppression writes one drop-in and runs `nmcli general reload`
-without a shell. Missing NetworkManager (`nmcli` absent, exec exit 127) or a
-missing drop-in parent directory returns `MW_ERR_NOTFOUND`/`nm_state=4`
-(skipped), not a takeover error. A present `nmcli` that refuses reload returns
+without a shell. Missing NetworkManager (`nmcli` absent, exec exit 127, or
+`nmcli` exit 8 "NetworkManager is not running") or a missing drop-in parent
+directory returns `MW_ERR_NOTFOUND`/`nm_state=4` (skipped), not a takeover
+error. A present `nmcli` that refuses reload returns
 `MW_ERR_IO` and is an error (not skipped), distinct from the absent case; the
 status is `nm_state=2` while the error is retained, and after a clean startup
 rollback clears it the result can be degraded with `nm_state=0`. A capture/write/reload failure attempts to restore the
@@ -382,19 +412,40 @@ rollback succeeds while takeover is still requested, the main loop retries the
 takeover once per second, suppressing component logs and logging only the
 first retry failure; a complete retry clears `last_error` and restores `ok`
 status, while a partial retry keeps the honest partial/error state for the
-existing resolver/link retry path. Stop attempts
-all components (resolved, NetworkManager, `resolv.conf`) even after one fails;
-a running daemon never clears/frees unresolved restore handles. Process-exit
-cleanup logs and frees memory while the on-disk `resolv.conf` backup and any
-durable NetworkManager reload-pending marker stay as retry handles for the
-next start or `dns-restore`. With persisted `dns_takeover=1`, simply restarting
-the daemon re-applies takeover; see `docs/RECOVERY.md` for the safe order.
+existing resolver/link retry path. Startup first recovers a crash-left
+`resolv.conf` backup and any saved resolved per-link state, then snapshots
+endpoint nameservers before opening DoT hostnames. Stop restores components
+in the order `resolv.conf`, resolved links (saved prior DNS), NetworkManager,
+so no resolvectl/NM-triggered resolved rewrite sees the `127.0.0.1` marker as
+a foreign global DNS server; every component is still attempted even after
+one fails, and a running daemon never clears/frees unresolved restore
+handles. Process-exit cleanup logs and frees memory while the on-disk
+`resolv.conf` backup, resolved per-link state and any durable NetworkManager
+reload-pending marker stay as retry handles for the next start or
+`dns-restore`. With persisted `dns_takeover=1`, simply restarting the daemon
+re-applies takeover; see `docs/RECOVERY.md` for the safe order.
 
 ## The daemon's own lookups are separate
 
 The daemon still resolves its IP-check endpoints with its own minimal marked
 client (`src/net/dnsquery.c`), not through this listener. That keeps its checks
 independent of whether a forwarder is configured, and avoids a bootstrap loop.
+
+Before a DNS takeover starts, the daemon snapshots the current system
+nameservers (excluding the forwarder's own listen address) into
+`/run/<slug>/dns-upstreams` (root/euid-owned `0600` regular file under the
+validated runtime directory, written by temp+rename with file and directory
+fsync) and this client prefers that snapshot while it exists. This matters
+because takeover rewrites both `/etc/resolv.conf` and systemd-resolved's
+`/run/systemd/resolve/resolv.conf` (including policy-table links) to point at
+the local UDP-only `127.0.0.1` forwarder; without the snapshot, the daemon's
+own TCP DNS lookup could query its own listener and deadlock the
+single-threaded loop. A crash-left resolv.conf backup is restored first so a
+marker can never become the snapshot, and a startup with no usable nameserver
+fails the snapshot instead of starting takeover with a dead fallback. At
+startup the snapshot is created before DoT hostname resolution can need it.
+A clean stop removes the snapshot; a crashed run keeps it for the next start's
+recovery, and a start without DNS takeover discards any stale snapshot.
 
 ## Current coverage and remaining limits
 
@@ -442,9 +493,13 @@ independent of whether a forwarder is configured, and avoids a bootstrap loop.
   post-flock anchor check and later operations.
 - Unit: `ctest --test-dir build -R '^resolved$'` runs the default-route parser
   on kernel-table layouts (v4 and v6, dedupe, header and throw routes ignored,
-  the cap), checks that names parsed from the real `/proc` on the test
-  machine are live interfaces, and covers apply-at-capacity and revert-retry
-  link retention/count behavior.
+  the cap), the rtnetlink policy-route parser (universe/link-scope non-main
+  unicast routes, dedupe, loopback/main/local/default/unspec/host-scope/
+  truncated skips), checks that names
+  parsed from the real `/proc` on the test machine are live interfaces, and
+  covers apply-at-capacity, captured prior-DNS restore, persisted-state crash
+  recovery and restore-retry link retention/count behavior (including dropping
+  a vanished link without wedging retries).
 - Unit: `ctest --test-dir build -R '^nm$'` covers absent/existing drop-ins,
   absent `nmcli`/missing parent `MW_ERR_NOTFOUND` versus a present `nmcli`
   refusing reload (`MW_ERR_IO`), rollback/retry, reload-only retry not
@@ -477,7 +532,7 @@ independent of whether a forwarder is configured, and avoids a bootstrap loop.
   partial-takeover degraded state and cleanup rollback, absent-NM skip versus
   present-NM refusal, durable reload-pending behavior, runtime DoH hostname
   commit, failed old-takeover restart reporting, and a private dummy
-  default-route link exercising daemon `resolved_state` apply/failed revert
+  default-route link exercising daemon `resolved_state` apply/failed restore
   retry (`1 -> 3 -> 0` after retry) with a fake `resolvectl`. Mock firewall
   fault injection for these tests uses `MW_FW_MOCK_FAIL_FILE` (when that file
   exists, mock apply/clear fail with `MW_ERR_IO` without changing mock state),
@@ -512,8 +567,9 @@ independent of whether a forwarder is configured, and avoids a bootstrap loop.
   off port 53 checks that the file is untouched and the log reports
   `dns takeover incomplete` and `dns startup takeover rolled back`. Scenario H
   puts a fake `resolvectl` first in `PATH` and checks the exact arguments: the
-  default-route link is set, a new default route is picked up from the netlink
-  event while running, and both links are reverted on exit. Scenario I checks
+  default-route link is set, a new default route and a policy-table route are
+  picked up from netlink events while running, and all links have their empty
+  prior DNS restored (`resolvectl dns <link> ""`) on exit. Scenario I checks
   the drop-in lifecycle and, for a present `nmcli` refusing reload, expects
   the NetworkManager refusal log line (`cannot make NetworkManager leave DNS
   alone`) now that reload refusal is `MW_ERR_IO` rather than skipped. (The

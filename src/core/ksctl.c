@@ -947,6 +947,7 @@ void mw_ksctl_rules_truth_pair(const mw_ksctl *c, const char **ruleset_truth,
     }
     if (ruleset_truth && want_ruleset) {
         if (live.allow_lan != c->cfg.allow_lan ||
+            live.dns_takeover != c->cfg.dns_takeover ||
             !exempt_sets_equal(&c->cfg, &live) ||
             !pin_sets_equal(&c->cfg, &live))
             *ruleset_truth = "mismatch";

@@ -55,7 +55,10 @@ static mw_err run_nmcli(void)
     }
     if (WIFEXITED(status) && WEXITSTATUS(status) == 0)
         return MW_OK;
-    if (WIFEXITED(status) && WEXITSTATUS(status) == 127)
+    /* nmcli(1) exit 8 is "NetworkManager is not running", 127 is execvp not
+     * finding nmcli: both mean there is no manager to suppress. */
+    if (WIFEXITED(status) &&
+        (WEXITSTATUS(status) == 127 || WEXITSTATUS(status) == 8))
         return MW_ERR_NOTFOUND;
     return MW_ERR_IO;
 }

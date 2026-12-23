@@ -1053,6 +1053,31 @@ unlock_return:
     return err;
 }
 
+mw_err mw_rc_has_backup(const char *path, int *present)
+{
+    mw_resolvconf rc;
+    mw_err err;
+    int has;
+
+    if (!present)
+        return MW_ERR_INVALID;
+    *present = 0;
+    memset(&rc, 0, sizeof rc);
+    rc.dir_fd = -1;
+    err = parse_path(&rc, path);
+    if (err != MW_OK)
+        return err;
+    rc.dir_fd = open_dir_walk(rc.dir);
+    if (rc.dir_fd < 0)
+        return errno == ENOENT ? MW_ERR_NOTFOUND : MW_ERR_IO;
+    has = backup_present(rc.dir_fd, rc.backup_name);
+    (void)close(rc.dir_fd);
+    if (has < 0)
+        return MW_ERR_IO;
+    *present = has != 0;
+    return MW_OK;
+}
+
 static void close_dir(mw_resolvconf *rc)
 {
     if (rc->dir_open && rc->dir_fd >= 0)

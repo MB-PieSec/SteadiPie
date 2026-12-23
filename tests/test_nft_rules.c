@@ -474,6 +474,7 @@ int main(void)
         MW_CHECK(live.exempt_count == 0);
         MW_CHECK(live.pin_count == 0);
         MW_CHECK(live.allow_lan == 0);
+        MW_CHECK(live.dns_takeover == 0);
 
         /* Real canonical nft output prints the filter priority symbolically
          * ("priority filter"); that must parse identically to our renderer's
@@ -533,6 +534,23 @@ int main(void)
         MW_CHECK(live.allow_lan == 1);
         MW_CHECK(live.exempt_count == 2);
         MW_CHECK(live.pin_count == 2);
+
+        /* DNS-takeover drops are a ruleset fact; a partial set fails closed. */
+        lcfg.dns_takeover = 1;
+        MW_CHECK(mw_nft_ruleset_armed(&lcfg, "", text, sizeof text) == MW_OK);
+        MW_CHECK(mw_nft_parse_live(text, &live) == MW_OK);
+        MW_CHECK(live.parsed == 1);
+        MW_CHECK(live.dns_takeover == 1);
+        {
+            char *drop = strstr(text, "        udp dport 53 drop\n");
+
+            MW_CHECK(drop != NULL);
+            if (drop)
+                memmove(drop, drop + 22, strlen(drop + 22) + 1);
+            MW_CHECK(mw_nft_parse_live(text, &live) == MW_OK);
+            MW_CHECK(live.parsed == 0);
+        }
+        lcfg.dns_takeover = 0;
 
         /* Fail-closed paths: never guess. */
         MW_CHECK(mw_nft_parse_live(NULL, &live) == MW_ERR_INVALID);

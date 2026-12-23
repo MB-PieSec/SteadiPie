@@ -85,6 +85,7 @@ mw_err mw_nft_ruleset_armed(const mw_nft_config *cfg, const char *lines,
 typedef struct mw_nft_live {
     int parsed;
     int allow_lan;
+    int dns_takeover; /* all four DNS-takeover drop lines are present */
     size_t exempt_count;
     char exempt[MW_NFT_MAX_EXEMPT][MW_NFT_IFNAME_MAX];
     size_t pin_count;
@@ -101,18 +102,21 @@ typedef struct mw_nft_live {
 
 /* Parses canonical `nft list table inet <slug>` output (or an equivalent
  * live-read backend's text) extracting only the exempt-interface set, pin
- * endpoints, LAN-accept presence -- the three facts the D5d ruleset-truth
- * check compares against mw_nft_config -- and (D5e-1) the embedded user
- * cgroup block/direct statements, verbatim, for the app-rules-truth check.
+ * endpoints, LAN-accept presence, DNS-takeover drop presence -- the four
+ * facts the D5d ruleset-truth check compares against mw_nft_config -- and
+ * (D5e-1) the embedded user cgroup block/direct statements, verbatim, for
+ * the app-rules-truth check.
  * Pure function: no I/O, never executes anything. Recognizes exactly the
  * fixed line shapes mw_nft_ruleset()/mw_nft_ruleset_armed()/
  * mw_rules_compile_nft() themselves emit for these facts (an oifname set,
- * ip/ip6 daddr+dport pin accepts, the literal LAN CIDR accept pair, and the
- * "socket cgroupv2 level N \"pattern\" drop"/"meta nfproto ipv4 socket
- * cgroupv2 level N \"pattern\" accept" statement shapes); any other line is
- * skipped as boilerplate it does not need to understand. A recognized-prefix
- * line that fails to parse cleanly, an inconsistent single-sided LAN block
- * (only the ipv4 or only the ipv6 LAN line present), or a missing
+ * ip/ip6 daddr+dport pin accepts, the literal LAN CIDR accept pair, the four
+ * "udp/tcp dport 53/853 drop" lines, and the "socket cgroupv2 level N
+ * \"pattern\" drop"/"meta nfproto ipv4 socket cgroupv2 level N
+ * \"pattern\" accept" statement shapes); any other line is skipped as
+ * boilerplate it does not need to understand. A recognized-prefix line that
+ * fails to parse cleanly, only a subset of the four DNS drop lines, an
+ * inconsistent single-sided LAN block (only the ipv4 or only the ipv6 LAN
+ * line present), or a missing
  * "table inet <slug> {" / "chain output {" header line leaves
  * out->parsed == 0 -- it never guesses. MW_ERR_INVALID only for NULL
  * arguments; a parse failure is reported via out->parsed, not an error

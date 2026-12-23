@@ -86,6 +86,12 @@ mw_err mw_rc_restore(mw_resolvconf *rc);
  * fsync fails it recreates the backup and returns MW_ERR_IO. */
 mw_err mw_rc_recover(const char *path, int *recovered);
 
+/* Checks whether a product backup exists beside path without restoring or
+ * touching the target. Uses the same component-wise directory walk as
+ * capture; *present is set to 0/1. MW_ERR_NOTFOUND when the parent directory
+ * (or a parent component) is missing. */
+mw_err mw_rc_has_backup(const char *path, int *present);
+
 void mw_rc_free(mw_resolvconf *rc);
 
 #endif /* MW_RESOLVCONF_H */

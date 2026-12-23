@@ -464,7 +464,7 @@ echo "== H: systemd-resolved takeover through resolvectl"
 # A fake resolvectl records what the daemon asks for. This tests our argv and
 # lifecycle, not systemd's behaviour (there is no resolved in this namespace).
 mkdir -p "$W/bin"
-printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "${MW_RESOLVED_LOG:?}"\nexit 0\n' \
+printf '#!/bin/sh\nif [ "$1" = dns ] && [ "$#" -eq 2 ]; then printf "Link 1 (%%s):\\n" "$2"; exit 0; fi\nprintf "%%s\\n" "$*" >> "${MW_RESOLVED_LOG:?}"\nexit 0\n' \
     > "$W/bin/resolvectl"
 chmod +x "$W/bin/resolvectl"
 : > "$W/resolved.calls"
@@ -488,9 +488,16 @@ ip link set veth2 up
 ip route replace default via 10.10.0.2 dev veth2 || exit 1
 chk "a new default route is picked up from the netlink event" \
     "expect_file '$W/resolved.calls' '^dns veth2 127.0.0.1$'"
+# A policy-routed VPN uses non-main tables (Throne table 2022), not /proc/net/route.
+ip link add veth4 type veth peer name veth5 || exit 1
+ip addr add 10.11.0.1/24 dev veth4
+ip link set veth4 up
+ip route add 10.99.0.0/16 via 10.11.0.2 dev veth4 table 2022 || exit 1
+chk "a policy-table route link is picked up" \
+    "expect_file '$W/resolved.calls' '^dns veth4 127.0.0.1$'"
 stop_daemon
-chk "both links are reverted on a clean stop" \
-    "grep -qx 'revert veth0' '$W/resolved.calls' && grep -qx 'revert veth2' '$W/resolved.calls'"
+chk "all links have their earlier DNS restored on a clean stop" \
+    "grep -qx 'dns veth0 ' '$W/resolved.calls' && grep -qx 'dns veth2 ' '$W/resolved.calls' && grep -qx 'dns veth4 ' '$W/resolved.calls'"
 chk "the resolv.conf takeover was restored too" \
     "cmp -s '$W/rc3.conf' '$W/rc3.orig'"
 

@@ -89,6 +89,7 @@ static void setup(void)
     static const char script[] =
         "#!/bin/sh\n"
         "printf '%s\\n' \"$*\" >> \"$MW_NM_LOG\"\n"
+        "[ -n \"$MW_NM_NOT_RUNNING\" ] && exit 8\n"
         "[ -n \"$MW_NM_FAIL\" ] && exit 1\n"
         "if [ -n \"$MW_NM_FAIL_ONCE\" ] && [ ! -e \"$MW_NM_FAIL_ONCE\" ]; then\n"
         "    : > \"$MW_NM_FAIL_ONCE\"\n"
@@ -113,6 +114,7 @@ static void setup(void)
     }
     MW_CHECK(setenv("MW_NM_LOG", log_path, 1) == 0);
     MW_CHECK(unsetenv("MW_NM_FAIL") == 0);
+    MW_CHECK(unsetenv("MW_NM_NOT_RUNNING") == 0);
     MW_CHECK(unsetenv("MW_NM_FAIL_ONCE") == 0);
     MW_CHECK(unsetenv("MW_NM_CHMOD") == 0);
     MW_CHECK(unsetenv("MW_NM_CONF") == 0);
@@ -220,6 +222,18 @@ static void test_no_networkmanager(void)
     MW_CHECK(mw_nm_restore(&nm) == MW_OK);
     reset(&nm);
     MW_CHECK(setenv("PATH", saved_path, 1) == 0);
+
+    /* nmcli exit 8 means NetworkManager itself is not running. */
+    MW_CHECK(setenv("MW_NM_NOT_RUNNING", "1", 1) == 0);
+    memset(&nm, 0, sizeof nm);
+    (void)snprintf(nm.path, sizeof nm.path, "%s", conf);
+    MW_CHECK(mw_nm_apply(&nm) == MW_ERR_NOTFOUND);
+    MW_CHECK(nm.active == 0);
+    MW_CHECK(access(conf, F_OK) != 0);
+    MW_CHECK(access(backup, F_OK) != 0);
+    MW_CHECK(mw_nm_restore(&nm) == MW_OK);
+    reset(&nm);
+    MW_CHECK(unsetenv("MW_NM_NOT_RUNNING") == 0);
 
     /* A present nmcli refusing reload is an error, not absent/skipped, and
      * must not leave its drop-in behind. */

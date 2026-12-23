@@ -9,6 +9,7 @@
 #include <mw/config.h>
 #include <mw/priv.h>
 #include <mw/dns.h>
+#include <mw/dnsquery.h>
 #include <mw/eventlog.h>
 #include <mw/fw.h>
 #include <mw/geo.h>
@@ -250,6 +251,10 @@ struct daemon {
     mw_resolvconf resolvconf;
     int resolvconf_active; /* marker written; cleared only after full restore */
     int resolvconf_error;  /* capture/point/restore error or retained handle */
+    int resolvconf_recovered_early; /* startup restored a crash backup */
+    int startup_resolvconf_pending; /* early resolv.conf recovery failed */
+    int startup_resolved_pending;   /* early resolved-state recovery failed */
+    int last_error_from_startup;    /* dns_last_error text is early recovery */
     mw_resolved *resolved;
     int resolved_warned;
     int resolved_error;         /* apply/partial/revert error */
@@ -457,6 +462,22 @@ static void dns_set_error(struct daemon *d, const char *fmt, ...)
     va_start(ap, fmt);
     (void)vsnprintf(d->dns_last_error, sizeof d->dns_last_error, fmt, ap);
     va_end(ap);
+    d->last_error_from_startup = 0;
+}
+
+/* Clears only an early-recovery error once no recovery/error remains, so it
+ * cannot mask a later failure and a successful rollback cannot erase an
+ * unrelated operation error. */
+static void dns_maybe_clear_startup_error(struct daemon *d)
+{
+    if (d->last_error_from_startup &&
+        !d->startup_resolvconf_pending && !d->startup_resolved_pending &&
+        !d->resolvconf_error && !d->resolved_error &&
+        !d->resolved_restore_pending && !d->nm_error &&
+        !d->nm_restore_pending && !d->dns_rollback_failed) {
+        d->dns_last_error[0] = '\0';
+        d->last_error_from_startup = 0;
+    }
 }
 
 static void usage(void)
@@ -1404,23 +1425,29 @@ static void reply_status(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
      * problem is visible without opening Settings -> DNS or running the leak
      * self-test. Only emitted when a takeover was actually requested, so its
      * mere presence on the dashboard already means "this applies to you"
-     * (DESIGN 5.2: cards only for data the daemon reported). This reuses the
-     * daemon's own last-apply bookkeeping (dns_status_view), the same source
-     * dns-settings/dns-error already trust; it is not a fresh re-probe of the
-     * live resolv.conf/NetworkManager/resolvectl state on every poll -- doing
-     * that would add real IO/exec to every status request and is a bigger
-     * architectural step needing its own sign-off (see completion report). */
-    if (d->dns_takeover) {
+     * (DESIGN 5.2: cards only for data the daemon reported). Early startup
+     * recovery failures also surface here even when takeover is not currently
+     * requested, so a crash-left resolver state cannot sit silently degraded.
+     * This reuses the daemon's own last-apply bookkeeping (dns_status_view),
+     * the same source dns-settings/dns-error already trust; it is not a fresh
+     * re-probe of the live resolv.conf/NetworkManager/resolvectl state on
+     * every poll -- doing that would add real IO/exec to every status request
+     * and is a bigger architectural step needing its own sign-off (see
+     * completion report). */
+    {
         struct dns_status_view dv;
 
         dns_status_view(d, &dv);
-        n = snprintf(buf + used, sizeof buf - used, ",\"" MW_IPC_F_DNS_TRUTH "\":\"%s\"",
-                     dns_takeover_state_name(&dv));
-        if (n < 0 || (size_t)n >= sizeof buf - used) {
-            reply_error(d, conn, id, "status reply too large");
-            return;
+        if (d->dns_takeover || dv.degraded) {
+            n = snprintf(buf + used, sizeof buf - used,
+                         ",\"" MW_IPC_F_DNS_TRUTH "\":\"%s\"",
+                         dns_takeover_state_name(&dv));
+            if (n < 0 || (size_t)n >= sizeof buf - used) {
+                reply_error(d, conn, id, "status reply too large");
+                return;
+            }
+            used += (size_t)n;
         }
-        used += (size_t)n;
     }
 
     /* D5c truth check: when this daemon applied a timezone change, report
@@ -4395,10 +4422,11 @@ static void retry_ks_pending(struct daemon *d)
     }
 }
 
-/* Points resolv.conf at the forwarder, with its own crash recovery. Returns an
- * error but keeps the captured state on failure so stop_takeover() can retry
- * the restore. */
-static mw_err takeover_resolvconf(struct daemon *d, const char *ns)
+/* Captures the current resolv.conf state and, if a backup from an earlier
+ * run is present, recovers it first. Kept separate from pointing so the
+ * daemon's endpoint nameserver snapshot is taken from the recovered original,
+ * never from our own 127.0.0.1 marker. */
+static mw_err capture_resolvconf(struct daemon *d)
 {
     const char *path = d->resolvconf_path ? d->resolvconf_path
                                           : MW_RC_DEFAULT_PATH;
@@ -4415,10 +4443,25 @@ static mw_err takeover_resolvconf(struct daemon *d, const char *ns)
         return rc;
     }
     d->resolvconf_error = 0;
-    if (d->resolvconf.recovered && !d->dns_retry_quiet)
+    d->startup_resolvconf_pending = 0;
+    if ((d->resolvconf.recovered || d->resolvconf_recovered_early) &&
+        !d->dns_retry_quiet)
         log_line(d, MW_LOG_WARN, "dns: restored %s, left behind by a previous run",
                  path);
-    rc = mw_rc_point(&d->resolvconf, ns);
+    d->resolvconf_recovered_early = 0;
+    dns_maybe_clear_startup_error(d);
+    return MW_OK;
+}
+
+/* Points the captured resolv.conf at the forwarder. Returns an error but
+ * keeps the captured state on failure so stop_takeover() can retry the
+ * restore. */
+static mw_err point_resolvconf(struct daemon *d, const char *ns)
+{
+    const char *path = d->resolvconf_path ? d->resolvconf_path
+                                          : MW_RC_DEFAULT_PATH;
+    mw_err rc = mw_rc_point(&d->resolvconf, ns);
+
     if (rc != MW_OK) {
         mw_err restore;
 
@@ -4628,7 +4671,9 @@ static mw_err apply_resolved(struct daemon *d, const char *when)
         return rc;
     }
     d->resolved_error = 0;
+    d->startup_resolved_pending = 0;
     d->resolved_warned = 0;
+    dns_maybe_clear_startup_error(d);
     if (changed > 0 && !d->dns_retry_quiet)
         log_line(d, MW_LOG_INFO,
                  "resolved: %u interface(s) now use the forwarder (%s)",
@@ -5169,14 +5214,19 @@ static mw_err start_takeover(struct daemon *d)
     char ns[64];
     const char *nmp = d->nm_conf_path;
     char nm_path[MW_RC_PATH_MAX];
+    mw_err capture_rc;
+    mw_err snapshot_rc;
     mw_err rc = mw_dns_nameserver(d->dns, ns, sizeof ns);
 
-    d->resolvconf_error = 0;
+    if (!d->startup_resolvconf_pending)
+        d->resolvconf_error = 0;
+    if (!d->startup_resolved_pending) {
+        d->resolved_error = 0;
+        d->resolved_restore_pending = 0;
+    }
     d->nm_error = 0;
     d->nm_restore_pending = 0;
     d->nm_skipped = 0;
-    d->resolved_error = 0;
-    d->resolved_restore_pending = 0;
     if (rc != MW_OK) {
         dns_set_error(d, "forwarder has no usable nameserver: %s",
                       mw_strerror(rc));
@@ -5187,6 +5237,14 @@ static mw_err start_takeover(struct daemon *d)
         dns_set_error(d, "a takeover is already active");
         return MW_ERR_INVALID;
     }
+    /* Recover any resolv.conf backup before reading the system nameservers,
+     * so a crash's 127.0.0.1 marker can never be snapshotted as our upstream.
+     * A recovery failure is returned after NetworkManager apply so existing
+     * rollback ordering/coverage stays the same. */
+    capture_rc = capture_resolvconf(d);
+    snapshot_rc = MW_OK;
+    if (capture_rc == MW_OK)
+        snapshot_rc = mw_dns_query_save_snapshot(d->runtime_dir_fd, ns);
     if (!nmp && mw_nm_default_path(nm_path, sizeof nm_path) == MW_OK)
         nmp = nm_path;
     if (nmp) {
@@ -5194,30 +5252,76 @@ static mw_err start_takeover(struct daemon *d)
         if (rc != MW_OK)
             return rc; /* the drop-in state is kept for the rollback */
     }
-    rc = takeover_resolvconf(d, ns);
-    if (rc != MW_OK)
-        return rc; /* the captured resolv.conf state is kept */
+    if (capture_rc != MW_OK)
+        return capture_rc;
+    if (!mw_err_committed(snapshot_rc)) {
+        dns_set_error(d, "cannot snapshot endpoint nameservers: %s",
+                      mw_strerror(snapshot_rc));
+        return snapshot_rc;
+    }
+    /* Point resolved while /etc/resolv.conf is still its own stub symlink:
+     * systemd-resolved reads foreign /etc/resolv.conf files as global system
+     * DNS servers when it rewrites its state. Doing resolved before the
+     * marker file avoids teaching it the local forwarder as a permanent
+     * system server. */
     rc = mw_resolved_open(ns, &d->resolved);
     if (rc != MW_OK) {
         d->resolved_error = 1;
         dns_set_error(d, "resolved open failed: %s", mw_strerror(rc));
         return rc;
     }
+    rc = mw_resolved_bind_state(d->resolved, d->runtime_dir_fd);
+    if (rc != MW_OK) {
+        d->resolved_error = 1;
+        dns_set_error(d, "resolved state load failed: %s", mw_strerror(rc));
+        mw_resolved_close(d->resolved);
+        d->resolved = NULL;
+        return rc;
+    }
     /* A missing/failing resolvectl is a warning, not a fatal takeover error:
-     * resolv.conf stays pointed at the forwarder and link/route events retry
-     * the resolved apply (BUG-142). */
+     * resolv.conf still gets pointed at the forwarder below and link/route
+     * events retry the resolved apply (BUG-142). */
     (void)apply_resolved(d, "startup");
+    rc = point_resolvconf(d, ns);
+    if (rc != MW_OK)
+        return rc; /* the captured resolv.conf state is kept */
+    dns_maybe_clear_startup_error(d);
     return MW_OK;
 }
 
-/* Gives the system DNS back, in the reverse order of start_takeover. Every
- * step is attempted; a failed one keeps its handle so a later call can retry
- * instead of losing track of the unresolved change. On success all per-
- * component state is cleared. */
+/* Gives the system DNS back. Every step is attempted; a failed one keeps its
+ * handle so a later call can retry instead of losing track of the unresolved
+ * change. On success all per-component state is cleared. The marker file is
+ * restored before any resolvectl call so systemd-resolved never reads our
+ * 127.0.0.1 marker as a foreign global DNS server while rewriting its state. */
 static mw_err stop_takeover(struct daemon *d)
 {
     mw_err err = MW_OK;
 
+    if (d->resolvconf.dir_open) {
+        mw_err rc = mw_rc_restore(&d->resolvconf);
+
+        if (rc != MW_OK) {
+            d->resolvconf_error = 1;
+            if (!d->dns_retry_quiet)
+                log_line(d, MW_LOG_ERROR,
+                         "dns: cannot restore resolv.conf; run '%sctl"
+                         " dns-restore'", MW_PRODUCT_SLUG);
+            dns_set_error(d, "resolv.conf restore incomplete: %s",
+                          mw_strerror(rc));
+            err = rc;
+        } else {
+            if (!d->dns_retry_quiet && d->resolvconf_active)
+                log_line(d, MW_LOG_INFO,
+                         "dns takeover: resolv.conf restored");
+            mw_rc_free(&d->resolvconf);
+            d->resolvconf_active = 0;
+            d->resolvconf_error = 0;
+            d->startup_resolvconf_pending = 0;
+        }
+    } else if (!d->startup_resolvconf_pending) {
+        d->resolvconf_error = 0;
+    }
     if (d->resolved) {
         mw_err rc = mw_resolved_revert(d->resolved);
 
@@ -5235,11 +5339,14 @@ static mw_err stop_takeover(struct daemon *d)
             d->resolved = NULL;
             d->resolved_error = 0;
             d->resolved_restore_pending = 0;
+            d->startup_resolved_pending = 0;
         }
-    } else {
+    } else if (!d->startup_resolved_pending) {
         d->resolved_error = 0;
         d->resolved_restore_pending = 0;
     }
+    /* NetworkManager reloads last: it may re-apply DNS, but the marker file
+     * is already back to its original state so that cannot poison resolved. */
     if (d->nm.active) {
         mw_err rc = mw_nm_restore(&d->nm);
 
@@ -5266,29 +5373,10 @@ static mw_err stop_takeover(struct daemon *d)
         d->nm_restore_pending = 0;
         d->nm_skipped = 0;
     }
-    if (d->resolvconf.dir_open) {
-        mw_err rc = mw_rc_restore(&d->resolvconf);
-
-        if (rc != MW_OK) {
-            d->resolvconf_error = 1;
-            if (!d->dns_retry_quiet)
-                log_line(d, MW_LOG_ERROR,
-                         "dns: cannot restore resolv.conf; run '%sctl"
-                         " dns-restore'", MW_PRODUCT_SLUG);
-            dns_set_error(d, "resolv.conf restore incomplete: %s",
-                          mw_strerror(rc));
-            err = rc;
-        } else {
-            if (!d->dns_retry_quiet)
-                log_line(d, MW_LOG_INFO,
-                         "dns takeover: resolv.conf restored");
-            mw_rc_free(&d->resolvconf);
-            d->resolvconf_active = 0;
-            d->resolvconf_error = 0;
-        }
-    } else if (!d->resolvconf_active) {
-        d->resolvconf_error = 0;
-    }
+    if (err == MW_OK && !d->resolvconf_error && !d->resolved_error &&
+        !d->resolved_restore_pending)
+        mw_dns_query_remove_snapshot(d->runtime_dir_fd);
+    dns_maybe_clear_startup_error(d);
     return err;
 }
 
@@ -5525,7 +5613,10 @@ static mw_err set_dns_runtime(struct daemon *d, const char *listen, int mode,
     int old_nft_takeover = d->nft_cfg.dns_takeover;
     mw_err rc;
 
-    d->dns_last_error[0] = '\0';
+    if (!d->startup_resolvconf_pending && !d->startup_resolved_pending) {
+        d->dns_last_error[0] = '\0';
+        d->last_error_from_startup = 0;
+    }
     (void)snprintf(old_listen, sizeof old_listen, "%s",
                    d->dns_active_listen_text);
     (void)snprintf(old_up, sizeof old_up, "%s", d->dns_active_upstream_text);
@@ -5637,15 +5728,15 @@ static mw_err set_dns_runtime(struct daemon *d, const char *listen, int mode,
     d->dns_mode = mode;
     d->dns_takeover = takeover;
     if (!takeover) {
-        d->resolvconf_error = 0;
         d->nm_error = 0;
         d->nm_restore_pending = 0;
         d->nm_skipped = 0;
-        d->resolved_error = 0;
-        d->resolved_restore_pending = 0;
     }
     d->dns_rollback_failed = 0;
-    d->dns_last_error[0] = '\0';
+    if (!d->startup_resolvconf_pending && !d->startup_resolved_pending) {
+        d->dns_last_error[0] = '\0';
+        d->last_error_from_startup = 0;
+    }
     d->dns_takeover_retry_at = 0;
     d->dns_takeover_retry_logged = 0;
     /* Resolver rules and exempt hosts must see the committed DoH/DoT host. */
@@ -5668,7 +5759,10 @@ static mw_err clear_dns_runtime(struct daemon *d)
     int old_nft_takeover = d->nft_cfg.dns_takeover;
     mw_err rc;
 
-    d->dns_last_error[0] = '\0';
+    if (!d->startup_resolvconf_pending && !d->startup_resolved_pending) {
+        d->dns_last_error[0] = '\0';
+        d->last_error_from_startup = 0;
+    }
     d->nft_cfg.dns_takeover = 0;
     rc = sync_fw_config(d);
     if (rc != MW_OK) {
@@ -5716,7 +5810,10 @@ static mw_err clear_dns_runtime(struct daemon *d)
     d->dns_dot_text[0] = '\0';
     d->dns_takeover = 0;
     d->dns_rollback_failed = 0;
-    d->dns_last_error[0] = '\0';
+    if (!d->startup_resolvconf_pending && !d->startup_resolved_pending) {
+        d->dns_last_error[0] = '\0';
+        d->last_error_from_startup = 0;
+    }
     d->dns_takeover_retry_at = 0;
     d->dns_takeover_retry_logged = 0;
     log_line(d, MW_LOG_INFO, "dns forwarder stopped over ipc");
@@ -6226,6 +6323,140 @@ static int prepare_runtime_dir(int *out_fd)
     }
     *out_fd = dir_fd;
     return 0;
+}
+
+/* Extracts the literal listen address from "1.2.3.4:53" or "[::1]:53". Used
+ * only to keep the daemon's own forwarder address out of its pre-takeover
+ * nameserver snapshot. */
+static int listen_host_text(const struct daemon *d, char *out, size_t cap)
+{
+    const char *spec = d->dns_listen ? d->dns_listen : d->dns_listen_text;
+    const char *host;
+    const char *colon;
+    size_t len;
+
+    if (!spec || spec[0] == '\0' || cap == 0)
+        return 0;
+    if (spec[0] == '[') {
+        const char *rb = strchr(spec, ']');
+
+        if (!rb || rb[1] != ':')
+            return 0;
+        host = spec + 1;
+        len = (size_t)(rb - host);
+    } else {
+        colon = strrchr(spec, ':');
+        if (!colon)
+            return 0;
+        host = spec;
+        len = (size_t)(colon - spec);
+    }
+    if (len == 0 || len >= cap)
+        return 0;
+    memcpy(out, host, len);
+    out[len] = '\0';
+    return 1;
+}
+
+/* Restores a resolv.conf backup left by a crash before anything (notably DoT
+ * hostname resolution or the nameserver snapshot) reads system resolver
+ * files. The real capture happens later in start_takeover(). */
+static void recover_early_resolvconf(struct daemon *d)
+{
+    const char *path = d->resolvconf_path ? d->resolvconf_path
+                                          : MW_RC_DEFAULT_PATH;
+    mw_resolvconf tmp;
+    mw_err rc;
+
+    memset(&tmp, 0, sizeof tmp);
+    tmp.dir_fd = -1;
+    rc = mw_rc_capture(&tmp, path);
+    if (rc == MW_OK && tmp.recovered)
+        d->resolvconf_recovered_early = 1;
+    else if (rc != MW_OK && rc != MW_ERR_NOTFOUND) {
+        log_line(d, MW_LOG_WARN,
+                 "dns: cannot check %s for a previous takeover backup: %s",
+                 path, mw_strerror(rc));
+        {
+            struct stat path_st;
+            int backup_present = 0;
+            int backup_err = 1;
+            int path_is_dir = stat(path, &path_st) == 0 &&
+                              S_ISDIR(path_st.st_mode);
+
+            if (rc == MW_ERR_INVALID && path_is_dir) {
+                mw_err brc = mw_rc_has_backup(path, &backup_present);
+
+                /* Suppress only when we positively know there is no backup. */
+                if ((brc == MW_OK && !backup_present) ||
+                    brc == MW_ERR_NOTFOUND)
+                    backup_err = 0;
+            }
+            if (rc != MW_ERR_INVALID || backup_err) {
+                d->resolvconf_error = 1;
+                d->startup_resolvconf_pending = 1;
+                dns_set_error(d, "startup resolv.conf recovery failed: %s",
+                              mw_strerror(rc));
+                d->last_error_from_startup = 1;
+            }
+        }
+    }
+    mw_rc_free(&tmp);
+}
+
+/* Restores per-link resolved DNS saved by a previous run before taking any
+ * new snapshot, so a crash cannot leave the VPN link pointing at a dead local
+ * forwarder or make the next snapshot record 127.0.0.1. */
+static void recover_pending_resolved(struct daemon *d)
+{
+    mw_resolved *r = NULL;
+    mw_err rc;
+    size_t n;
+
+    if (d->runtime_dir_fd < 0)
+        return;
+    rc = mw_resolved_open("127.0.0.1", &r);
+    if (rc != MW_OK) {
+        d->resolved_error = 1;
+        d->startup_resolved_pending = 1;
+        dns_set_error(d, "resolved startup recovery failed: %s",
+                      mw_strerror(rc));
+        d->last_error_from_startup = 1;
+        return;
+    }
+    rc = mw_resolved_bind_state(r, d->runtime_dir_fd);
+    if (rc != MW_OK) {
+        d->resolved_error = 1;
+        d->startup_resolved_pending = 1;
+        dns_set_error(d, "resolved saved-state recovery failed: %s",
+                      mw_strerror(rc));
+        d->last_error_from_startup = 1;
+        log_line(d, MW_LOG_WARN,
+                 "resolved: cannot read saved per-link DNS state: %s",
+                 mw_strerror(rc));
+        mw_resolved_close(r);
+        return;
+    }
+    n = mw_resolved_link_count(r);
+    if (n > 0) {
+        rc = mw_resolved_revert(r);
+        if (rc == MW_OK) {
+            log_line(d, MW_LOG_WARN,
+                     "resolved: restored %zu interface(s) left over from a"
+                     " previous run", n);
+        } else {
+            d->resolved_error = 1;
+            d->startup_resolved_pending = 1;
+            dns_set_error(d, "resolved startup recovery incomplete: %s",
+                          mw_strerror(rc));
+            d->last_error_from_startup = 1;
+            log_line(d, MW_LOG_ERROR,
+                     "resolved: could not restore every interface left over"
+                     " from a previous run; state retained for the next start"
+                     " or takeover stop");
+        }
+    }
+    mw_resolved_close(r);
 }
 
 /* D8: a systemd restart runs stop then start, so the stop half must not disarm
@@ -7043,6 +7274,21 @@ int main(int argc, char **argv)
     /* BUG-161: a marker left behind while no daemon was running is stale;
      * this start applies its configured arming policy afresh. */
     local_disarm_marker_remove(&d);
+    /* Recover resolver state a crashed takeover left behind before DoT
+     * hostname resolution, the server snapshot, or a new takeover reads it. */
+    recover_early_resolvconf(&d);
+    recover_pending_resolved(&d);
+    /* A nameserver snapshot only belongs to an active/requested DNS
+     * takeover; drop it when this start has no takeover configured. */
+    if (!d.dns_takeover)
+        mw_dns_query_remove_snapshot(d.runtime_dir_fd);
+    else {
+        char exclude[64];
+
+        (void)mw_dns_query_save_snapshot(
+            d.runtime_dir_fd,
+            listen_host_text(&d, exclude, sizeof exclude) ? exclude : NULL);
+    }
     /* Before the kill switch, so a bad DNS option can never leave the machine
      * blocked by a daemon that then refuses to start. */
     if (d.dns_listen) {

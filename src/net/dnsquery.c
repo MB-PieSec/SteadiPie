@@ -9,6 +9,7 @@
 #define _POSIX_C_SOURCE 200809L
 #define _DEFAULT_SOURCE /* SO_MARK and getrandom are behind __USE_MISC */
 
+#include <mw/branding.h>
 #include <mw/heartbeat.h>
 #include <mw/dnsquery.h>
 #include <mw/mono.h>
@@ -24,6 +25,7 @@
 #include <string.h>
 #include <sys/random.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -35,6 +37,7 @@
 #define MW_DNS_ANSWER_MAX   1400
 #define MW_DNS_TYPE_A       1
 #define MW_DNS_TYPE_AAAA    28
+#define MW_DNS_SNAPSHOT_MAX 512
 
 static mw_err wait_fd(int fd, short events, int timeout_ms, uint64_t deadline)
 {
@@ -255,41 +258,45 @@ static int same_server(const struct sockaddr_storage *a,
     return 0;
 }
 
-static size_t read_servers(const char *path, struct sockaddr_storage *ss,
-                           socklen_t *lens, size_t max, size_t n)
+static size_t read_servers_text(const char *text, struct sockaddr_storage *ss,
+                                socklen_t *lens, size_t max, size_t n)
 {
     struct sockaddr_in *v4;
     struct sockaddr_in6 *v6;
-    char line[256];
-    FILE *f;
+    const char *p = text;
     size_t i;
 
-    f = fopen(path, "r");
-    if (!f)
-        return n;
-    while (n < max && fgets(line, sizeof line, f)) {
-        char *p = line;
+    while (p && *p && n < max) {
+        const char *eol = strchr(p, '\n');
+        char line[256];
+        size_t len = eol ? (size_t)(eol - p) : strlen(p);
+        char *q;
 
-        while (*p == ' ' || *p == '\t')
-            p++;
-        if (strncmp(p, "nameserver", 10) != 0)
+        if (len >= sizeof line)
+            len = sizeof line - 1;
+        memcpy(line, p, len);
+        line[len] = '\0';
+        p = eol ? eol + 1 : p + len;
+        q = line;
+        while (*q == ' ' || *q == '\t')
+            q++;
+        if (strncmp(q, "nameserver", 10) != 0)
             continue;
-        p += 10;
-        while (*p == ' ' || *p == '\t')
-            p++;
-        p[strcspn(p, " \t\r\n#")] = '\0';
-        if (p[0] == '\0')
+        q += 10;
+        while (*q == ' ' || *q == '\t')
+            q++;
+        q[strcspn(q, " \t\r\n#")] = '\0';
+        if (q[0] == '\0')
             continue;
-
         memset(&ss[n], 0, sizeof ss[n]);
         v4 = (struct sockaddr_in *)&ss[n];
-        if (inet_pton(AF_INET, p, &v4->sin_addr) == 1) {
+        if (inet_pton(AF_INET, q, &v4->sin_addr) == 1) {
             v4->sin_family = AF_INET;
             v4->sin_port = htons(53);
             lens[n] = sizeof *v4;
         } else {
             v6 = (struct sockaddr_in6 *)&ss[n];
-            if (inet_pton(AF_INET6, p, &v6->sin6_addr) != 1)
+            if (inet_pton(AF_INET6, q, &v6->sin6_addr) != 1)
                 continue;
             v6->sin6_family = AF_INET6;
             v6->sin6_port = htons(53);
@@ -302,11 +309,90 @@ static size_t read_servers(const char *path, struct sockaddr_storage *ss,
         if (i == n)
             n++;
     }
-    fclose(f);
     return n;
 }
 
-static size_t resolv_servers(struct sockaddr_storage *ss, socklen_t *lens,
+static size_t read_servers(const char *path, struct sockaddr_storage *ss,
+                           socklen_t *lens, size_t max, size_t n)
+{
+    char buf[4096];
+    size_t got = 0;
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+
+    if (fd < 0)
+        return n;
+    while (got + 1 < sizeof buf) {
+        ssize_t r = read(fd, buf + got, sizeof buf - 1 - got);
+
+        if (r < 0 && errno == EINTR)
+            continue;
+        if (r <= 0)
+            break;
+        got += (size_t)r;
+    }
+    (void)close(fd);
+    buf[got] = '\0';
+    return read_servers_text(buf, ss, lens, max, n);
+}
+
+/* Validated open of the runtime snapshot: directory fd opened without
+ * following a symlink, then openat(O_NOFOLLOW) and fstat on the same fd
+ * (owner, regular type, single link, 0600, bounded size) before trusting
+ * any bytes. */
+static size_t read_snapshot_servers(struct sockaddr_storage *ss,
+                                    socklen_t *lens, size_t max)
+{
+    char dirpath[128];
+    char buf[MW_DNS_SNAPSHOT_MAX];
+    struct stat st;
+    size_t need;
+    size_t got = 0;
+    int dfd;
+    int fd;
+    int n;
+
+    n = snprintf(dirpath, sizeof dirpath, "/run/%s", MW_PRODUCT_SLUG);
+    if (n <= 0 || (size_t)n >= sizeof dirpath)
+        return 0;
+    dfd = open(dirpath, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+    if (dfd < 0)
+        return 0;
+    if (fstat(dfd, &st) != 0 || !S_ISDIR(st.st_mode) ||
+        (st.st_uid != 0 && st.st_uid != geteuid()) ||
+        (st.st_mode & 0022) != 0) {
+        (void)close(dfd);
+        return 0;
+    }
+    fd = openat(dfd, MW_DNS_SNAPSHOT_FILE,
+                O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    (void)close(dfd);
+    if (fd < 0)
+        return 0;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) ||
+        (st.st_uid != 0 && st.st_uid != geteuid()) || st.st_nlink != 1 ||
+        (st.st_mode & 0777) != 0600 || st.st_size <= 0 ||
+        (unsigned long long)st.st_size >= sizeof buf) {
+        (void)close(fd);
+        return 0;
+    }
+    need = (size_t)st.st_size;
+    while (got < need) {
+        ssize_t r = read(fd, buf + got, need - got);
+
+        if (r < 0 && errno == EINTR)
+            continue;
+        if (r <= 0)
+            break;
+        got += (size_t)r;
+    }
+    (void)close(fd);
+    if (got != need)
+        return 0;
+    buf[got] = '\0';
+    return read_servers_text(buf, ss, lens, max, 0);
+}
+
+static size_t system_servers(struct sockaddr_storage *ss, socklen_t *lens,
                              size_t max)
 {
     size_t n;
@@ -318,6 +404,206 @@ static size_t resolv_servers(struct sockaddr_storage *ss, socklen_t *lens,
      * Without systemd it does not exist and /etc/resolv.conf is used. */
     n = read_servers("/run/systemd/resolve/resolv.conf", ss, lens, max, 0);
     return read_servers("/etc/resolv.conf", ss, lens, max, n);
+}
+
+static size_t resolv_servers(struct sockaddr_storage *ss, socklen_t *lens,
+                             size_t max)
+{
+    size_t n;
+
+    /* Prefer the pre-takeover snapshot: while takeover is active the system
+     * files can contain only our own UDP-only 127.0.0.1 listener, which this
+     * TCP client must never query (it would deadlock the single-threaded
+     * main loop). */
+    n = read_snapshot_servers(ss, lens, max);
+    if (n > 0)
+        return n;
+    return system_servers(ss, lens, max);
+}
+
+static int same_addr_text(const struct sockaddr_storage *ss,
+                          const char *text)
+{
+    if (!text || text[0] == '\0')
+        return 0;
+    if (ss->ss_family == AF_INET) {
+        struct in_addr a;
+
+        return inet_pton(AF_INET, text, &a) == 1 &&
+               memcmp(&a, &((const struct sockaddr_in *)ss)->sin_addr,
+                      sizeof a) == 0;
+    }
+    if (ss->ss_family == AF_INET6) {
+        struct in6_addr a;
+
+        return inet_pton(AF_INET6, text, &a) == 1 &&
+               memcmp(&a, &((const struct sockaddr_in6 *)ss)->sin6_addr,
+                      sizeof a) == 0;
+    }
+    return 0;
+}
+
+mw_err mw_dns_query_save_snapshot(int dir_fd, const char *exclude_addr)
+{
+    struct sockaddr_storage ss[MW_DNS_NS_MAX];
+    socklen_t lens[MW_DNS_NS_MAX];
+    char buf[MW_DNS_SNAPSHOT_MAX];
+    char tmp[96];
+    struct stat st;
+    size_t n;
+    size_t i;
+    size_t used = 0;
+    int fd = -1;
+    int existing;
+    unsigned attempt;
+    int saved;
+
+    if (dir_fd < 0)
+        return MW_ERR_INVALID;
+    existing = openat(dir_fd, MW_DNS_SNAPSHOT_FILE,
+                      O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (existing >= 0) {
+        char have[MW_DNS_SNAPSHOT_MAX];
+        size_t got = 0;
+
+        if (fstat(existing, &st) == 0 && S_ISREG(st.st_mode) &&
+            (st.st_uid == 0 || st.st_uid == geteuid()) &&
+            st.st_nlink == 1 && (st.st_mode & 0777) == 0600 &&
+            st.st_size > 0 &&
+            (unsigned long long)st.st_size < sizeof have) {
+            size_t need = (size_t)st.st_size;
+
+            while (got < need) {
+                ssize_t r = read(existing, have + got, need - got);
+
+                if (r < 0 && errno == EINTR)
+                    continue;
+                if (r <= 0)
+                    break;
+                got += (size_t)r;
+            }
+            if (got == need) {
+                size_t have_n;
+                size_t usable = 0;
+                size_t k;
+                int excluded = 0;
+
+                have[got] = '\0';
+                have_n = read_servers_text(have, ss, lens, MW_DNS_NS_MAX, 0);
+                for (k = 0; k < have_n; k++) {
+                    if (same_addr_text(&ss[k], exclude_addr))
+                        excluded = 1;
+                    else
+                        usable++;
+                }
+                if (usable > 0 && !excluded) {
+                    (void)close(existing);
+                    return MW_OK;
+                }
+            }
+        }
+        (void)close(existing);
+    }
+    n = system_servers(ss, lens, MW_DNS_NS_MAX);
+    if (n == 0)
+        return MW_ERR_NOTFOUND;
+    for (i = 0; i < n; i++) {
+        char addr[MW_DNS_ADDR_MAX];
+        void *src;
+        int af;
+        int w;
+
+        if (same_addr_text(&ss[i], exclude_addr))
+            continue;
+        if (ss[i].ss_family == AF_INET) {
+            struct sockaddr_in *v4 = (struct sockaddr_in *)&ss[i];
+
+            src = &v4->sin_addr;
+            af = AF_INET;
+        } else if (ss[i].ss_family == AF_INET6) {
+            struct sockaddr_in6 *v6 = (struct sockaddr_in6 *)&ss[i];
+
+            src = &v6->sin6_addr;
+            af = AF_INET6;
+        } else {
+            continue;
+        }
+        if (!inet_ntop(af, src, addr, sizeof addr))
+            continue;
+        w = snprintf(buf + used, sizeof buf - used, "nameserver %s\n", addr);
+        if (w < 0 || (size_t)w >= sizeof buf - used)
+            return MW_ERR_RANGE;
+        used += (size_t)w;
+    }
+    if (used == 0)
+        return MW_ERR_NOTFOUND;
+    for (attempt = 0; attempt < 64; attempt++) {
+        unsigned long long nonce = 0;
+        ssize_t got = getrandom(&nonce, sizeof nonce, 0);
+        int ntmp;
+
+        if (got != (ssize_t)sizeof nonce)
+            nonce = ((unsigned long long)getpid() << 32) ^
+                    (unsigned long long)attempt ^ (unsigned long long)(size_t)buf;
+        nonce ^= (unsigned long long)attempt * 0x9e3779b97f4a7c15ULL;
+        ntmp = snprintf(tmp, sizeof tmp, ".%s.tmp.%016llx",
+                        MW_DNS_SNAPSHOT_FILE, nonce);
+        if (ntmp < 0 || (size_t)ntmp >= sizeof tmp)
+            return MW_ERR_RANGE;
+        fd = openat(dir_fd, tmp,
+                    O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW,
+                    0600);
+        if (fd >= 0)
+            break;
+        if (errno != EEXIST)
+            return MW_ERR_IO;
+    }
+    if (fd < 0)
+        return MW_ERR_IO;
+    {
+        int ok = 1;
+        size_t off = 0;
+
+        if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) ||
+            (st.st_uid != 0 && st.st_uid != geteuid()) || st.st_nlink != 1)
+            ok = 0;
+        while (ok && off < used) {
+            ssize_t w = write(fd, buf + off, used - off);
+
+            if (w < 0 && errno == EINTR)
+                continue;
+            if (w <= 0)
+                ok = 0;
+            else
+                off += (size_t)w;
+        }
+        if (ok && fchmod(fd, 0600) != 0)
+            ok = 0;
+        if (ok && fsync(fd) != 0)
+            ok = 0;
+        saved = errno;
+        if (close(fd) != 0) {
+            if (ok)
+                saved = errno;
+            ok = 0;
+        }
+        if (!ok) {
+            (void)unlinkat(dir_fd, tmp, 0);
+            errno = saved;
+            return MW_ERR_IO;
+        }
+    }
+    if (renameat(dir_fd, tmp, dir_fd, MW_DNS_SNAPSHOT_FILE) != 0) {
+        (void)unlinkat(dir_fd, tmp, 0);
+        return MW_ERR_IO;
+    }
+    return fsync(dir_fd) == 0 ? MW_OK : MW_ERR_DURABILITY;
+}
+
+void mw_dns_query_remove_snapshot(int dir_fd)
+{
+    if (dir_fd >= 0)
+        (void)unlinkat(dir_fd, MW_DNS_SNAPSHOT_FILE, 0);
 }
 
 static mw_err query_one(const struct sockaddr *ns, socklen_t nslen,

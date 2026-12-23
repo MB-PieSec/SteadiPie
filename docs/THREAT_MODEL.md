@@ -106,7 +106,9 @@ public IP. It does not change the IP; it aligns everything around it.
   tunnel interfaces (IPv6 over the tunnel only when `ipv6_allow_tunnel` is
   enabled), plus optional LAN ranges and a final IPv6 drop; DNS-takeover
   udp/tcp 53/853 drops come before compiled user cgroup rules, so a `direct`
-  cgroup accept cannot bypass them. Only `PAUSED_BY_USER` and disabled states
+  cgroup accept cannot bypass them; the live-ruleset truth parser records the
+  all-four-drop-line fact and reports a mismatch if they disappear or appear
+  unexpectedly. Only `PAUSED_BY_USER` and disabled states
   clear the product table while running; a clean stop also clears it unless
   `ks_block_on_stop` (D8) is enabled, while a crash (`kill -9`) or systemd
   `restart` leaves the installed baseline or blocked ruleset in place; under
@@ -188,7 +190,16 @@ public IP. It does not change the IP; it aligns everything around it.
   target is restored, the backup is unlinked, then the directory is fsynced;
   if that directory `fsync` fails after the unlink, the backup is recreated
   from retained state and `MW_ERR_IO` is returned so it remains for a retry.
-  The backup contains the nameservers that were configured, not secrets, but
+  Startup also recovers a crash-left backup before DoT hostname resolution,
+  snapshots endpoint nameservers into `/run/<slug>/dns-upstreams` (0600
+  regular file, excluding the forwarder's own listen address, file+dir
+  fsynced; reads also validate the directory and file fd via `O_NOFOLLOW`/
+  owner/type/link/mode/size) and restores leftover per-link resolved state
+  before taking a new snapshot; missing usable nameservers fail the snapshot
+  takeover attempt instead of falling back to the local listener. Early
+  recovery failures set per-backend error state and surface in status/
+  dns-settings/selftest instead of reporting DNS off/ok. The backup contains the
+  nameservers that were configured, not secrets, but
   it does confirm what DNS was in use; `mw_rc_recover`/`dns-restore` creates
   or opens the product lock file (and a missing 0755 runtime directory) and
   holds it for the recovery, fails closed with `MW_ERR_IO` if the runtime
@@ -206,7 +217,8 @@ public IP. It does not change the IP; it aligns everything around it.
 - NetworkManager suppression uses one drop-in plus `nmcli general reload`,
   never a shell; a capture/write/reload failure attempts to put the original
   back, and if that rollback fails it retains the captured state and backup.
-  Missing NetworkManager (absent `nmcli`, exec exit 127) or a missing drop-in
+  Missing NetworkManager (absent `nmcli`, exec exit 127, or `nmcli` exit 8 for
+  "NetworkManager is not running") or a missing drop-in
   parent directory returns `MW_ERR_NOTFOUND` and is reported as cleanly
   skipped (`nm_state=4`) rather than an error; a present `nmcli` that refuses
   reload returns `MW_ERR_IO` and is an error/partial takeover (`nm_state=2`),
@@ -219,17 +231,28 @@ public IP. It does not change the IP; it aligns everything around it.
   reload first and clears the marker only after it succeeds; the restored
   drop-in backup is not the reload retry handle.
   The resolved takeover (M4.2b) runs `resolvectl` with an argument vector
-  (never a shell) and reads nothing from its output. It changes transient
-  per-link DNS on default-route interfaces only, puts it back with
-  `resolvectl revert`, and re-applies on link/route events, except that
-  re-apply is skipped while a revert retry is pending. At
-  `MW_RESOLVED_MAX_LINKS`, an unknown link is left untouched rather than
-  changed without revert state; every link modified by apply is represented
-  in the revert state (`mw_resolved_link_count` reports the retained count). A
-  link whose `resolvectl revert` fails stays in the revert set for a later
-  retry rather than being treated as inactive. It cannot stop a manager from
-  re-applying its own DNS afterwards (M4.2c), and a resolvectl that hangs
-  would stall the daemon, so there is no timeout yet.
+  (never a shell). It changes transient per-link DNS on default-route
+  interfaces and universe/link-scope unicast policy-route interfaces only. A
+  truncated or `NLM_F_DUMP_INTR`-interrupted rtnetlink dump fails partial
+  rather than claiming a complete takeover. Before
+  overriding a link it reads the existing list with `resolvectl dns <link>`,
+  accepting only the fixed `Link N (<name>): server ...` token shape (matching
+  interface name, bounded count/length); unexpected output or an unknown link
+  is skipped, never guessed. The original list is persisted before each change
+  in `/run/<slug>/resolved-dns` (root/euid `0600` regular single-link file
+  under the validated runtime directory, temp+rename+fsync), and the undo is
+  `resolvectl dns <link> <saved servers...>` or `resolvectl dns <link> ""` for
+  an empty list, not `resolvectl revert` (which would erase VPN runtime DNS
+  and domain/default-route settings). The state file is loaded and restored at
+  startup before new takeover work, removed after a clean restore, and fails
+  closed if malformed. At `MW_RESOLVED_MAX_LINKS`, an unknown link is left
+  untouched; every changed link is represented in the restore state
+  (`mw_resolved_link_count` reports the retained count), re-applies happen on
+  link/route events except while a restore retry is pending, and a failed
+  restore keeps the link for retry. A vanished interface is dropped instead of
+  wedging retries. It cannot stop a manager from re-applying its own DNS
+  afterwards (M4.2c), and a resolvectl that hangs would stall the daemon, so
+  there is no timeout yet.
 - Runtime DNS changes (`set-dns`) are transactional at the daemon level.
   Requested/persisted fields and the active listener snapshot are separate:
   an active snapshot is recorded only when the listener opens, and rollback

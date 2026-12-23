@@ -1434,6 +1434,26 @@ static void test_recovery_lock_fail_closed(void)
 #undef PREPARE_TAKEOVER
 }
 
+static void test_has_backup(void)
+{
+    char path[300], backup[400];
+    int present = 99;
+
+    path_of(path, sizeof path, "hasbackup.conf");
+    backup_name(backup, sizeof backup, path);
+    (void)unlink(path);
+    (void)unlink(backup);
+    MW_CHECK(mw_rc_has_backup(path, &present) == MW_OK && present == 0);
+    MW_CHECK(write_text(backup, "backup", 0600) == MW_OK);
+    present = 99;
+    MW_CHECK(mw_rc_has_backup(path, &present) == MW_OK && present == 1);
+    (void)unlink(backup);
+    MW_CHECK(mw_rc_has_backup("no-such-parent-dir-xyz/resolv.conf", &present) ==
+             MW_ERR_NOTFOUND);
+    MW_CHECK(mw_rc_has_backup(NULL, &present) == MW_ERR_INVALID);
+    MW_CHECK(mw_rc_has_backup(path, NULL) == MW_ERR_INVALID);
+}
+
 int main(int argc, char **argv)
 {
     char tmpl[] = "/tmp/mw-rc-XXXXXX";
@@ -1456,6 +1476,7 @@ int main(int argc, char **argv)
     test_invalid_backup_metadata();
     test_cleanup_failures();
     test_recover_api();
+    test_has_backup();
     test_crafted_backup_headers();
     test_swaps_hardlinks_and_temps();
     test_fsync_failure_after_unlink();

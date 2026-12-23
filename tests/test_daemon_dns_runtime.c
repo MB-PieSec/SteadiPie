@@ -10,6 +10,7 @@
 #include "mw_test.h"
 #include "test_sandbox.h"
 #include <mw/branding.h>
+#include <mw/dnsquery.h>
 #include <mw/ipc.h>
 #include <mw/json.h>
 #include <arpa/inet.h>
@@ -300,12 +301,18 @@ static int write_fake_cli(const char *path, const char *log_path,
 
     if (fail_path)
         n = snprintf(script, sizeof script,
-                     "#!/bin/sh\nprintf '%%s\\n' \"$*\" >> '%s'\n"
+                     "#!/bin/sh\n"
+                     "if [ \"$1\" = dns ] && [ \"$#\" -eq 2 ]; then "
+                     "printf 'Link 1 (%%s):\\n' \"$2\"; exit 0; fi\n"
+                     "printf '%%s\\n' \"$*\" >> '%s'\n"
                      "[ -f '%s' ] && exit 1\nexit 0\n",
                      log_path, fail_path);
     else
         n = snprintf(script, sizeof script,
-                     "#!/bin/sh\nprintf '%%s\\n' \"$*\" >> '%s'\nexit 0\n",
+                     "#!/bin/sh\n"
+                     "if [ \"$1\" = dns ] && [ \"$#\" -eq 2 ]; then "
+                     "printf 'Link 1 (%%s):\\n' \"$2\"; exit 0; fi\n"
+                     "printf '%%s\\n' \"$*\" >> '%s'\nexit 0\n",
                      log_path);
     if (n <= 0 || (size_t)n >= sizeof script)
         return 0;
@@ -406,6 +413,17 @@ int main(int argc, char **argv)
     MW_CHECK(file_contains(resolv_path, "nameserver 127.0.0.1"));
     MW_CHECK(!file_contains(resolv_path, "192.0.2.53"));
     MW_CHECK(access(resolv_backup, F_OK) == 0);
+    MW_CHECK(access("/run/" MW_PRODUCT_SLUG "/" MW_DNS_SNAPSHOT_FILE,
+                     F_OK) == 0);
+    {
+        char snapbuf[1024];
+        long snap_len = read_file("/run/" MW_PRODUCT_SLUG "/" MW_DNS_SNAPSHOT_FILE,
+                                  snapbuf, sizeof snapbuf);
+
+        MW_CHECK(snap_len > 0 && strstr(snapbuf, "nameserver ") != NULL);
+        MW_CHECK(snap_len >= 0 &&
+                 strstr(snapbuf, "nameserver 127.0.0.1\n") == NULL);
+    }
     MW_CHECK(file_contains(nm_path, "dns=none"));
     MW_CHECK(access(nm_backup, F_OK) == 0);
     MW_CHECK(file_contains(nmcli_log, "general reload"));
@@ -437,6 +455,8 @@ int main(int argc, char **argv)
     MW_CHECK(file_contains(resolv_path, "192.0.2.53"));
     MW_CHECK(!file_contains(resolv_path, "DNS takeover"));
     MW_CHECK(access(resolv_backup, F_OK) != 0);
+    MW_CHECK(access("/run/" MW_PRODUCT_SLUG "/" MW_DNS_SNAPSHOT_FILE,
+                     F_OK) != 0);
     MW_CHECK(file_contains(nm_path, "original nm"));
     MW_CHECK(!file_contains(nm_path, "dns=none"));
     MW_CHECK(access(nm_backup, F_OK) != 0);

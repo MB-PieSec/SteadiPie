@@ -123,17 +123,23 @@ For a custom `--resolvconf PATH` run, pass that path:
 prints usage and exits 0.)
 
 The same command is the recovery path for a retained backup after a failed
-shutdown restore. `resolv.conf` is never restored through a symlink or a
-swapped path. If the daemon reports `restore_pending`/`partial`/
+shutdown restore. A daemon startup also recovers a crash-left `resolv.conf`
+backup and any saved systemd-resolved per-link DNS before opening DoT hostnames
+or starting a new takeover. `resolv.conf` is never restored through a symlink
+or a swapped path. If the daemon reports `restore_pending`/`partial`/
 `rollback_failed`, do not simply restart it first: with persisted
 `dns_takeover=1`, restarting re-applies takeover immediately. First run
 `steadipiectl dns-restore` while the daemon is stopped/not holding the lock,
 then disable takeover in the UI or retry `set-dns` to clear the requested
 takeover and restore the remaining backends, and only then restart if still
 needed. NetworkManager drop-ins and systemd-resolved per-link DNS are restored
-separately by the daemon; a durable NetworkManager reload-pending marker is
-retried on the next apply/restore, and the event log shows the exact component
-error. If `dns-restore` fails with `MW_ERR_IO` before touching the file, check
+separately by the daemon. Per-link DNS lists saved before takeover live in
+`/run/steadipie/resolved-dns` (`0600`) and are restored on the next daemon
+start or clean `set-dns` disable; with no daemon running,
+`systemctl restart systemd-resolved` clears transient per-link settings. A
+durable NetworkManager reload-pending marker is retried on the next
+apply/restore, and the event log shows the exact component error. If
+`dns-restore` fails with `MW_ERR_IO` before touching the file, check
 the `/run/steadipie` directory and `daemon.lock` ownership/mode/permissions
 (run as root); the recovery refuses to modify resolver state without the
 product lock.

@@ -530,6 +530,7 @@ mw_err mw_nft_parse_live(const char *text, mw_nft_live *out)
     const char *p;
     int found_header = 0, found_chain = 0, found_policy = 0, malformed = 0;
     int lan_v4 = 0, lan_v6 = 0;
+    unsigned dns_drops = 0;
 
     if (!text || !out)
         return MW_ERR_INVALID;
@@ -569,6 +570,22 @@ mw_err mw_nft_parse_live(const char *text, mw_nft_live *out)
         }
         if (nft_line_is(s, len, lan6)) {
             lan_v6 = 1;
+            continue;
+        }
+        if (nft_line_is(s, len, "udp dport 53 drop")) {
+            dns_drops |= 1u;
+            continue;
+        }
+        if (nft_line_is(s, len, "tcp dport 53 drop")) {
+            dns_drops |= 2u;
+            continue;
+        }
+        if (nft_line_is(s, len, "udp dport 853 drop")) {
+            dns_drops |= 4u;
+            continue;
+        }
+        if (nft_line_is(s, len, "tcp dport 853 drop")) {
+            dns_drops |= 8u;
             continue;
         }
         if (nft_line_starts(s, len, "oifname { ")) {
@@ -616,11 +633,13 @@ mw_err mw_nft_parse_live(const char *text, mw_nft_live *out)
                 malformed = 1;
             continue;
         }
-        /* Anything else (hook/policy, mark accept, DNS-takeover drops,
-         * tunnel oifname accepts, trailing ipv6 drop, braces) is
-         * boilerplate this parser does not need to understand. */
+        /* Anything else (hook/policy, mark accept, tunnel oifname accepts,
+         * trailing ipv6 drop, braces) is boilerplate this parser does not
+         * need to understand. */
     }
 
+    if (dns_drops != 0 && dns_drops != 15u)
+        malformed = 1;
     if (malformed || !found_header || !found_chain || !found_policy ||
         lan_v4 != lan_v6) {
         memset(out, 0, sizeof *out);
@@ -629,6 +648,7 @@ mw_err mw_nft_parse_live(const char *text, mw_nft_live *out)
     }
     out->parsed = 1;
     out->allow_lan = lan_v4 && lan_v6;
+    out->dns_takeover = dns_drops == 15u;
     return MW_OK;
 }
 

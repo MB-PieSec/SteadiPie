@@ -125,7 +125,7 @@ static void wait_ms(long ms)
         ;
 }
 
-static int tcp_dns_server(int slow)
+static int tcp_dns_server(int slow, const char *bind_addr)
 {
     int s = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
     struct sockaddr_in sa;
@@ -143,7 +143,8 @@ static int tcp_dns_server(int slow)
     (void)setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
     memset(&sa, 0, sizeof sa);
     sa.sin_family = AF_INET;
-    sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (inet_pton(AF_INET, bind_addr, &sa.sin_addr) != 1)
+        return 1;
     sa.sin_port = htons(53);
     if (bind(s, (struct sockaddr *)&sa, sizeof sa) != 0 || listen(s, 4) != 0)
         return 1;
@@ -205,11 +206,12 @@ static unsigned long long mono_ms(void)
            (unsigned long long)ts.tv_nsec / 1000000ULL;
 }
 
-static int query_child(const char *fakeetc, const char *fakerun, int slow)
+static int query_child(const char *fakeetc, const char *fakerun, int mode)
 {
     char map[64];
     uid_t uid = getuid();
     gid_t gid = getgid();
+    int snapshot = mode == 2;
     int n;
     int s;
     struct ifreq req;
@@ -252,11 +254,190 @@ static int query_child(const char *fakeetc, const char *fakerun, int slow)
         return 1;
     }
     (void)close(s);
+    if (snapshot) {
+        int dfd = open("/run/steadipie",
+                       O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+
+        if (dfd < 0) {
+            fprintf(stderr, "dnsquery: open /run/steadipie failed\n");
+            return 1;
+        }
+        rc = mw_dns_query_save_snapshot(dfd, "127.0.0.1");
+        (void)close(dfd);
+        if (rc != MW_OK ||
+            access("/run/steadipie/dns-upstreams", F_OK) != 0) {
+            fprintf(stderr, "dnsquery: snapshot save failed rc=%d\n",
+                    (int)rc);
+            return 1;
+        }
+        {
+            char snap[512];
+            int sfd = open("/run/steadipie/dns-upstreams", O_RDONLY);
+            ssize_t slen;
+
+            if (sfd < 0)
+                return 1;
+            slen = read(sfd, snap, sizeof snap - 1);
+            (void)close(sfd);
+            if (slen <= 0)
+                return 1;
+            snap[slen] = '\0';
+            /* The forwarder's own address is excluded; the real upstream is
+             * kept even though the later system files point at dead servers. */
+            if (strstr(snap, "nameserver 127.0.0.1\n") != NULL ||
+                strstr(snap, "nameserver 127.0.0.2\n") == NULL) {
+                fprintf(stderr, "dnsquery: snapshot content wrong: %s\n",
+                        snap);
+                return 1;
+            }
+        }
+        /* Point both live files at an unreachable server; the query must
+         * still use the saved snapshot. */
+        if (!write_text_file("/etc/resolv.conf",
+                             "nameserver 192.0.2.53\n") ||
+            !write_text_file("/run/systemd/resolve/resolv.conf",
+                             "nameserver 192.0.2.53\n"))
+            return 1;
+    }
+    if (mode == 3) {
+        char snap[512];
+        int dfd;
+        int sfd;
+        ssize_t slen;
+
+        dfd = open("/run/steadipie", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        if (dfd < 0)
+            return 1;
+        if (!write_text_file("/run/systemd/resolve/resolv.conf",
+                             "nameserver 198.51.100.53\n") ||
+            !write_text_file("/etc/resolv.conf",
+                             "nameserver 192.0.2.53\n"))
+            return 1;
+        if (mw_dns_query_save_snapshot(dfd, NULL) != MW_OK)
+            return 1;
+        if (!write_text_file("/run/systemd/resolve/resolv.conf",
+                             "nameserver 203.0.113.53\n") ||
+            !write_text_file("/etc/resolv.conf",
+                             "nameserver 203.0.113.53\n"))
+            return 1;
+        /* Existing valid snapshot is kept, even against changed system files. */
+        if (mw_dns_query_save_snapshot(dfd, "203.0.113.53") != MW_OK)
+            return 1;
+        sfd = open("/run/steadipie/dns-upstreams", O_RDONLY);
+        if (sfd < 0)
+            return 1;
+        slen = read(sfd, snap, sizeof snap - 1);
+        (void)close(sfd);
+        if (slen <= 0)
+            return 1;
+        snap[slen] = '\0';
+        if (strstr(snap, "192.0.2.53") == NULL ||
+            strstr(snap, "203.0.113.53") != NULL)
+            return 1;
+        /* No usable server once the forwarder's address is excluded. */
+        if (unlink("/run/steadipie/dns-upstreams") != 0 ||
+            !write_text_file("/run/systemd/resolve/resolv.conf",
+                             "nameserver 127.0.0.1\n") ||
+            !write_text_file("/etc/resolv.conf",
+                             "nameserver 127.0.0.1\n"))
+            return 1;
+        if (mw_dns_query_save_snapshot(dfd, "127.0.0.1") !=
+                MW_ERR_NOTFOUND ||
+            access("/run/steadipie/dns-upstreams", F_OK) == 0)
+            return 1;
+        /* A malformed existing snapshot is replaced, not trusted forever. */
+        if (!write_text_file("/run/steadipie/dns-upstreams", "junk\n") ||
+            !write_text_file("/run/systemd/resolve/resolv.conf",
+                             "nameserver 192.0.2.53\n") ||
+            !write_text_file("/etc/resolv.conf",
+                             "nameserver 192.0.2.53\n"))
+            return 1;
+        if (mw_dns_query_save_snapshot(dfd, NULL) != MW_OK)
+            return 1;
+        sfd = open("/run/steadipie/dns-upstreams", O_RDONLY);
+        if (sfd < 0)
+            return 1;
+        slen = read(sfd, snap, sizeof snap - 1);
+        (void)close(sfd);
+        if (slen <= 0)
+            return 1;
+        snap[slen] = '\0';
+        if (strstr(snap, "192.0.2.53") == NULL ||
+            strstr(snap, "junk") != NULL)
+            return 1;
+        /* An oversized existing snapshot is replaced rather than trusted by
+         * its first bytes. */
+        if (unlink("/run/steadipie/dns-upstreams") != 0)
+            return 1;
+        {
+            char big[600];
+            FILE *bf;
+
+            memset(big, 'x', sizeof big);
+            memcpy(big, "nameserver 127.0.0.2\n", 22);
+            big[sizeof big - 1] = '\n';
+            bf = fopen("/run/steadipie/dns-upstreams", "w");
+            if (!bf)
+                return 1;
+            if (fwrite(big, 1, sizeof big, bf) != sizeof big ||
+                fclose(bf) != 0 ||
+                chmod("/run/steadipie/dns-upstreams", 0600) != 0)
+                return 1;
+        }
+        if (mw_dns_query_save_snapshot(dfd, NULL) != MW_OK)
+            return 1;
+        sfd = open("/run/steadipie/dns-upstreams", O_RDONLY);
+        if (sfd < 0)
+            return 1;
+        slen = read(sfd, snap, sizeof snap - 1);
+        (void)close(sfd);
+        if (slen <= 0)
+            return 1;
+        snap[slen] = '\0';
+        if (strstr(snap, "192.0.2.53") == NULL ||
+            strstr(snap, "127.0.0.2") != NULL)
+            return 1;
+        (void)unlink("/run/steadipie/dns-upstreams");
+        (void)close(dfd);
+        return 0;
+    }
+    if (mode >= 4 && mode <= 6) {
+        const char *snap = "/run/steadipie/dns-upstreams";
+        const char *target = "/run/steadipie/target";
+
+        (void)unlink(snap);
+        (void)unlink(target);
+        if (mode == 4) {
+            if (!write_text_file(target, "nameserver 127.0.0.2\n") ||
+                chmod(target, 0600) != 0 || symlink(target, snap) != 0)
+                return 1;
+        } else if (mode == 5) {
+            char big[640];
+            FILE *bf;
+
+            memset(big, 'x', sizeof big);
+            memcpy(big, "nameserver 127.0.0.2\n", 22);
+            big[sizeof big - 1] = '\n';
+            bf = fopen(snap, "w");
+            if (!bf)
+                return 1;
+            if (fwrite(big, 1, sizeof big, bf) != sizeof big ||
+                fclose(bf) != 0 || chmod(snap, 0600) != 0)
+                return 1;
+        } else {
+            /* Valid content but wrong (0644) permissions. */
+            if (!write_text_file(snap, "nameserver 127.0.0.2\n") ||
+                chmod(snap, 0644) != 0)
+                return 1;
+        }
+    }
     pid = fork();
     if (pid == 0)
-        _exit(tcp_dns_server(slow));
+        _exit(tcp_dns_server(mode == 1,
+                             mode == 2 ? "127.0.0.2" : "127.0.0.1"));
     if (pid < 0)
         return 1;
+    wait_ms(150);
     wait_ms(150);
     start = mono_ms();
     rc = mw_dns_query("a.test", addrs, MW_DNS_MAX_ADDRS, &count);
@@ -264,7 +445,7 @@ static int query_child(const char *fakeetc, const char *fakerun, int slow)
     (void)kill(pid, SIGTERM);
     while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
         ;
-    if (slow) {
+    if (mode == 1) {
         if (rc == MW_OK || elapsed >= 5000) {
             fprintf(stderr, "dnsquery: slow tcp query rc=%d elapsed=%llu\n",
                     (int)rc, elapsed);
@@ -277,16 +458,28 @@ static int query_child(const char *fakeetc, const char *fakerun, int slow)
                 (int)rc, count, count ? addrs[0] : "(none)");
         return 1;
     }
+    if (mode >= 4 && mode <= 6) {
+        (void)unlink("/run/steadipie/dns-upstreams");
+        (void)unlink("/run/steadipie/target");
+    }
     return 0;
 }
 
-static void test_tcp_query(int slow)
+static void test_tcp_query(int mode)
 {
     char tmpl[] = MW_TEST_TMP_DIR "/dnsquery-XXXXXX";
     char fakeetc[PATH_MAX], fakerun[PATH_MAX], resolv[PATH_MAX + 64];
+    char snapdir[PATH_MAX + 64], sysdir[PATH_MAX + 64];
+    char sysdir2[PATH_MAX + 64], sysresolv[PATH_MAX + 96];
     pid_t pid;
     int status = 0;
-    const char *label = slow ? "slow timeout" : "success";
+    const char *label = mode == 1 ? "slow timeout" :
+                        mode == 2 ? "snapshot override" :
+                        mode == 3 ? "snapshot lifecycle" :
+                        mode == 4 ? "symlink snapshot rejected" :
+                        mode == 5 ? "oversized snapshot rejected" :
+                        mode == 6 ? "wrong-mode snapshot rejected" :
+                                    "success";
 
     if (!mkdtemp(tmpl)) {
         fprintf(stderr, "dnsquery: cannot create temp dir\n");
@@ -296,15 +489,48 @@ static void test_tcp_query(int slow)
     (void)snprintf(fakeetc, sizeof fakeetc, "%s/etc", tmpl);
     (void)snprintf(fakerun, sizeof fakerun, "%s/run", tmpl);
     (void)snprintf(resolv, sizeof resolv, "%s/resolv.conf", fakeetc);
-    if (mkdir(fakeetc, 0700) != 0 || mkdir(fakerun, 0700) != 0 ||
-        !write_text_file(resolv, "nameserver 127.0.0.1\n")) {
+    if (mkdir(fakeetc, 0700) != 0 || mkdir(fakerun, 0700) != 0) {
+        fprintf(stderr, "dnsquery: cannot prepare temp dirs\n");
+        mw_test_failures++;
+        return;
+    }
+    if (mode >= 2) {
+        (void)snprintf(snapdir, sizeof snapdir, "%s/steadipie", fakerun);
+        (void)snprintf(sysdir, sizeof sysdir, "%s/systemd", fakerun);
+        (void)snprintf(sysdir2, sizeof sysdir2, "%s/systemd/resolve",
+                       fakerun);
+        (void)snprintf(sysresolv, sizeof sysresolv,
+                       "%s/systemd/resolve/resolv.conf", fakerun);
+        if (mkdir(snapdir, 0700) != 0 || mkdir(sysdir, 0700) != 0 ||
+            mkdir(sysdir2, 0700) != 0) {
+            fprintf(stderr, "dnsquery: cannot prepare snapshot dirs\n");
+            mw_test_failures++;
+            return;
+        }
+        if (mode == 2) {
+            if (!write_text_file(sysresolv,
+                                 "nameserver 127.0.0.1\nnameserver 127.0.0.2\n") ||
+                !write_text_file(resolv, "nameserver 127.0.0.3\n")) {
+                fprintf(stderr, "dnsquery: cannot prepare snapshot input\n");
+                mw_test_failures++;
+                return;
+            }
+        } else if (!write_text_file(sysresolv,
+                                    "nameserver 127.0.0.1\n") ||
+                   !write_text_file(resolv,
+                                    "nameserver 127.0.0.1\n")) {
+            fprintf(stderr, "dnsquery: cannot prepare fallback input\n");
+            mw_test_failures++;
+            return;
+        }
+    } else if (!write_text_file(resolv, "nameserver 127.0.0.1\n")) {
         fprintf(stderr, "dnsquery: cannot prepare temp resolv.conf\n");
         mw_test_failures++;
         return;
     }
     pid = fork();
     if (pid == 0)
-        _exit(query_child(fakeetc, fakerun, slow));
+        _exit(query_child(fakeetc, fakerun, mode));
     MW_CHECK(pid > 0);
     if (pid > 0) {
         while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
@@ -316,6 +542,12 @@ static void test_tcp_query(int slow)
             MW_CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
     }
     (void)unlink(resolv);
+    if (mode >= 2) {
+        (void)unlink(sysresolv);
+        (void)rmdir(sysdir2);
+        (void)rmdir(sysdir);
+        (void)rmdir(snapdir);
+    }
     (void)rmdir(fakeetc);
     (void)rmdir(fakerun);
     (void)rmdir(tmpl);
@@ -424,5 +656,10 @@ int main(void)
 
     test_tcp_query(0);
     test_tcp_query(1);
+    test_tcp_query(2);
+    test_tcp_query(3);
+    test_tcp_query(4);
+    test_tcp_query(5);
+    test_tcp_query(6);
     return mw_test_failures ? 1 : 0;
 }

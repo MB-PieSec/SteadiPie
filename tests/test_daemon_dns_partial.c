@@ -164,14 +164,20 @@ static int write_fake_cli(const char *path, const char *log_path,
 
     if (with_counter) {
         pos = snprintf(script, sizeof script,
-                       "#!/bin/sh\nprintf '%%s\\n' \"$*\" >> '%s'\n"
+                       "#!/bin/sh\n"
+                       "if [ \"$1\" = dns ] && [ \"$#\" -eq 2 ]; then "
+                       "printf 'Link 1 (%%s):\\n' \"$2\"; exit 0; fi\n"
+                       "printf '%%s\\n' \"$*\" >> '%s'\n"
                        "c=0\n[ -r '%s' ] && read c < '%s'\n"
                        "c=$((c + 1))\necho \"$c\" > '%s'\n"
                        "case \"$c\" in\n",
                        log_path, counter_path, counter_path, counter_path);
     } else {
         pos = snprintf(script, sizeof script,
-                       "#!/bin/sh\nprintf '%%s\\n' \"$*\" >> '%s'\n"
+                       "#!/bin/sh\n"
+                       "if [ \"$1\" = dns ] && [ \"$#\" -eq 2 ]; then "
+                       "printf 'Link 1 (%%s):\\n' \"$2\"; exit 0; fi\n"
+                       "printf '%%s\\n' \"$*\" >> '%s'\n"
                        "exit 0\n",
                        log_path);
     }
@@ -954,7 +960,7 @@ static void test_daemon_resolved_retry(void)
     MW_CHECK(get_uint(&reply, "takeover_active", 0));
     MW_CHECK_STR(mw_json_str(&reply, "takeover_state"), "ok");
     MW_CHECK_STR(mw_json_str(&reply, "last_error"), "");
-    MW_CHECK(file_contains(p.logcli, "revert mwtest0"));
+    MW_CHECK(file_contains(p.logcli, "dns mwtest0 \n"));
     MW_CHECK(stop_daemon(pid));
     (void)run_ip(del_route);
     (void)run_ip(del_link);
@@ -1172,7 +1178,10 @@ static void test_daemon_resolved_apply_error(void)
     setup_env(p.bin);
     MW_CHECK(write_fake_cli(p.nmcli, p.logcli, NULL, NULL, 0));
     n = snprintf(script, sizeof script,
-                 "#!/bin/sh\nprintf '%%s\\n' \"$*\" >> '%s'\n"
+                 "#!/bin/sh\n"
+                 "if [ \"$1\" = dns ] && [ \"$#\" -eq 2 ]; then "
+                 "printf 'Link 1 (%%s):\\n' \"$2\"; exit 0; fi\n"
+                 "printf '%%s\\n' \"$*\" >> '%s'\n"
                  "[ -f '%s' ] && exit 1\nexit 0\n",
                  p.logcli, failfile);
     MW_CHECK(n > 0 && (size_t)n < sizeof script);
