@@ -264,6 +264,63 @@ mw_err mw_nft_ruleset(const mw_nft_config *cfg, char *out, size_t cap)
 
 /* D5d-1 pure parser helpers (no I/O): see mw_nft_parse_live below. */
 
+static const char *const nft_tunnel_kind_names[] = {
+    "tun", "wireguard", "vti", "gre", "sit", "ip6tnl", "ipip"
+};
+
+static const char *const nft_tunnel_iface_names[] = {
+    "tun*", "wg*", "ppp*", "tap*", "ipsec*", "vti*", "gre*", "sit*",
+    "nordlynx*", "tailscale*", "utun*", "zt*"
+};
+
+/* Matches one generated `{ "a", "b", ... } accept` line against the expected
+ * unordered quoted-name set, rejecting missing/extra/duplicate members. */
+static int nft_quoted_set_matches(const char *s, size_t len,
+                                  const char *prefix, const char *suffix,
+                                  const char *const *names, size_t count)
+{
+    size_t plen = strlen(prefix);
+    size_t slen = strlen(suffix);
+    const char *cur;
+    const char *end;
+    unsigned seen = 0;
+
+    if (!s || !prefix || !suffix || !names || count == 0 || count >= 31 ||
+        len < plen + slen || memcmp(s, prefix, plen) != 0 ||
+        memcmp(s + len - slen, suffix, slen) != 0)
+        return 0;
+    cur = s + plen;
+    end = s + len - slen;
+    while (cur < end) {
+        const char *q;
+        size_t tlen;
+        size_t i;
+
+        if (*cur != '"')
+            return 0;
+        cur++;
+        q = memchr(cur, '"', (size_t)(end - cur));
+        if (!q)
+            return 0;
+        tlen = (size_t)(q - cur);
+        for (i = 0; i < count; i++) {
+            if (strlen(names[i]) == tlen &&
+                memcmp(names[i], cur, tlen) == 0)
+                break;
+        }
+        if (i == count || (seen & (1u << i)) != 0)
+            return 0;
+        seen |= 1u << i;
+        cur = q + 1;
+        if (cur == end)
+            break;
+        if ((size_t)(end - cur) < 2 || cur[0] != ',' || cur[1] != ' ')
+            return 0;
+        cur += 2;
+    }
+    return seen == ((1u << count) - 1u);
+}
+
 static void nft_line_trim(const char *s, size_t len, const char **out_s,
                           size_t *out_len)
 {
@@ -530,7 +587,15 @@ mw_err mw_nft_parse_live(const char *text, mw_nft_live *out)
     const char *p;
     int found_header = 0, found_chain = 0, found_policy = 0, malformed = 0;
     int lan_v4 = 0, lan_v6 = 0;
+    int v4_tunnel_kind = 0, v4_tunnel_name = 0;
+    int v6_tunnel_kind = 0, v6_tunnel_name = 0;
+    int ipv6_drop = 0;
     unsigned dns_drops = 0;
+    static const char v4kind_pre[] = "meta nfproto ipv4 meta oifkind { ";
+    static const char v4name_pre[] = "meta nfproto ipv4 oifname { ";
+    static const char v6kind_pre[] = "meta nfproto ipv6 meta oifkind { ";
+    static const char v6name_pre[] = "meta nfproto ipv6 oifname { ";
+    static const char set_suf[] = " } accept";
 
     if (!text || !out)
         return MW_ERR_INVALID;
@@ -588,6 +653,56 @@ mw_err mw_nft_parse_live(const char *text, mw_nft_live *out)
             dns_drops |= 8u;
             continue;
         }
+        if (nft_line_is(s, len, "meta nfproto ipv6 drop")) {
+            ipv6_drop = 1;
+            continue;
+        }
+        if (nft_line_starts(s, len, v4kind_pre)) {
+            if (nft_quoted_set_matches(s, len, v4kind_pre, set_suf,
+                                       nft_tunnel_kind_names,
+                                       sizeof nft_tunnel_kind_names /
+                                           sizeof nft_tunnel_kind_names[0]))
+                v4_tunnel_kind = 1;
+            else
+                malformed = 1;
+            continue;
+        }
+        if (nft_line_starts(s, len, v4name_pre)) {
+            if (nft_quoted_set_matches(s, len, v4name_pre, set_suf,
+                                       nft_tunnel_iface_names,
+                                       sizeof nft_tunnel_iface_names /
+                                           sizeof nft_tunnel_iface_names[0]))
+                v4_tunnel_name = 1;
+            else
+                malformed = 1;
+            continue;
+        }
+        if (nft_line_starts(s, len, v6kind_pre)) {
+            if (nft_quoted_set_matches(s, len, v6kind_pre, set_suf,
+                                       nft_tunnel_kind_names,
+                                       sizeof nft_tunnel_kind_names /
+                                           sizeof nft_tunnel_kind_names[0]))
+                v6_tunnel_kind = 1;
+            else
+                malformed = 1;
+            continue;
+        }
+        if (nft_line_starts(s, len, v6name_pre)) {
+            if (nft_quoted_set_matches(s, len, v6name_pre, set_suf,
+                                       nft_tunnel_iface_names,
+                                       sizeof nft_tunnel_iface_names /
+                                           sizeof nft_tunnel_iface_names[0]))
+                v6_tunnel_name = 1;
+            else
+                malformed = 1;
+            continue;
+        }
+        if (nft_line_starts(s, len, "meta nfproto ipv6 ") ||
+            nft_line_starts(s, len, "meta nfproto ipv4 meta ") ||
+            nft_line_starts(s, len, "meta nfproto ipv4 oifname ")) {
+            malformed = 1;
+            continue;
+        }
         if (nft_line_starts(s, len, "oifname { ")) {
             if (nft_parse_exempt(s, len, out) < 0)
                 malformed = 1;
@@ -640,6 +755,8 @@ mw_err mw_nft_parse_live(const char *text, mw_nft_live *out)
 
     if (dns_drops != 0 && dns_drops != 15u)
         malformed = 1;
+    if (v4_tunnel_kind != v4_tunnel_name || v6_tunnel_kind != v6_tunnel_name)
+        malformed = 1;
     if (malformed || !found_header || !found_chain || !found_policy ||
         lan_v4 != lan_v6) {
         memset(out, 0, sizeof *out);
@@ -649,6 +766,9 @@ mw_err mw_nft_parse_live(const char *text, mw_nft_live *out)
     out->parsed = 1;
     out->allow_lan = lan_v4 && lan_v6;
     out->dns_takeover = dns_drops == 15u;
+    out->ipv4_tunnel = v4_tunnel_kind && v4_tunnel_name;
+    out->ipv6_allow_tunnel = v6_tunnel_kind && v6_tunnel_name;
+    out->ipv6_drop = ipv6_drop;
     return MW_OK;
 }
 

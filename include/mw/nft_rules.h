@@ -86,6 +86,9 @@ typedef struct mw_nft_live {
     int parsed;
     int allow_lan;
     int dns_takeover; /* all four DNS-takeover drop lines are present */
+    int ipv4_tunnel; /* both IPv4 tunnel pass-through lines are present */
+    int ipv6_allow_tunnel; /* both IPv6 tunnel pass-through lines present */
+    int ipv6_drop; /* final blanket meta nfproto ipv6 drop is present */
     size_t exempt_count;
     char exempt[MW_NFT_MAX_EXEMPT][MW_NFT_IFNAME_MAX];
     size_t pin_count;
@@ -102,8 +105,9 @@ typedef struct mw_nft_live {
 
 /* Parses canonical `nft list table inet <slug>` output (or an equivalent
  * live-read backend's text) extracting only the exempt-interface set, pin
- * endpoints, LAN-accept presence, DNS-takeover drop presence -- the four
- * facts the D5d ruleset-truth check compares against mw_nft_config -- and
+ * endpoints, LAN-accept presence, DNS-takeover drop presence, IPv4/IPv6
+ * tunnel pass-through presence and the final IPv6 drop -- the facts the D5d
+ * ruleset-truth check compares against mw_nft_config/armed state -- and
  * (D5e-1) the embedded user cgroup block/direct statements, verbatim, for
  * the app-rules-truth check.
  * Pure function: no I/O, never executes anything. Recognizes exactly the
@@ -114,7 +118,8 @@ typedef struct mw_nft_live {
  * \"pattern\" drop"/"meta nfproto ipv4 socket cgroupv2 level N
  * \"pattern\" accept" statement shapes); any other line is skipped as
  * boilerplate it does not need to understand. A recognized-prefix line that
- * fails to parse cleanly, only a subset of the four DNS drop lines, an
+ * fails to parse cleanly, only a subset of the four DNS drop lines, only one
+ * of a tunnel oifkind/oifname pair, unrecognized IPv4/IPv6 tunnel lines, an
  * inconsistent single-sided LAN block (only the ipv4 or only the ipv6 LAN
  * line present), or a missing
  * "table inet <slug> {" / "chain output {" header line leaves

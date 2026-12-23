@@ -475,6 +475,9 @@ int main(void)
         MW_CHECK(live.pin_count == 0);
         MW_CHECK(live.allow_lan == 0);
         MW_CHECK(live.dns_takeover == 0);
+        MW_CHECK(live.ipv4_tunnel == 0);
+        MW_CHECK(live.ipv6_allow_tunnel == 0);
+        MW_CHECK(live.ipv6_drop == 1);
 
         /* Real canonical nft output prints the filter priority symbolically
          * ("priority filter"); that must parse identically to our renderer's
@@ -526,6 +529,9 @@ int main(void)
         MW_CHECK(live.pins[0].port == 51820);
         MW_CHECK_STR(live.pins[1].addr, "2001:db8::1");
         MW_CHECK(live.pins[1].port == 443);
+        MW_CHECK(live.ipv4_tunnel == 1);
+        MW_CHECK(live.ipv6_allow_tunnel == 0);
+        MW_CHECK(live.ipv6_drop == 1);
 
         /* The blocked ruleset renders the same three facts too. */
         MW_CHECK(mw_nft_ruleset(&lcfg, text, sizeof text) == MW_OK);
@@ -534,6 +540,9 @@ int main(void)
         MW_CHECK(live.allow_lan == 1);
         MW_CHECK(live.exempt_count == 2);
         MW_CHECK(live.pin_count == 2);
+        MW_CHECK(live.ipv4_tunnel == 0);
+        MW_CHECK(live.ipv6_allow_tunnel == 0);
+        MW_CHECK(live.ipv6_drop == 1);
 
         /* DNS-takeover drops are a ruleset fact; a partial set fails closed. */
         lcfg.dns_takeover = 1;
@@ -551,6 +560,132 @@ int main(void)
             MW_CHECK(live.parsed == 0);
         }
         lcfg.dns_takeover = 0;
+
+        /* IPv6 tunnel allowance and final IPv6 drop are ruleset facts too. */
+        lcfg.ipv6_allow_tunnel = 1;
+        MW_CHECK(mw_nft_ruleset_armed(&lcfg, "", text, sizeof text) == MW_OK);
+        MW_CHECK(mw_nft_parse_live(text, &live) == MW_OK);
+        MW_CHECK(live.parsed == 1);
+        MW_CHECK(live.ipv4_tunnel == 1);
+        MW_CHECK(live.ipv6_allow_tunnel == 1);
+        MW_CHECK(live.ipv6_drop == 1);
+        MW_CHECK(mw_nft_ruleset(&lcfg, text, sizeof text) == MW_OK);
+        MW_CHECK(mw_nft_parse_live(text, &live) == MW_OK);
+        MW_CHECK(live.parsed == 1);
+        MW_CHECK(live.ipv4_tunnel == 0);
+        MW_CHECK(live.ipv6_allow_tunnel == 1);
+        MW_CHECK(live.ipv6_drop == 1);
+        {
+            char *kind = strstr(text,
+                "        meta nfproto ipv6 meta oifkind { \"tun\", "
+                "\"wireguard\", \"vti\", \"gre\", \"sit\", "
+                "\"ip6tnl\", \"ipip\" } accept\n");
+
+            MW_CHECK(kind != NULL);
+            if (kind) {
+                char *rest = strchr(kind, '\n');
+
+                if (rest)
+                    memmove(kind, rest + 1, strlen(rest + 1) + 1);
+            }
+            MW_CHECK(mw_nft_parse_live(text, &live) == MW_OK);
+            MW_CHECK(live.parsed == 0); /* only one tunnel pair line */
+        }
+        MW_CHECK(mw_nft_ruleset(&lcfg, text, sizeof text) == MW_OK);
+        {
+            char *drop = strstr(text, "        meta nfproto ipv6 drop\n");
+
+            MW_CHECK(drop != NULL);
+            if (drop)
+                *drop = '\0';
+            MW_CHECK(mw_nft_parse_live(text, &live) == MW_OK);
+            MW_CHECK(live.parsed == 1);
+            MW_CHECK(live.ipv6_drop == 0);
+        }
+        lcfg.ipv6_allow_tunnel = 0;
+
+        /* Canonical nft output may reorder set members; the matcher compares
+         * sets unordered and rejects extra/duplicate/wrong members. */
+        MW_CHECK(mw_nft_parse_live(
+                     "table inet " MW_PRODUCT_SLUG " {\n"
+                     "    chain output {\n"
+                     "        type filter hook output priority filter;"
+                     " policy drop;\n"
+                     "        oifname \"lo\" accept\n"
+                     "        ip daddr 127.0.0.0/8 accept\n"
+                     "        ip6 daddr ::1 accept\n"
+                     "        meta nfproto ipv4 meta oifkind { \"gre\", "
+                     "\"tun\", \"wireguard\", \"vti\", \"sit\", "
+                     "\"ipip\", \"ip6tnl\" } accept\n"
+                     "        meta nfproto ipv4 oifname { \"zt*\", "
+                     "\"wg*\", \"tun*\", \"tap*\", \"ppp*\", "
+                     "\"ipsec*\", \"vti*\", \"gre*\", \"sit*\", "
+                     "\"nordlynx*\", \"tailscale*\", \"utun*\" }"
+                     " accept\n"
+                     "        meta nfproto ipv6 meta oifkind { \"gre\", "
+                     "\"tun\", \"wireguard\", \"vti\", \"sit\", "
+                     "\"ipip\", \"ip6tnl\" } accept\n"
+                     "        meta nfproto ipv6 oifname { \"zt*\", "
+                     "\"wg*\", \"tun*\", \"tap*\", \"ppp*\", "
+                     "\"ipsec*\", \"vti*\", \"gre*\", \"sit*\", "
+                     "\"nordlynx*\", \"tailscale*\", \"utun*\" }"
+                     " accept\n"
+                     "        meta nfproto ipv6 drop\n"
+                     "    }\n"
+                     "}\n",
+                     &live) == MW_OK);
+        MW_CHECK(live.parsed == 1);
+        MW_CHECK(live.ipv4_tunnel == 1);
+        MW_CHECK(live.ipv6_allow_tunnel == 1);
+        MW_CHECK(live.ipv6_drop == 1);
+        MW_CHECK(mw_nft_parse_live(
+                     "table inet " MW_PRODUCT_SLUG " {\n"
+                     "    chain output {\n"
+                     "        type filter hook output priority 0;"
+                     " policy drop;\n"
+                     "        meta nfproto ipv6 meta oifkind { \"tun\", "
+                     "\"wireguard\", \"vti\", \"gre\", \"sit\", "
+                     "\"ip6tnl\", \"ipip\", \"eth0\" } accept\n"
+                     "        meta nfproto ipv6 oifname { \"tun*\", "
+                     "\"wg*\", \"ppp*\", \"tap*\", \"ipsec*\", "
+                     "\"vti*\", \"gre*\", \"sit*\", \"nordlynx*\", "
+                     "\"tailscale*\", \"utun*\", \"zt*\" } accept\n"
+                     "    }\n"
+                     "}\n",
+                     &live) == MW_OK);
+        MW_CHECK(live.parsed == 0);
+        MW_CHECK(mw_nft_parse_live(
+                     "table inet " MW_PRODUCT_SLUG " {\n"
+                     "    chain output {\n"
+                     "        type filter hook output priority 0;"
+                     " policy drop;\n"
+                     "        meta nfproto ipv6 meta oifkind { \"tun\", "
+                     "\"tun\", \"wireguard\", \"vti\", \"gre\", "
+                     "\"sit\", \"ip6tnl\", \"ipip\" } accept\n"
+                     "        meta nfproto ipv6 oifname { \"tun*\", "
+                     "\"wg*\", \"ppp*\", \"tap*\", \"ipsec*\", "
+                     "\"vti*\", \"gre*\", \"sit*\", \"nordlynx*\", "
+                     "\"tailscale*\", \"utun*\", \"zt*\" } accept\n"
+                     "    }\n"
+                     "}\n",
+                     &live) == MW_OK);
+        MW_CHECK(live.parsed == 0);
+        MW_CHECK(mw_nft_parse_live(
+                     "table inet " MW_PRODUCT_SLUG " {\n"
+                     "    chain output {\n"
+                     "        type filter hook output priority 0;"
+                     " policy drop;\n"
+                     "        meta nfproto ipv4 meta oifkind { \"tun\", "
+                     "\"wireguard\", \"vti\", \"gre\", \"sit\", "
+                     "\"ip6tnl\", \"ipip\" } accept\n"
+                     "        meta nfproto ipv4 oifname { \"tun*\", "
+                     "\"wg*\", \"ppp*\", \"tap*\", \"ipsec*\", "
+                     "\"vti*\", \"gre*\", \"sit*\", \"nordlynx*\", "
+                     "\"tailscale*\", \"utun*\", \"bad*\" } accept\n"
+                     "    }\n"
+                     "}\n",
+                     &live) == MW_OK);
+        MW_CHECK(live.parsed == 0);
 
         /* Fail-closed paths: never guess. */
         MW_CHECK(mw_nft_parse_live(NULL, &live) == MW_ERR_INVALID);

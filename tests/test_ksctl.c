@@ -2239,6 +2239,49 @@ int main(void)
                                       sizeof other_text) == MW_OK);
         memcpy(rec6->live_override, other_text, strlen(other_text) + 1);
         MW_CHECK(strcmp(mw_ksctl_ruleset_truth(&ctl6), "mismatch") == 0);
+
+        /* Unexpected IPv6 tunnel pass-through is a mismatch too. */
+        memset(&other6, 0, sizeof other6);
+        MW_CHECK(mw_nft_pin_parse("203.0.113.9:51820", &other6.pins[0]) ==
+                 MW_OK);
+        other6.pin_count = 1;
+        memcpy(other6.exempt[0], "tun0", 5);
+        other6.exempt_count = 1;
+        other6.ipv6_allow_tunnel = 1;
+        MW_CHECK(mw_nft_ruleset_armed(&other6, "", other_text,
+                                      sizeof other_text) == MW_OK);
+        memcpy(rec6->live_override, other_text, strlen(other_text) + 1);
+        MW_CHECK(strcmp(mw_ksctl_ruleset_truth(&ctl6), "mismatch") == 0);
+        rec6->live_override[0] = '\0';
+
+        /* Armed state must reject the blocked ruleset (missing IPv4 tunnel
+         * pass-through), and a missing blanket IPv6 drop is a mismatch. */
+        MW_CHECK(mw_nft_ruleset(&cfg6, other_text, sizeof other_text) ==
+                 MW_OK);
+        memcpy(rec6->live_override, other_text, strlen(other_text) + 1);
+        MW_CHECK(strcmp(mw_ksctl_ruleset_truth(&ctl6), "mismatch") == 0);
+        rec6->live_override[0] = '\0';
+        MW_CHECK(mw_nft_ruleset_armed(&cfg6, "", other_text,
+                                      sizeof other_text) == MW_OK);
+        {
+            char *drop = strstr(other_text,
+                                "        meta nfproto ipv6 drop\n");
+
+            MW_CHECK(drop != NULL);
+            if (drop)
+                *drop = '\0';
+        }
+        memcpy(rec6->live_override, other_text, strlen(other_text) + 1);
+        MW_CHECK(strcmp(mw_ksctl_ruleset_truth(&ctl6), "mismatch") == 0);
+        rec6->live_override[0] = '\0';
+
+        /* Blocked state must reject an armed baseline (unexpected IPv4
+         * tunnel pass-through). */
+        MW_CHECK(mw_ksctl_connection_lost(&ctl6, 1000, &obs6) == MW_OK);
+        MW_CHECK(mw_nft_ruleset_armed(&cfg6, "", other_text,
+                                      sizeof other_text) == MW_OK);
+        memcpy(rec6->live_override, other_text, strlen(other_text) + 1);
+        MW_CHECK(strcmp(mw_ksctl_ruleset_truth(&ctl6), "mismatch") == 0);
         rec6->live_override[0] = '\0';
 
         /* A live read that cannot be confidently recognized as this

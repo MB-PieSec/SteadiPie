@@ -946,8 +946,13 @@ void mw_ksctl_rules_truth_pair(const mw_ksctl *c, const char **ruleset_truth,
         return;
     }
     if (ruleset_truth && want_ruleset) {
+        int expect_v4_tunnel = logical_rules ? 1 : 0;
+
         if (live.allow_lan != c->cfg.allow_lan ||
             live.dns_takeover != c->cfg.dns_takeover ||
+            live.ipv4_tunnel != expect_v4_tunnel ||
+            live.ipv6_allow_tunnel != c->cfg.ipv6_allow_tunnel ||
+            !live.ipv6_drop ||
             !exempt_sets_equal(&c->cfg, &live) ||
             !pin_sets_equal(&c->cfg, &live))
             *ruleset_truth = "mismatch";
