@@ -576,127 +576,176 @@ static void kill_switch_tab(cui_ctx *ui, const char *socket_path,
     kill_switch_settings_state *kill_switch = &dashboard->kill_switch;
     int i;
 
-    cui_card(ui, .id = "kill-switch-settings", .pad = MW_UI_SPACE_4,
-             .gap = MW_UI_SPACE_3, .width = CUI_FILL) {
-        cui_heading(ui, text.ks_settings, 3);
-        cui_secondary(ui, text.ks_settings_description);
-        if (!kill_switch->ok) {
+    if (!kill_switch->ok) {
+        cui_card(ui, .id = "kill-switch-settings", .pad = MW_UI_SPACE_4,
+                 .gap = MW_UI_SPACE_3, .width = CUI_FILL) {
+            cui_heading(ui, text.ks_settings, 3);
+            cui_secondary(ui, text.ks_settings_description);
             cui_alert(ui, text.ks_unavailable, .tone = CUI_TONE_DANGER);
-        } else {
-            bool arm = kill_switch->enabled != 0;
-            bool arm_start =
-                kill_switch->arm_at_startup != 0;
-            bool block_on_stop = kill_switch->block_on_stop != 0;
-            bool allow_lan = kill_switch->allow_lan != 0;
-            bool allow_ipv6 = kill_switch->allow_ipv6_tunnel != 0;
+        }
+        return;
+    }
 
-            if (cui_switch(ui, text.ks_arm, &arm, .description = NULL)) {
-                kill_switch->enabled = arm ? 1 : 0;
-                kill_switch->dirty = 1;
-            }
-            if (cui_switch(ui, text.ks_arm_at_startup, &arm_start,
-                           .description = NULL)) {
-                kill_switch->arm_at_startup = arm_start ? 1 : 0;
-                kill_switch->dirty = 1;
-            }
-            note(ui, text.ks_arm_at_startup_hint, 1);
-            if (cui_switch(ui, text.ks_block_on_stop, &block_on_stop,
-                           .description = NULL)) {
-                kill_switch->block_on_stop = block_on_stop ? 1 : 0;
-                kill_switch->dirty = 1;
-            }
-            note(ui, text.ks_block_on_stop_hint, 0);
-            override_note(ui, dashboard, "--block-on-stop");
-            if (kill_switch->enabled) {
-                if (cui_input(ui, "kill-switch-expected",
-                              kill_switch->expected,
-                              sizeof kill_switch->expected,
-                              .label = text.ks_expected,
-                              .placeholder = "203.0.113.7") & CUI_CHANGED)
+    {
+        bool arm = kill_switch->enabled != 0;
+        bool arm_start = kill_switch->arm_at_startup != 0;
+        bool block_on_stop = kill_switch->block_on_stop != 0;
+        bool allow_lan = kill_switch->allow_lan != 0;
+        bool allow_ipv6 = kill_switch->allow_ipv6_tunnel != 0;
+
+        hotkey_poll(dashboard);
+        cui_column(ui, .width = CUI_FILL, .gap = MW_UI_SPACE_5) {
+            cui_card(ui, .id = "kill-switch-settings", .pad = MW_UI_SPACE_4,
+                     .gap = MW_UI_SPACE_3, .width = CUI_FILL) {
+                cui_heading(ui, text.ks_settings, 3);
+                cui_secondary(ui, text.ks_settings_description);
+                if (cui_switch(ui, text.ks_arm, &arm, .description = NULL)) {
+                    kill_switch->enabled = arm ? 1 : 0;
                     kill_switch->dirty = 1;
-                note(ui, text.ks_expected_hint, 0);
-                override_note(ui, dashboard, "--expect-ip");
-            }
-            if (cui_switch(ui, text.ks_allow_lan, &allow_lan,
-                           .description = NULL)) {
-                kill_switch->allow_lan = allow_lan ? 1 : 0;
-                kill_switch->dirty = 1;
-            }
-            note(ui, text.ks_allow_lan_hint, 1);
-            override_note(ui, dashboard, "--allow-lan");
-            if (cui_switch(ui, text.ks_allow_ipv6, &allow_ipv6,
-                           .description = NULL)) {
-                kill_switch->allow_ipv6_tunnel = allow_ipv6 ? 1 : 0;
-                kill_switch->dirty = 1;
-            }
-            note(ui, text.ks_allow_ipv6_hint, 1);
-            override_note(ui, dashboard, "--allow-ipv6-tunnel");
-            cui_label(ui, text.ks_ifaces);
-            {
-                char iflines[MW_JSON_STR_MAX];
-                char *iface;
-
-                (void)snprintf(iflines, sizeof iflines, "%s",
-                               dashboard->settings.interfaces);
-                iface = iflines;
-                if (!iface[0])
-                    cui_secondary(ui, text.settings_no_interfaces);
-                while (iface && *iface) {
-                    char *nl = strchr(iface, '\n');
-                    char *space;
-
-                    if (nl)
-                        *nl = '\0';
-                    space = strrchr(iface, ' ');
-                    if (space) {
-                        char label[64];
-                        char name[MW_NFT_IFNAME_MAX];
-                        int len;
-                        bool protect;
-
-                        *space = '\0';
-                        len = snprintf(name, sizeof name, "%s", iface);
-                        if (len > 0 && (size_t)len < sizeof name) {
-                            protect = !exempted(kill_switch, name);
-                            (void)snprintf(label, sizeof label,
-                                           text.ks_iface_format, name);
-                            if (cui_switch(ui, label, &protect,
-                                           .description = NULL)) {
-                                set_exempt(kill_switch, name, !protect);
-                                kill_switch->dirty = 1;
-                            }
-                        }
-                    }
-                    if (!nl)
-                        break;
-                    iface = nl + 1;
+                }
+                if (cui_switch(ui, text.ks_arm_at_startup, &arm_start,
+                               .description = NULL)) {
+                    kill_switch->arm_at_startup = arm_start ? 1 : 0;
+                    kill_switch->dirty = 1;
+                }
+                note(ui, text.ks_arm_at_startup_hint, 1);
+                if (cui_switch(ui, text.ks_block_on_stop, &block_on_stop,
+                               .description = NULL)) {
+                    kill_switch->block_on_stop = block_on_stop ? 1 : 0;
+                    kill_switch->dirty = 1;
+                }
+                note(ui, text.ks_block_on_stop_hint, 0);
+                override_note(ui, dashboard, "--block-on-stop");
+                if (kill_switch->enabled) {
+                    if (cui_input(ui, "kill-switch-expected",
+                                  kill_switch->expected,
+                                  sizeof kill_switch->expected,
+                                  .label = text.ks_expected,
+                                  .placeholder = "203.0.113.7") & CUI_CHANGED)
+                        kill_switch->dirty = 1;
+                    note(ui, text.ks_expected_hint, 0);
+                    override_note(ui, dashboard, "--expect-ip");
                 }
             }
-            note(ui, text.ks_ifaces_hint, 1);
-            if (cui_number(ui, "kill-switch-auto-resume",
-                           &kill_switch->auto_resume, 0, MW_KS_AUTO_RESUME_MAX,
-                           .label = text.ks_auto_resume, .step = 1,
-                           .suffix = "s"))
-                kill_switch->dirty = 1;
-            note(ui, text.ks_auto_resume_hint, 0);
-            override_note(ui, dashboard, "--auto-resume");
-            cui_label(ui, text.ks_pins);
-            for (i = 0; i < MW_NFT_MAX_PINS; i++) {
-                char label[32];
-                char id[32];
 
-                (void)snprintf(label, sizeof label, text.ks_pin_format, i + 1);
-                (void)snprintf(id, sizeof id, "kill-switch-pin%d", i);
-                if (cui_input(ui, id, kill_switch->pins[i],
-                              sizeof kill_switch->pins[i], .label = label,
-                              .placeholder = "198.51.100.1:51820") &
-                    CUI_CHANGED)
+            cui_card(ui, .id = "kill-switch-exceptions", .pad = MW_UI_SPACE_4,
+                     .gap = MW_UI_SPACE_3, .width = CUI_FILL) {
+                cui_heading(ui, text.ks_group_exceptions, 3);
+                cui_secondary(ui, text.ks_exceptions_description);
+                if (cui_switch(ui, text.ks_allow_lan, &allow_lan,
+                               .description = NULL)) {
+                    kill_switch->allow_lan = allow_lan ? 1 : 0;
                     kill_switch->dirty = 1;
-                if (kill_switch->pins[i][0] &&
-                    i >= (int)kill_switch->pin_count)
-                    kill_switch->pin_count = i + 1;
+                }
+                note(ui, text.ks_allow_lan_hint, 1);
+                override_note(ui, dashboard, "--allow-lan");
+                if (cui_switch(ui, text.ks_allow_ipv6, &allow_ipv6,
+                               .description = NULL)) {
+                    kill_switch->allow_ipv6_tunnel = allow_ipv6 ? 1 : 0;
+                    kill_switch->dirty = 1;
+                }
+                note(ui, text.ks_allow_ipv6_hint, 1);
+                override_note(ui, dashboard, "--allow-ipv6-tunnel");
             }
-            override_note(ui, dashboard, "--pin");
+
+            cui_card(ui, .id = "kill-switch-interfaces", .pad = MW_UI_SPACE_4,
+                     .gap = MW_UI_SPACE_3, .width = CUI_FILL) {
+                cui_heading(ui, text.ks_ifaces, 3);
+                {
+                    char iflines[MW_JSON_STR_MAX];
+                    char *iface;
+
+                    (void)snprintf(iflines, sizeof iflines, "%s",
+                                   dashboard->settings.interfaces);
+                    iface = iflines;
+                    if (!iface[0])
+                        cui_secondary(ui, text.settings_no_interfaces);
+                    while (iface && *iface) {
+                        char *nl = strchr(iface, '\n');
+                        char *space;
+
+                        if (nl)
+                            *nl = '\0';
+                        space = strrchr(iface, ' ');
+                        if (space) {
+                            char label[64];
+                            char name[MW_NFT_IFNAME_MAX];
+                            int len;
+                            bool protect;
+
+                            *space = '\0';
+                            len = snprintf(name, sizeof name, "%s", iface);
+                            if (len > 0 && (size_t)len < sizeof name) {
+                                protect = !exempted(kill_switch, name);
+                                (void)snprintf(label, sizeof label,
+                                               text.ks_iface_format, name);
+                                if (cui_switch(ui, label, &protect,
+                                               .description = NULL)) {
+                                    set_exempt(kill_switch, name, !protect);
+                                    kill_switch->dirty = 1;
+                                }
+                            }
+                        }
+                        if (!nl)
+                            break;
+                        iface = nl + 1;
+                    }
+                }
+                note(ui, text.ks_ifaces_hint, 1);
+            }
+
+            cui_card(ui, .id = "kill-switch-recovery", .pad = MW_UI_SPACE_4,
+                     .gap = MW_UI_SPACE_3, .width = CUI_FILL) {
+                cui_heading(ui, text.ks_group_recovery, 3);
+                cui_secondary(ui, text.ks_recovery_description);
+                if (cui_number(ui, "kill-switch-auto-resume",
+                               &kill_switch->auto_resume, 0,
+                               MW_KS_AUTO_RESUME_MAX,
+                               .label = text.ks_auto_resume, .step = 1,
+                               .suffix = "s"))
+                    kill_switch->dirty = 1;
+                note(ui, text.ks_auto_resume_hint, 0);
+                override_note(ui, dashboard, "--auto-resume");
+                cui_label(ui, text.ks_pins);
+                for (i = 0; i < MW_NFT_MAX_PINS; i++) {
+                    char label[32];
+                    char id[32];
+
+                    (void)snprintf(label, sizeof label,
+                                   text.ks_pin_format, i + 1);
+                    (void)snprintf(id, sizeof id, "kill-switch-pin%d", i);
+                    if (cui_input(ui, id, kill_switch->pins[i],
+                                  sizeof kill_switch->pins[i],
+                                  .label = label,
+                                  .placeholder = "198.51.100.1:51820") &
+                        CUI_CHANGED)
+                        kill_switch->dirty = 1;
+                    if (kill_switch->pins[i][0] &&
+                        i >= (int)kill_switch->pin_count)
+                        kill_switch->pin_count = i + 1;
+                }
+                override_note(ui, dashboard, "--pin");
+                cui_label(ui, text.hotkey_title);
+                cui_secondary(ui, text.hotkey_description);
+                if (dashboard->hotkey_pid > 0) {
+                    char line[96];
+
+                    (void)snprintf(line, sizeof line,
+                                   text.hotkey_running_format,
+                                   dashboard->hotkey_pid);
+                    cui_secondary(ui, line);
+                } else {
+                    cui_secondary(ui, text.hotkey_not_running);
+                }
+                cui_row(ui, .justify = CUI_JUSTIFY_END) {
+                    if (cui_button(ui, dashboard->hotkey_pid > 0
+                                            ? text.hotkey_stop
+                                            : text.hotkey_start,
+                                   .variant = CUI_BUTTON_OUTLINE))
+                        hotkey_toggle(socket_path, dashboard);
+                }
+            }
+
             if (apply_row(ui, text.ks_save, kill_switch->dirty)) {
                 size_t count = 0;
                 kill_switch_settings_state snapshot;
@@ -719,26 +768,6 @@ static void kill_switch_tab(cui_ctx *ui, const char *socket_path,
             if (kill_switch->notice)
                 cui_alert(ui, kill_switch->notice,
                           .tone = kill_switch->notice_tone);
-            hotkey_poll(dashboard);
-            cui_label(ui, text.hotkey_title);
-            cui_secondary(ui, text.hotkey_description);
-            if (dashboard->hotkey_pid > 0) {
-                char line[96];
-
-                (void)snprintf(line, sizeof line,
-                               text.hotkey_running_format,
-                               dashboard->hotkey_pid);
-                cui_secondary(ui, line);
-            } else {
-                cui_secondary(ui, text.hotkey_not_running);
-            }
-            cui_row(ui, .justify = CUI_JUSTIFY_END) {
-                if (cui_button(ui, dashboard->hotkey_pid > 0
-                                        ? text.hotkey_stop
-                                        : text.hotkey_start,
-                               .variant = CUI_BUTTON_OUTLINE))
-                    hotkey_toggle(socket_path, dashboard);
-            }
         }
     }
 }

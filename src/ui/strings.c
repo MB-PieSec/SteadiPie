@@ -447,5 +447,9 @@ const ui_strings text = {
     "Open Settings -> Network",
     "Other tabs stay available from the sidebar at any time. Add your own HTTPS endpoint or fill the suggested list in Settings -> Network.",
     "systemctl start " MW_PRODUCT_SLUG ".service",
-    "Showing the last confirmed status while the daemon is busy; it has not answered this refresh yet."
+    "Showing the last confirmed status while the daemon is busy; it has not answered this refresh yet.",
+    "Network exceptions",
+    "Weakening options: leave both off unless a LAN device or tunneled IPv6 truly needs them.",
+    "Recovery and emergency",
+    "How the switch returns after an outage, which VPN endpoints stay reachable while blocked, and the global panic helper."
 };

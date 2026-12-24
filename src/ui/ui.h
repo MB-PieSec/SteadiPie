@@ -486,6 +486,10 @@ typedef struct ui_strings {
     const char *first_run_hint;
     const char *service_start_command;
     const char *status_stale_banner;
+    const char *ks_group_exceptions;
+    const char *ks_exceptions_description;
+    const char *ks_group_recovery;
+    const char *ks_recovery_description;
 } ui_strings;
 
 extern const ui_strings text;
