@@ -105,11 +105,14 @@ static int shell_updated_line(const dashboard_state *d, double now,
 }
 
 /* Sidebar links. The repository URL uses the branded product name so the
- * source has no product-name literal; the donation URL is a placeholder
- * until the owner supplies the real link. */
+ * source has no product-name literal; the donation link opens the verified
+ * Ethereum Mainnet address on Etherscan rather than relying on a custom
+ * ethereum: URL handler being installed. */
 static const char sidebar_repo_url[] =
     "https://github.com/MB-PieSec/" MW_PRODUCT_NAME;
-static const char sidebar_donate_url[] = "https://example.com/donate";
+static const char sidebar_donate_url[] =
+    "https://etherscan.io/address/" \
+    "0x185d943F4E9964038F656578412710212b8b4B29";
 
 static void shell_version_text(char *out, size_t cap)
 {

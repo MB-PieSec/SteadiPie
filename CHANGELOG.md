@@ -8,11 +8,12 @@ All notable changes to SteadiPie are recorded here. Versions follow
 ### Added
 
 - Sidebar branding: minimal logo mark beside the product name; "Beta" tag on
-  the version; GitHub repo icon/link, Donate emoji link placeholder and
+  the version; GitHub repo icon/link, Donate emoji link and
   "Made by MB-PieSec" credit.
 - Version bumped from 0.2.0 to 0.2.5.
 - Project license set to GPL-3.0-or-later; `LICENSE` is included in packages.
 - Redesigned README with feature overview, screenshots, install guide and a tribute to CUI author yappologistic.
+- Added Ethereum Mainnet donation address to README and wired the sidebar Donate link to its Etherscan page.
 - Added `SECURITY.md`, README private security-reporting guidance and the non-affiliation notice for SteadIP.
 
 ## [0.2.0] - 2026-12-23

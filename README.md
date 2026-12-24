@@ -16,6 +16,7 @@
   <a href="#browser-extension">Browser extension</a> ·
   <a href="#how-it-works">How it works</a> ·
   <a href="#built-with-cui">Built with CUI</a> ·
+  <a href="#donate">Donate</a> ·
   <a href="#documentation">Docs</a>
 </p>
 
@@ -278,6 +279,29 @@ Thank you, yappologistic, for building CUI and sharing it with the community.
 CUI is MIT-licensed; its license, bundled font/icon/Unicode notices and
 third-party attributions are installed with SteadiPie's packages under
 `/usr/share/doc/steadipie/third-party/cui/`.
+
+---
+
+## Donate
+
+SteadiPie is a volunteer open-source project. If it is useful to you, you can
+support development:
+
+- **Coin:** Ethereum (ETH) and Ethereum-mainnet ERC-20 tokens
+- **Network:** Ethereum Mainnet (`0x` address; chain ID 1)
+- **Address:**
+
+```
+0x185d943F4E9964038F656578412710212b8b4B29
+```
+
+[View this address on Etherscan](https://etherscan.io/address/0x185d943F4E9964038F656578412710212b8b4B29)
+
+Only send assets on **Ethereum Mainnet** to this address. Do not send assets
+from other networks (such as BNB Smart Chain or Polygon) even if your wallet
+shows the same address format — cross-network transfers can be lost. Verify the
+address before sending; blockchain transfers are irreversible. Donations are
+voluntary and do not buy support, priority or tax-deductible status.
 
 ---
 

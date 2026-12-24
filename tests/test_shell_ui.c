@@ -575,7 +575,10 @@ int main(void)
         CHECK(strcmp(text.made_by, "Made by MB-PieSec") == 0);
         CHECK(strstr(sidebar_repo_url, "https://github.com/MB-PieSec/") != NULL);
         CHECK(strstr(sidebar_repo_url, MW_PRODUCT_NAME) != NULL);
-        CHECK(strstr(sidebar_donate_url, "example.com") != NULL);
+        CHECK(strstr(sidebar_donate_url, "https://etherscan.io/address/") != NULL);
+        CHECK(strstr(sidebar_donate_url,
+                     "0x185d943F4E9964038F656578412710212b8b4B29") != NULL);
+        CHECK(strstr(sidebar_donate_url, "example.com") == NULL);
 
         (void)snprintf(dir, sizeof dir, "/tmp/mw-xdg-%ld", (long)getpid());
         (void)snprintf(script, sizeof script, "%s/xdg-open", dir);
