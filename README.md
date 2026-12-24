@@ -287,21 +287,36 @@ third-party attributions are installed with SteadiPie's packages under
 SteadiPie is a volunteer open-source project. If it is useful to you, you can
 support development:
 
-- **Coin:** Ethereum (ETH) and Ethereum-mainnet ERC-20 tokens
-- **Network:** Ethereum Mainnet (`0x` address; chain ID 1)
+### Tron (TRX / TRC-20)
+
+- **Coin:** Tron (TRX) and TRC-20 tokens
+- **Network:** TRON Mainnet
+- **Address:**
+
+```
+TMJs82odBN8PUcpx7NoDeMEmvRxgjH11TB
+```
+
+[View this address on Tronscan](https://tronscan.org/#/address/TMJs82odBN8PUcpx7NoDeMEmvRxgjH11TB)
+
+### BNB (BEP-20)
+
+- **Coin:** BNB and BEP-20 tokens
+- **Network:** BNB Smart Chain — BSC Mainnet (chain ID 56)
 - **Address:**
 
 ```
 0x185d943F4E9964038F656578412710212b8b4B29
 ```
 
-[View this address on Etherscan](https://etherscan.io/address/0x185d943F4E9964038F656578412710212b8b4B29)
+[View this address on BscScan](https://bscscan.com/address/0x185d943F4E9964038F656578412710212b8b4B29)
 
-Only send assets on **Ethereum Mainnet** to this address. Do not send assets
-from other networks (such as BNB Smart Chain or Polygon) even if your wallet
-shows the same address format — cross-network transfers can be lost. Verify the
-address before sending; blockchain transfers are irreversible. Donations are
-voluntary and do not buy support, priority or tax-deductible status.
+Only send each asset on the network shown above: TRX/TRC-20 on **TRON
+Mainnet**, and BNB/BEP-20 on **BNB Smart Chain**. Do not send TRON assets to
+the BSC address or BSC/other-network assets to the Tron address — cross-network
+transfers can be lost. Verify the address before sending; blockchain transfers
+are irreversible. Donations are voluntary and do not buy support, priority or
+tax-deductible status.
 
 ---
 

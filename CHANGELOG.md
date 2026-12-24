@@ -13,7 +13,7 @@ All notable changes to SteadiPie are recorded here. Versions follow
 - Version bumped from 0.2.0 to 0.2.5.
 - Project license set to GPL-3.0-or-later; `LICENSE` is included in packages.
 - Redesigned README with feature overview, screenshots, install guide and a tribute to CUI author yappologistic.
-- Added Ethereum Mainnet donation address to README and wired the sidebar Donate link to its Etherscan page.
+- Added TRON Mainnet (TRC-20) and BNB Smart Chain (BEP-20) donation addresses to README and wired the sidebar Donate link to the README Donate section.
 - Added `SECURITY.md`, README private security-reporting guidance and the non-affiliation notice for SteadIP.
 
 ## [0.2.0] - 2026-12-23
