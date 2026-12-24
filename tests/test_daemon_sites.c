@@ -757,6 +757,38 @@ int main(int argc, char **argv)
     MW_CHECK(stored && strstr(stored, "bank.example\t" NEW_IP "\n") != NULL);
     MW_CHECK(stored && strstr(stored, "other.example\t" C_IP "\n") != NULL);
 
+    /* Allow once permits exactly one top-level visit: the following visit
+     * consumes the allowance and is blocked again. */
+    MW_CHECK(send_json(socket_path,
+                       "{\"id\":33,\"cmd\":\"site-visit\","
+                       "\"host\":\"other.example\"}",
+                       33, &reply) == 1);
+    MW_CHECK(mw_json_uint(&reply, "blocked", &value) && value == 1);
+    MW_CHECK(send_json(socket_path,
+                       "{\"id\":21,\"cmd\":\"site-action\","
+                       "\"site\":\"other.example\",\"mode\":0}",
+                       21, &reply) == 1);
+    MW_CHECK(send_json(socket_path,
+                       "{\"id\":33,\"cmd\":\"site-visit\","
+                       "\"host\":\"other.example\"}",
+                       33, &reply) == 1);
+    MW_CHECK(mw_json_uint(&reply, "blocked", &value) && value == 0);
+    MW_CHECK(mw_json_uint(&reply, "checked", &value) && value == 1);
+    MW_CHECK_STR(mw_json_str(&reply, "site"), "");
+    MW_CHECK(send_json(socket_path,
+                       "{\"id\":33,\"cmd\":\"site-visit\","
+                       "\"host\":\"other.example\"}",
+                       33, &reply) == 1);
+    MW_CHECK(mw_json_uint(&reply, "blocked", &value) && value == 1);
+    MW_CHECK(mw_json_uint(&reply, "checked", &value) && value == 1);
+    MW_CHECK_STR(mw_json_str(&reply, "site"), "other.example");
+    MW_CHECK_STR(mw_json_str(&reply, "seen_ip"), C_IP);
+    MW_CHECK_STR(mw_json_str(&reply, "now_ip"), NEW_IP);
+    MW_CHECK(send_json(socket_path,
+                       "{\"id\":17,\"cmd\":\"site-mismatches\"}",
+                       17, &reply) == 1);
+    MW_CHECK_STR(mw_json_str(&reply, "site"), "other.example");
+
     MW_CHECK(stop_daemon(pid, &status));
     if (server_pid > 0) {
         (void)kill(server_pid, SIGTERM);

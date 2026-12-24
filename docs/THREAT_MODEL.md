@@ -472,8 +472,12 @@ public IP. It does not change the IP; it aligns everything around it.
   list for an arbitrary host. "Allow once" is memory-only and dies with the
   identity or the daemon, "Remember" overwrites one record with the current
   IP, and "Block" writes a normal site rule that is visible on the Rules page.
-  None of them weakens the kill switch. What this does not cover: an allowed
-  name is allowed for the whole current identity, not just one request, and a
+  None of them weakens the kill switch. The extension consumes an allow-once
+  entry on the next top-level site visit so a later reload warns again;
+  resolver-only clients without the extension keep an allowed name for the
+  current identity. What this does not cover: a reload after a one-visit
+  allowance may resolve before the next site visit consumes it (the extension
+  still intercepts the reload and later lookups are refused); a
   blocked name stays in the plaintext rules file, so the block list is readable
   by anyone who can read that file.
 

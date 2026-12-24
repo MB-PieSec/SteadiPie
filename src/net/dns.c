@@ -685,9 +685,15 @@ static int site_exempt(const mw_dns *dns, const char *name)
     for (i = 0; i < dns->exempt_count; i++)
         if (strcmp(name, dns->exempt[i]) == 0)
             return 1;
-    for (i = 0; i < dns->allow_count; i++)
-        if (strcmp(name, dns->allow[i]) == 0)
-            return 1;
+    if (dns->allow_count) {
+        char reg[MW_DNS_HOST_MAX];
+
+        if (mw_psl_registrable(name, reg, sizeof reg) == MW_PSL_OK) {
+            for (i = 0; i < dns->allow_count; i++)
+                if (strcmp(reg, dns->allow[i]) == 0)
+                    return 1;
+        }
+    }
     return 0;
 }
 

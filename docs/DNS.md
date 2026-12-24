@@ -92,8 +92,14 @@ the name is the one the daemon most recently blocked:
 
 - **Allow once** adds the name to an in-memory allow list in the resolver
   (16 names at most). The store keeps the old IP, so the name is not
-  re-recorded and the warning returns once the identity changes; the list is
-  cleared on an IP change, a history lock/unlock, and a daemon restart.
+  re-recorded. The next top-level visit is allowed, and the following visit
+  consumes the allowance and is checked again, so a reload warns once more.
+  Without the extension (resolver-only) the name stays allowed until the
+  identity changes. The list is cleared on an IP change, a history
+  lock/unlock/wipe, and a daemon restart. A reload may resolve before the
+  next extension site visit consumes the allowance, so the resolver's hard
+  halt resumes after that visit while the interstitial still intercepts the
+  reload.
 - **Remember** rewrites the record to the current IP (`mw_history_put` +
   save): the site is treated as belonging to the new identity from now on.
 - **Block** appends a `site <host> -> block` rule to the user rule set, saves

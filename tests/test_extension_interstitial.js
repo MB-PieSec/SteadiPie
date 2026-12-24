@@ -447,6 +447,14 @@ async function testInterstitialPromiseStyle() {
 async function testInterstitialRefusalAndEmptyUrl() {
   for (const [label, reply, url, expectedStatus] of [
     ["refused", { id: 21, ok: 0 }, "https://bank.example/", "refused"],
+    ["refused-expired", { id: 21, ok: 0, error: "no such mismatch" },
+     "https://bank.example/", "out of date"],
+    ["refused-locked", { id: 21, ok: 0, error: "history locked" },
+     "https://bank.example/", "locked"],
+    ["refused-many", { id: 21, ok: 0, error: "too many allowed sites" },
+     "https://bank.example/", "too many sites"],
+    ["refused-rules", { id: 21, ok: 0, error: "rule list is full" },
+     "https://bank.example/", "block rule"],
     ["empty-url", { id: 21, ok: 1 }, "", "Allowed"],
   ]) {
     const elements = {};

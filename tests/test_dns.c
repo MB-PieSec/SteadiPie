@@ -508,6 +508,17 @@ int main(void)
             MW_CHECK(n == (ssize_t)qlen && (reply[3] & 0x0f) == 0);
             MW_CHECK(log.mismatches == 2 && log.visits == 1);
 
+            /* Allow-once covers the registrable site's subdomains too. */
+            qlen = make_named_query(q, 0x6667, "www.seen.test");
+            MW_CHECK(sendto(client, q, qlen, 0, (struct sockaddr *)&to,
+                            sizeof to) == (ssize_t)qlen);
+            pid = fake_upstream(up, 0);
+            MW_CHECK(mw_dns_handle(dns) == MW_OK);
+            MW_CHECK(wait_ok(pid));
+            n = recv(client, reply, sizeof reply, MSG_DONTWAIT);
+            MW_CHECK(n == (ssize_t)qlen && (reply[3] & 0x0f) == 0);
+            MW_CHECK(log.mismatches == 2 && log.visits == 1);
+
             MW_CHECK(mw_dns_set_allow(dns, NULL, 0) == MW_OK);
             qlen = make_named_query(q, 0x7777, "seen.test");
             MW_CHECK(sendto(client, q, qlen, 0, (struct sockaddr *)&to,

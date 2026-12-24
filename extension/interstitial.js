@@ -40,9 +40,32 @@ function sendAction(mode) {
         status.textContent = "Allowed. Go back to return to the site.";
       }
     } else {
-      status.textContent =
-        "The daemon refused that action (it may have expired). " +
-        "Go back and try loading the site again.";
+      const reason = reply && typeof reply.error === "string"
+        ? reply.error : "";
+      if (reason === "no such mismatch") {
+        status.textContent =
+          "The daemon refused that action: this warning is out of date. " +
+          "The site was already allowed or remembered, or your connection " +
+          "changed. Go back and reload the site.";
+      } else if (reason === "history locked") {
+        status.textContent =
+          "The daemon refused that action: site history is locked. " +
+          "Unlock it in the desktop app and try again.";
+      } else if (reason === "too many allowed sites") {
+        status.textContent =
+          "The daemon refused that action: too many sites are allowed for " +
+          "this visit. Choose Allow and remember or Block instead.";
+      } else if (reason === "rule list is full" ||
+                 reason === "cannot save the block rule") {
+        status.textContent =
+          "The daemon refused that action: the block rule could not be " +
+          "saved. Check the Rules screen and try again.";
+      } else {
+        status.textContent =
+          "The daemon refused that action" +
+          (reason ? " (" + reason + ")" : "") + ". " +
+          "It may have expired; go back and reload the site.";
+      }
     }
   };
   let finished = false;

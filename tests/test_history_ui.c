@@ -290,6 +290,41 @@ int main(void)
         }
     }
 
+    /* Long list: the virtual list's overlay scrollbar must not cover the
+     * Forget button at the right edge. */
+    {
+        dashboard_state many;
+        cui_rect list, forget;
+        char id[256];
+        int i;
+
+        memset(&many, 0, sizeof many);
+        many.history.ok = 1;
+        many.history.checked = 1;
+        many.history.exists = 1;
+        many.history.locked = 0;
+        many.history.count = 10;
+        many.history.sites_count = 10;
+        many.history.sites_loaded = 1;
+        for (i = 0; i < 10; i++) {
+            (void)snprintf(many.history.sites[i].host,
+                           sizeof many.history.sites[i].host,
+                           "site%02d.example", i);
+            (void)snprintf(many.history.sites[i].ip,
+                           sizeof many.history.sites[i].ip,
+                           "203.0.113.%d", i + 1);
+        }
+        cui_set_viewport(ui, 1100, 720, 1);
+        frames(ui, &many, 3);
+        list = cui_get_rect(ui, cui_make_id(ui, "history-sites"));
+        (void)snprintf(id, sizeof id, "%s###forget-%s",
+                       text.history_forget, many.history.sites[0].host);
+        forget = cui_get_rect(ui, cui_make_id(ui, id));
+        CHECK(list.w > 0 && list.h > 0);
+        CHECK(forget.w > 0 && forget.h > 0);
+        CHECK(forget.x + forget.w <= list.x + list.w - 12.0f + 0.01f);
+    }
+
     cui_destroy(ui);
     cui_sw_destroy(sw);
     if (failed) {

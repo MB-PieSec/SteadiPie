@@ -349,6 +349,7 @@ struct daemon {
      * the store keeps the old IP. Memory only; cleared when the identity
      * changes and when the history is locked or reopened. */
     char allow_sites[MW_DNS_ALLOW_MAX][MW_HISTORY_HOST_MAX];
+    unsigned char allow_visits[MW_DNS_ALLOW_MAX]; /* 0: visit still due, 1: used */
     size_t allow_count;
     /* Timezone (M8.1/M8.2): the zone in effect at startup, changed only
      * through the tz-set IPC; the original is kept so it can be put back. */
@@ -2139,7 +2140,41 @@ static void sync_dns_exempt(struct daemon *d)
 }
 
 /* The "allow once" list (M7.4) lives in the daemon and is mirrored to the
- * resolver here, like the exempt hosts. */
+ * resolver here, like the exempt hosts. Each entry allows one top-level site
+ * visit; the visit after that consumes the entry and faces the check again. */
+static void allow_clear(struct daemon *d)
+{
+    d->allow_count = 0;
+    memset(d->allow_visits, 0, sizeof d->allow_visits);
+}
+
+static int allow_find(const struct daemon *d, const char *site)
+{
+    size_t i;
+
+    for (i = 0; i < d->allow_count; i++)
+        if (strcmp(d->allow_sites[i], site) == 0)
+            return (int)i;
+    return -1;
+}
+
+static void allow_remove_at(struct daemon *d, size_t index)
+{
+    size_t i;
+
+    if (index >= d->allow_count)
+        return;
+    for (i = index; i + 1 < d->allow_count; i++) {
+        memcpy(d->allow_sites[i], d->allow_sites[i + 1],
+               sizeof d->allow_sites[i]);
+        d->allow_visits[i] = d->allow_visits[i + 1];
+    }
+    d->allow_count--;
+    memset(d->allow_sites[d->allow_count], 0,
+           sizeof d->allow_sites[d->allow_count]);
+    d->allow_visits[d->allow_count] = 0;
+}
+
 static void sync_dns_allow(struct daemon *d)
 {
     const char *hosts[MW_DNS_ALLOW_MAX];
@@ -2719,19 +2754,15 @@ static void handle_browser_context(struct daemon *d, mw_ipc_conn *conn,
     send_reply(d, conn, buf, (size_t)n);
 }
 
-/* Whether host (full name) is one of the daemon's own endpoint hosts or
- * site is a site the user allowed once: the same exemptions the resolver
- * applies (M7.3/M7.4), mirrored here for extension reports. */
-static int site_visit_exempt(struct daemon *d, const char *host,
-                             const char *site)
+/* Whether host (full name) is one of the daemon's own endpoint hosts: the
+ * same endpoint exemptions the resolver applies (M7.3), mirrored here for
+ * extension reports. Allow-once sites are handled separately by the visit
+ * allowance logic in handle_site_visit. */
+static int site_visit_exempt(struct daemon *d, const char *host)
 {
     char buf[MW_DNS_EXEMPT_MAX][MW_DNS_HOST_MAX];
     size_t count, i;
 
-    for (i = 0; i < d->allow_count; i++) {
-        if (strcmp(site, d->allow_sites[i]) == 0)
-            return 1;
-    }
     count = collect_exempt_hosts(d, buf);
     for (i = 0; i < count; i++) {
         if (strcmp(host, buf[i]) == 0)
@@ -2779,19 +2810,35 @@ static void handle_site_visit(struct daemon *d, mw_ipc_conn *conn,
     if (d->browser_mode != 0 && !d->history.locked && now_ip[0] &&
         mw_psl_registrable(host, site, sizeof site) == MW_PSL_OK &&
         strlen(site) < MW_HISTORY_HOST_MAX &&
-        !site_visit_exempt(d, host, site)) {
+        !site_visit_exempt(d, host)) {
+        int allow = allow_find(d, site);
+        int allowed_once = 0;
+
         checked = 1;
-        seen = mw_history_find(&d->history, site);
-        if (seen && seen->ip[0] && strcmp(seen->ip, now_ip) != 0) {
-            on_site(d, site, seen->ip, now_ip);
-            blocked = 1;
-        } else if (!seen) {
-            on_site(d, site, NULL, now_ip);
-        } else if (strcmp(site, d->mismatch_site) == 0) {
-            /* The IP came back to the remembered one: the pending
-             * mismatch is resolved, so stale interstitial tabs must not
-             * find an actionable mismatch anymore. */
-            d->mismatch_site[0] = '\0';
+        if (allow >= 0) {
+            if (d->allow_visits[allow] == 0) {
+                /* The allowed visit itself: keep the resolver allowance for
+                 * its subresource lookups, and consume it on the next visit. */
+                d->allow_visits[allow] = 1;
+                allowed_once = 1;
+            } else {
+                allow_remove_at(d, (size_t)allow);
+                sync_dns_allow(d);
+            }
+        }
+        if (!allowed_once) {
+            seen = mw_history_find(&d->history, site);
+            if (seen && seen->ip[0] && strcmp(seen->ip, now_ip) != 0) {
+                on_site(d, site, seen->ip, now_ip);
+                blocked = 1;
+            } else if (!seen) {
+                on_site(d, site, NULL, now_ip);
+            } else if (strcmp(site, d->mismatch_site) == 0) {
+                /* The IP came back to the remembered one: the pending
+                 * mismatch is resolved, so stale interstitial tabs must not
+                 * find an actionable mismatch anymore. */
+                d->mismatch_site[0] = '\0';
+            }
         }
     }
 
@@ -3473,9 +3520,9 @@ static void handle_history_pass(struct daemon *d, mw_ipc_conn *conn,
         return;
     }
     log_durability_warning(d, "site history", rc);
-    apply_rules(d); /* the resolver plane returns with the unlock */
     d->store_warned = 0;
-    d->allow_count = 0; /* a new session starts with no one-off allowances */
+    allow_clear(d); /* a new session starts with no one-off allowances */
+    apply_rules(d); /* the resolver plane returns with the unlock */
     log_line(d, MW_LOG_INFO, "site history %s over ipc: %zu site(s)",
              create ? "created" : "unlocked", mw_history_count(&d->history));
     reply_ok(d, conn, id);
@@ -3488,7 +3535,7 @@ static void handle_history_lock(struct daemon *d, mw_ipc_conn *conn,
     /* Site checks are off now, so a pending mismatch no longer blocks
      * anything: do not let the UI show it as if it still did. */
     d->mismatch_site[0] = '\0';
-    d->allow_count = 0;
+    allow_clear(d);
     apply_rules(d);
     log_line(d, MW_LOG_INFO, "site history locked; site checks off");
     reply_ok(d, conn, id);
@@ -3527,7 +3574,7 @@ static void handle_history_wipe(struct daemon *d, mw_ipc_conn *conn,
     }
     log_durability_warning(d, "site history", rc);
     d->mismatch_site[0] = '\0';
-    d->allow_count = 0;
+    allow_clear(d);
     apply_rules(d);
     log_line(d, MW_LOG_WARN, "site history wiped over ipc");
     reply_ok(d, conn, id);
@@ -3605,13 +3652,20 @@ static void handle_site_action(struct daemon *d, mw_ipc_conn *conn,
         return;
     }
     if (mode == 0) {
-        if (d->allow_count == MW_DNS_ALLOW_MAX) {
-            reply_error(d, conn, id, "too many allowed sites");
-            return;
+        int existing = allow_find(d, site);
+
+        if (existing >= 0) {
+            d->allow_visits[existing] = 0;
+        } else {
+            if (d->allow_count == MW_DNS_ALLOW_MAX) {
+                reply_error(d, conn, id, "too many allowed sites");
+                return;
+            }
+            (void)snprintf(d->allow_sites[d->allow_count],
+                           MW_HISTORY_HOST_MAX, "%s", site);
+            d->allow_visits[d->allow_count] = 0;
+            d->allow_count++;
         }
-        (void)snprintf(d->allow_sites[d->allow_count], MW_HISTORY_HOST_MAX,
-                       "%s", site);
-        d->allow_count++;
         log_line(d, MW_LOG_INFO, "site check: %s allowed once", site);
     } else if (mode == 1) {
         mw_err rc;
@@ -4415,7 +4469,7 @@ static void apply_ip_result(struct daemon *d, const char *reason, mw_err rc,
                  ip.address, (int)ip.family,
                  d->state.tunnel ? "yes" : "no", reason);
         /* "Allow once" was for one identity; a new one faces the check again. */
-        d->allow_count = 0;
+        allow_clear(d);
         fetch_geo(d);
         fetch_reputation(d);
         broadcast(d);

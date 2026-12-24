@@ -100,9 +100,14 @@ details. On blocked, the background redirects the tab to
 address (with region when known), why it matters, and four actions —
 **Go back**, **Allow once**, **Allow and remember this IP**, **Block this
 site** — wired to the daemon's existing `site-action` command, which
-only ever acts on the newest blocked site. The daemon receives hostnames
-only, never URLs; the original URL exists only as a transient parameter
-of the interstitial tab so Allow can return you to the page.
+only ever acts on the newest blocked site. An Allow once action permits the
+single next top-level visit; the following visit checks the site again and
+shows the warning if the remembered IP still differs. A reload may resolve
+before that next site visit consumes the one-visit allowance, so the
+resolution layer resumes refusing once consumed while the interstitial still
+intercepts the reload. The daemon receives
+hostnames only, never URLs; the original URL exists only as a transient
+parameter of the interstitial tab so Allow can return you to the page.
 
 ## Fingerprint consistency (M10.6)
 

@@ -121,8 +121,10 @@ mw_err mw_dns_set_exempt(mw_dns *dns, const char *const *hosts, size_t count);
 
 /* Names the site check lets through without touching the store: the "allow
  * once" action in the mismatch dialog (M7.4). A known site stays remembered
- * with its old IP, so the warning returns once the identity changes; the
- * daemon clears the list on an IP change, lock and unlock. */
+ * with its old IP; each entry matches its registrable site and subdomains.
+ * The extension's first top-level site visit is allowed; the following visit
+ * consumes the entry and is checked again, so a reload faces the check. The
+ * daemon clears the list on an IP change, history lock/unlock and wipe. */
 mw_err mw_dns_set_allow(mw_dns *dns, const char *const *hosts, size_t count);
 
 void mw_dns_close(mw_dns *dns);

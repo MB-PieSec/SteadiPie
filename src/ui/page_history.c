@@ -207,9 +207,10 @@ static int site_row(cui_ctx *ui, const mw_history_site *site)
 
     (void)snprintf(id, sizeof id, "%s###forget-%s", text.history_forget,
                    site->host);
-    /* The height matches the virtual list's row height, or the rows drift. */
+    /* The height matches the virtual list's row height, or the rows drift.
+     * Reserve the overlay scrollbar strip on the right so Forget stays clear. */
     cui_row(ui, .width = CUI_FILL, .height = CUI_PX(48),
-            .align = CUI_ALIGN_CENTER) {
+            .pad_right = MW_UI_SPACE_4, .align = CUI_ALIGN_CENTER) {
         cui_column(ui, .width = CUI_FILL) {
             cui_label(ui, site->host);
             if (site->ip[0])
