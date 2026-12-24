@@ -296,7 +296,9 @@ void draw_health(cui_ctx *ui, const char *socket_path,
                 cui_secondary(ui, text.health_checking);
             }
         } else if (h->report.count == 0) {
-            cui_secondary(ui, text.health_no_checks);
+            (void)cui_empty_state(ui, text.health_empty_title,
+                                  .icon = CUI_ICON_SHIELD,
+                                  .description = text.health_no_checks);
         } else {
             for (i = 0; i < h->report.count; i++) {
                 const mw_diag_check *c = &h->report.checks[i];

@@ -144,9 +144,12 @@ void draw_rules(cui_ctx *ui, const char *socket_path,
             if (rules->dirty)
                 cui_badge(ui, text.unsaved, .tone = CUI_TONE_WARNING);
             cui_spacer(ui);
-            if (rules->ok && rules->set.count < MW_RULE_MAX) {
+            /* The empty state carries its own Add button; show the header
+             * button only once the list has a row (matches Profiles/Apps). */
+            if (rules->ok && rules->set.count > 0) {
                 if (cui_button(ui, text.rules_add,
-                               .variant = CUI_BUTTON_SECONDARY))
+                               .variant = CUI_BUTTON_SECONDARY,
+                               .disabled = rules->set.count >= MW_RULE_MAX))
                     rules_add(rules);
             }
         }

@@ -318,7 +318,10 @@ void draw_history(cui_ctx *ui, const char *socket_path,
             if (!history->sites_loaded) {
                 cui_secondary(ui, text.history_sites_loading);
             } else if (history->sites_count == 0) {
-                cui_secondary(ui, text.history_sites_empty);
+                (void)cui_empty_state(ui, text.history_sites_empty,
+                                      .icon = CUI_ICON_HISTORY,
+                                      .description =
+                                          text.history_sites_empty_hint);
             } else {
                 int first, last, i;
 

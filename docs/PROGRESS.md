@@ -107,7 +107,7 @@ Design authority is `DESIGN.md`; the RD roadmap is `redesign.md`. Same confirmat
 | RD3   | Settings typography pass (`redesign.md`)                                                                                                        | confirmed   |
 | RD4   | Remaining Settings tabs consistency (`redesign.md`)                                                                                             | confirmed   |
 | RD5   | Sidebar footer treatment and 900x600 fit (`redesign.md`)                                                                                        | confirmed   |
-| RD6   | Empty/loading/error state consistency and final polish (`redesign.md`)                                                                          | pending     |
+| RD6   | Empty/loading/error state consistency and final polish (`redesign.md`)                                                                          | confirmed   |
 
 New UI pages from later feature tasks (M5.10, M5.11, M6.3, M7, M8.4, M9.4, M11.2) are built after R1–R4 so they land in the new module structure and shell. The owner decides that ordering.
 

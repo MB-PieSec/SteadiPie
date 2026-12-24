@@ -246,7 +246,7 @@ const ui_strings text = {
     "Blocked with a new site rule.",
     "Remembered sites",
     "Loading the site list from the daemon...",
-    "No sites remembered yet. Visits are recorded while the history is unlocked.",
+    "No sites remembered yet",
     "Forget",
     "Site forgotten.",
     "%s-sites.txt",
@@ -451,5 +451,7 @@ const ui_strings text = {
     "Network exceptions",
     "Weakening options: leave both off unless a LAN device or tunneled IPv6 truly needs them.",
     "Recovery and emergency",
-    "How the switch returns after an outage, which VPN endpoints stay reachable while blocked, and the global panic helper."
+    "How the switch returns after an outage, which VPN endpoints stay reachable while blocked, and the global panic helper.",
+    "Visits are recorded while the history is unlocked.",
+    "No health checks yet"
 };
