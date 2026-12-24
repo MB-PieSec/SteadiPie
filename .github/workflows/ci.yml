@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux-debug:
+    name: Linux Debug (ASan + UBSan)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake git openssl python3 nodejs \
+            libcurl4-openssl-dev libssl-dev libsodium-dev \
+            libmaxminddb-dev libx11-dev
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
+      - name: Build
+        run: cmake --build build -j"$(nproc)"
+      - name: Test
+        run: env -u INVOCATION_ID -u SYSTEMD_EXEC_PID ctest --test-dir build --output-on-failure
+
+  release-packaging:
+    name: Linux Release (packaging checks)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake git openssl python3 nodejs \
+            libcurl4-openssl-dev libssl-dev libsodium-dev \
+            libmaxminddb-dev libx11-dev
+      - name: Configure
+        run: cmake -S . -B build-pkg -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
+      - name: Build
+        run: cmake --build build-pkg -j"$(nproc)"
+      - name: Package and screenshot checks
+        run: env -u INVOCATION_ID -u SYSTEMD_EXEC_PID ctest --test-dir build-pkg -R '^(packaging|packaging_scripts|screenshots)$' --output-on-failure
