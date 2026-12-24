@@ -11,6 +11,7 @@
 #include "refresh.h"
 #include "shell.h"
 #include "ui.h"
+#include "window.h"
 
 /* Applied once per change, not per frame: following the system theme asks the
  * desktop for its setting, which is not free. */
@@ -163,6 +164,10 @@ int main(int argc, char **argv)
                 dashboard_refresh(socket_path, &dashboard, now);
             dashboard.refresh_now = 0;
             refresh_at = now + 1.0;
+        }
+        if (!demo && dashboard.history.mismatch_raise) {
+            dashboard.history.mismatch_raise = false;
+            ui_window_bring_to_front(app);
         }
         if (!demo && dashboard.tab == MW_PAGE_LEAK &&
             dashboard.connected && !dashboard.leak.checked &&

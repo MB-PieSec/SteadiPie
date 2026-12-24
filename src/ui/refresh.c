@@ -365,7 +365,12 @@ void dashboard_refresh(const char *socket_path, dashboard_state *d, double now)
                 d->history.mismatch_seen = 0;
             if (d->history.mismatch.seq > d->history.mismatch_seen) {
                 d->history.mismatch_seen = d->history.mismatch.seq;
-                d->history.mismatch_dialog = true;
+                /* A cleared mismatch keeps its seq with an empty site: do
+                 * not raise the window or open a dialog with nothing to show. */
+                if (d->history.mismatch.site[0] != '\0') {
+                    d->history.mismatch_dialog = true;
+                    d->history.mismatch_raise = true;
+                }
             }
         }
     }

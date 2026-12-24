@@ -53,6 +53,8 @@ typedef struct fake_opts {
     int fail_history; /* reply ok:0 to history-status */
     int fail_profiles_after; /* first N profiles reads succeed, then fail */
     int kill_mid;     /* exit after receiving a request, before replying */
+    unsigned long long mismatch_seq; /* >0: unlocked history with this mismatch */
+    int mismatch_empty; /* reply with seq but an empty site (cleared) */
 } fake_opts;
 
 static void fake_child(const char *path, const fake_opts *opts,
@@ -180,9 +182,27 @@ static void fake_child(const char *path, const fake_opts *opts,
                              (unsigned long long)id);
             else
                 n = snprintf(reply, sizeof reply,
-                             "{\"id\":%llu,\"ok\":1,\"locked\":1,"
+                             "{\"id\":%llu,\"ok\":1,\"locked\":%d,"
                              "\"exists\":1,\"count\":0}",
-                             (unsigned long long)id);
+                             (unsigned long long)id,
+                             opts->mismatch_seq ? 0 : 1);
+        } else if (cmd && strcmp(cmd, "site-mismatches") == 0) {
+            if (opts->mismatch_empty)
+                n = snprintf(reply, sizeof reply,
+                             "{\"id\":%llu,\"ok\":1,\"seq\":%llu,"
+                             "\"site\":\"\",\"seen_ip\":\"\","
+                             "\"seen_where\":\"\",\"now_ip\":\"\","
+                             "\"now_where\":\"\"}",
+                             (unsigned long long)id, opts->mismatch_seq);
+            else
+                n = snprintf(reply, sizeof reply,
+                             "{\"id\":%llu,\"ok\":1,\"seq\":%llu,"
+                             "\"site\":\"bank.example\","
+                             "\"seen_ip\":\"203.0.113.7\","
+                             "\"seen_where\":\"Berlin, DE\","
+                             "\"now_ip\":\"198.51.100.9\","
+                             "\"now_where\":\"Paris, FR\"}",
+                             (unsigned long long)id, opts->mismatch_seq);
         } else {
             n = snprintf(reply, sizeof reply,
                          "{\"id\":%llu,\"ok\":0,\"code\":\"failed\","
@@ -627,6 +647,35 @@ int main(void)
     d.tab = MW_PAGE_BROWSER;
     dashboard_refresh(fake.path, &d, 11.0);
     CHECK(d.browser.profiles.ok == 0);
+    stop_fake(&fake);
+
+    /* A new site mismatch asks the window to come forward once, not on
+     * every refresh of the same pending mismatch. */
+    memset(&d, 0, sizeof d);
+    d.tab = MW_PAGE_DASHBOARD;
+    CHECK(start_fake(&fake, "sitemismatch",
+                     &(fake_opts){ .pid_value = 1130, .ks = "armed-ok",
+                                   .events = "one", .mismatch_seq = 9 },
+                     NULL));
+    dashboard_refresh(fake.path, &d, 10.0);
+    CHECK(d.connected == 1 && d.history.mismatch_dialog == 1 &&
+          d.history.mismatch_raise == 1 && d.history.mismatch_seen == 9);
+    d.history.mismatch_raise = false;
+    dashboard_refresh(fake.path, &d, 11.0);
+    CHECK(d.history.mismatch_raise == 0 && d.history.mismatch_dialog == 1);
+    stop_fake(&fake);
+
+    /* A cleared mismatch (new seq, empty site) advances the seen marker
+     * without raising the window for a dialog that would not render. */
+    memset(&d, 0, sizeof d);
+    d.tab = MW_PAGE_DASHBOARD;
+    CHECK(start_fake(&fake, "sitemismatchempty",
+                     &(fake_opts){ .pid_value = 1131, .ks = "armed-ok",
+                                   .events = "one", .mismatch_seq = 5,
+                                   .mismatch_empty = 1 }, NULL));
+    dashboard_refresh(fake.path, &d, 10.0);
+    CHECK(d.connected == 1 && d.history.mismatch_seen == 5 &&
+          d.history.mismatch_dialog == 0 && d.history.mismatch_raise == 0);
     stop_fake(&fake);
 
     /* Slow-but-answering daemon: each reply is under the 250 ms per-call

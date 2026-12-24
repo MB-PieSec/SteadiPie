@@ -31,8 +31,8 @@ if(NOT WIN32)
     endif()
 endif()
 
-# X11 for the global panic hotkey helper (F21, M11.5): system library, no
-# download. The helper is the only X11 client we add on purpose.
+# X11 for the global panic hotkey helper (F21, M11.5) and bringing the UI
+# window forward for a site-mismatch warning: system library, no download.
 if(NOT WIN32)
     find_library(MW_X11_LIBRARY X11)
     if(NOT MW_X11_LIBRARY)
@@ -275,9 +275,11 @@ add_executable(${MW_PRODUCT_SLUG}
     src/ui/page_health.c
     src/ui/demo.c
     src/ui/palette.c
-    src/ui/shell.c)
+    src/ui/shell.c
+    src/ui/window.c)
 cui_app_target(${MW_PRODUCT_SLUG})
-target_link_libraries(${MW_PRODUCT_SLUG} PRIVATE mw_common mw_hardening cui::cui)
+target_link_libraries(${MW_PRODUCT_SLUG} PRIVATE mw_common mw_hardening
+    cui::cui ${MW_X11_LIBRARY})
 
 add_executable(${MW_PRODUCT_SLUG}-daemon src/daemon/main.c)
 target_link_libraries(${MW_PRODUCT_SLUG}-daemon PRIVATE mw_common mw_hardening)

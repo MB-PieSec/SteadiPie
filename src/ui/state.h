@@ -276,6 +276,7 @@ typedef struct history_state {
     site_mismatch mismatch;
     unsigned long long mismatch_seen;
     bool mismatch_dialog;
+    bool mismatch_raise; /* a new mismatch should bring the window forward */
     cui_tone notice_tone;
     const char *notice;
     char error_notice[MW_UI_NOTICE_MAX];
