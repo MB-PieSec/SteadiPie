@@ -75,9 +75,7 @@ sudo dnf remove steadipie
 - Metadata: name `steadipie`, vendor/summary/description/URL
   `https://github.com/MB-PieSec/SteadiPie`, group `Applications/System`,
   release `1`, and license from the `MW_PACKAGE_LICENSE` cache variable
-  (default `"Unspecified"` placeholder: the owner has not chosen a license
-  yet; set `-DMW_PACKAGE_LICENSE='<chosen license>'` at configure time once
-  decided, do not guess one).
+  (default `GPL-3.0-or-later`).
 - Requires use Fedora/RHEL names derived from the linked libraries plus
   runtime tools: `libcurl`, `openssl-libs`, `libsodium`, `libmaxminddb`,
   `libX11`, `gawk` (the post-install script parses `users.conf` with awk),
@@ -129,7 +127,7 @@ steadipiectl status
 
 - The PKGBUILD uses `pkgname=steadipie`, `pkgver` from the CMake project
   version, `pkgrel=1`, `arch=('x86_64' 'aarch64')`, GitHub URL, license from
-  `MW_PACKAGE_LICENSE` (same `"Unspecified"` placeholder/override as RPM),
+  `MW_PACKAGE_LICENSE` (default `GPL-3.0-or-later`),
   `depends=('curl' 'openssl' 'libsodium' 'libmaxminddb' 'libx11' 'nftables'
   'systemd' 'ca-certificates' 'logrotate')`, `makedepends=('cmake' 'git')`,
   `install=steadipie.install`, `sha256sums=('SKIP')`, and `backup` listing the

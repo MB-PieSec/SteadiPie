@@ -11,6 +11,7 @@ All notable changes to SteadiPie are recorded here. Versions follow
   the version; GitHub repo icon/link, Donate emoji link placeholder and
   "Made by MB-PieSec" credit.
 - Version bumped from 0.2.0 to 0.2.5.
+- Project license set to GPL-3.0-or-later; `LICENSE` is included in packages.
 
 ## [0.2.0] - 2026-12-23
 

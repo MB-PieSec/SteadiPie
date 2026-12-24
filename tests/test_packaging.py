@@ -524,6 +524,13 @@ def main():
                 "share/steadipie/extension/chromium/logo-mark-light.svg",
                 "share/steadipie/extension/firefox/logo-mark-dark.svg",
                 "share/steadipie/extension/firefox/logo-mark-light.svg",
+                "share/doc/steadipie/LICENSE",
+                "share/doc/steadipie/third-party/cui/LICENSE",
+                "share/doc/steadipie/third-party/cui/THIRD_PARTY.md",
+                "share/doc/steadipie/third-party/cui/LICENSE-Inter.txt",
+                "share/doc/steadipie/third-party/cui/LICENSE-Geist.txt",
+                "share/doc/steadipie/third-party/cui/LICENSE-Lucide.txt",
+                "share/doc/steadipie/third-party/cui/LICENSE-Unicode.txt",
                 "share/doc/steadipie/SHUTDOWN.md",
                 "/etc/logrotate.d/steadipie",
                 "/etc/opt/chrome/native-messaging-hosts/steadipie_native_host.json",
@@ -675,10 +682,19 @@ def main():
         r"^MW_PACKAGE_LICENSE:STRING=(.*)$",
         (build / "CMakeCache.txt").read_text()
         if (build / "CMakeCache.txt").exists() else "", re.M)
-    license_value = license_m.group(1).strip() if license_m else "Unspecified"
-    check(re.search(r'set\(MW_PACKAGE_LICENSE\s+"Unspecified"\s+CACHE\s+STRING',
-                    cmake_text) is not None,
-          "CMakeLists.txt must define MW_PACKAGE_LICENSE cache default Unspecified")
+    license_value = license_m.group(1).strip() if license_m else \
+        "GPL-3.0-or-later"
+    check(re.search(
+        r'set\(MW_PACKAGE_LICENSE\s+"GPL-3\.0-or-later"\s+CACHE\s+STRING',
+        cmake_text) is not None,
+          "CMakeLists.txt must default MW_PACKAGE_LICENSE to GPL-3.0-or-later")
+    license_path = repo / "LICENSE"
+    check(license_path.exists(), "LICENSE file missing")
+    if license_path.exists():
+        license_text = license_path.read_text()
+        check("GNU GENERAL PUBLIC LICENSE" in license_text and
+              "Version 3, 29 June 2007" in license_text,
+              "LICENSE must contain GPLv3 text")
     for var in ("MW_RPM_PACKAGE_REQUIRES", "MW_RPM_PACKAGE_RECOMMENDS"):
         check(re.search(rf'set\({var}\b.*?CACHE\s+STRING', cmake_text,
                         re.S) is not None,

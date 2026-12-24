@@ -172,3 +172,10 @@ are the ones you configure (IP-check endpoints, optional geo lookup,
 optional reputation check, and the DNS upstream when DNS forwarding/DoH/DoT
 is enabled). Logs and history store **hostnames only**, never full URLs; the
 site history is encrypted at rest.
+
+## License
+
+SteadiPie is licensed under the GNU General Public License v3.0 or later
+(`GPL-3.0-or-later`). See [LICENSE](LICENSE). Third-party components retain
+their own licenses; CUI's MIT and bundled font/icon/Unicode notices are
+installed under `/usr/share/doc/steadipie/third-party/cui/`.

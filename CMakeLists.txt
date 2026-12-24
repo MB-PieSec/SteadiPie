@@ -561,8 +561,20 @@ install(DIRECTORY ${CMAKE_BINARY_DIR}/extension/chromium/
         DESTINATION ${CMAKE_INSTALL_DATADIR}/${MW_PRODUCT_SLUG}/extension/chromium)
 install(DIRECTORY ${CMAKE_BINARY_DIR}/extension/firefox/
         DESTINATION ${CMAKE_INSTALL_DATADIR}/${MW_PRODUCT_SLUG}/extension/firefox)
-install(FILES README.md CHANGELOG.md docs/RECOVERY.md docs/SHUTDOWN.md docs/INSTALL_TEST.md docs/THREAT_MODEL.md docs/WINDOWS.md
+install(FILES README.md CHANGELOG.md LICENSE docs/RECOVERY.md docs/SHUTDOWN.md docs/INSTALL_TEST.md docs/THREAT_MODEL.md docs/WINDOWS.md
         DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/${MW_PRODUCT_SLUG})
+# CUI is statically linked and embeds fonts/icons/Unicode tables; ship its
+# MIT notice and the bundled third-party licenses with binary packages.
+if(DEFINED cui_SOURCE_DIR AND EXISTS "${cui_SOURCE_DIR}/LICENSE")
+    install(FILES
+        ${cui_SOURCE_DIR}/LICENSE
+        ${cui_SOURCE_DIR}/THIRD_PARTY.md
+        ${cui_SOURCE_DIR}/assets/fonts/LICENSE-Inter.txt
+        ${cui_SOURCE_DIR}/assets/fonts/LICENSE-Geist.txt
+        ${cui_SOURCE_DIR}/assets/fonts/LICENSE-Lucide.txt
+        ${cui_SOURCE_DIR}/third_party/LICENSE-Unicode.txt
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/${MW_PRODUCT_SLUG}/third-party/cui)
+endif()
 
 # CPack: `cpack -G DEB` (Debian installer) from a build configured with
 # -DCMAKE_INSTALL_PREFIX=/usr. Runtime-component only (see above); a plain
@@ -669,11 +681,9 @@ set(CPACK_GENERATOR "DEB")
 # E5: the installed package must contain stripped release binaries.
 set(CPACK_STRIP_FILES TRUE)
 
-# Packaging license placeholder: the owner has not chosen a project license
-# yet, so RPM and Arch metadata use this cache variable (override with
-# -DMW_PACKAGE_LICENSE=... once chosen).
-set(MW_PACKAGE_LICENSE "Unspecified" CACHE STRING
-    "Package metadata license string (placeholder until the owner chooses one)")
+# Project license (SPDX identifier), used by RPM and Arch metadata.
+set(MW_PACKAGE_LICENSE "GPL-3.0-or-later" CACHE STRING
+    "Package metadata license (SPDX identifier, default GPL-3.0-or-later)")
 
 # RPM runtime Requires default to Fedora/RHEL package names. Other RPM
 # distros (openSUSE) use different names, so both lists are cache variables
