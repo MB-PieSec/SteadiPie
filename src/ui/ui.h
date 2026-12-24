@@ -492,6 +492,7 @@ typedef struct ui_strings {
     const char *ks_recovery_description;
     const char *history_sites_empty_hint;
     const char *health_empty_title;
+    const char *profile_locale_none;
 } ui_strings;
 
 extern const ui_strings text;

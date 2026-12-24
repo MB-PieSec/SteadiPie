@@ -1,9 +1,234 @@
+#define _POSIX_C_SOURCE 200809L
+#include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+
+#ifndef _WIN32
+#include <fcntl.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 
 #include "daemon_client.h"
 #include "palette.h"
 #include "ui.h"
+
+/* System locale names for the profile Locale dropdown (RD polish, owner
+ * request). Read once from `locale -a`; normalized to canonical .UTF-8 and
+ * limited to names the profile format can store. Fallback keeps the control
+ * usable in minimal containers and on Windows. */
+#define MW_LOCALE_CHOICES_MAX 1024
+typedef struct locale_choices {
+    int loaded;
+    int count;
+    char names[MW_LOCALE_CHOICES_MAX][MW_PROFILE_LOCALE_MAX];
+} locale_choices;
+
+static locale_choices g_locale_choices;
+
+static int locale_name_normalize(const char *in, char *out, size_t cap)
+{
+    size_t o = 0;
+
+    if (!in || !out || cap == 0)
+        return 0;
+    while (*in) {
+        unsigned char c = (unsigned char)*in;
+
+        if (strncmp(in, ".utf8", 5) == 0 &&
+            (in[5] == '\0' || in[5] == '@')) {
+            if (o + 6 >= cap)
+                return 0;
+            memcpy(out + o, ".UTF-8", 6);
+            o += 6;
+            in += 5;
+            continue;
+        }
+        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+              (c >= '0' && c <= '9') || c == '_' || c == '.' ||
+              c == '@' || c == '-'))
+            return 0;
+        if (o + 1 >= cap)
+            return 0;
+        out[o++] = (char)c;
+        in++;
+    }
+    out[o] = '\0';
+    return o > 0 && o < MW_PROFILE_LOCALE_MAX;
+}
+
+static void locale_choices_add(const char *name)
+{
+    char norm[MW_PROFILE_LOCALE_MAX];
+    int i;
+
+    if (g_locale_choices.count >= MW_LOCALE_CHOICES_MAX ||
+        !locale_name_normalize(name, norm, sizeof norm))
+        return;
+    for (i = 0; i < g_locale_choices.count; i++)
+        if (strcmp(g_locale_choices.names[i], norm) == 0)
+            return;
+    memcpy(g_locale_choices.names[g_locale_choices.count], norm,
+           strlen(norm) + 1);
+    g_locale_choices.count++;
+}
+
+static int locale_name_cmp(const void *a, const void *b)
+{
+    return strcmp((const char *)a, (const char *)b);
+}
+
+static void locale_choices_load(void)
+{
+    int i;
+
+    if (g_locale_choices.loaded)
+        return;
+    g_locale_choices.loaded = 1;
+    g_locale_choices.count = 0;
+#ifndef _WIN32
+    {
+        int fds[2];
+
+        if (pipe(fds) == 0) {
+            pid_t pid;
+
+            fflush(NULL);
+            pid = fork();
+            if (pid == 0) {
+                int devnull;
+
+                /* fds[1] can be stdout itself when the parent closed stdout;
+                 * closing it after dup2 would lose all `locale -a` output. */
+                (void)close(fds[0]);
+                if (dup2(fds[1], STDOUT_FILENO) < 0)
+                    _exit(127);
+                if (fds[1] != STDOUT_FILENO)
+                    (void)close(fds[1]);
+                devnull = open("/dev/null", O_WRONLY);
+                if (devnull >= 0) {
+                    if (devnull != STDERR_FILENO) {
+                        (void)dup2(devnull, STDERR_FILENO);
+                        (void)close(devnull);
+                    }
+                }
+                execl("/usr/bin/locale", "locale", "-a", (char *)NULL);
+                execl("/bin/locale", "locale", "-a", (char *)NULL);
+                _exit(127);
+            }
+            if (pid > 0) {
+                char buf[4096];
+                size_t used = 0;
+                int status;
+
+                (void)close(fds[1]);
+                for (;;) {
+                    ssize_t n;
+
+                    if (used >= sizeof buf - 1)
+                        break;
+                    n = read(fds[0], buf + used, sizeof buf - 1 - used);
+                    if (n < 0) {
+                        if (errno == EINTR)
+                            continue;
+                        break;
+                    }
+                    if (n == 0)
+                        break;
+                    used += (size_t)n;
+                    {
+                        char *start = buf;
+                        char *nl;
+
+                        while ((nl = memchr(start, '\n',
+                                            buf + used - start)) != NULL) {
+                            *nl = '\0';
+                            if (nl > start && nl[-1] == '\r')
+                                nl[-1] = '\0';
+                            if (*start)
+                                locale_choices_add(start);
+                            start = nl + 1;
+                        }
+                        if (start > buf) {
+                            used = (size_t)(buf + used - start);
+                            memmove(buf, start, used);
+                        }
+                    }
+                }
+                (void)close(fds[0]);
+                if (used > 0 && used < sizeof buf) {
+                    buf[used] = '\0';
+                    if (used > 1 && buf[used - 1] == '\r')
+                        buf[used - 1] = '\0';
+                    if (buf[0])
+                        locale_choices_add(buf);
+                }
+                while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+                    ;
+            } else {
+                (void)close(fds[0]);
+                (void)close(fds[1]);
+            }
+        }
+    }
+#endif
+    if (g_locale_choices.count == 0) {
+        static const char *const fallback[] = {
+            "C", "C.UTF-8", "POSIX", "de_DE.UTF-8", "en_GB.UTF-8",
+            "en_US.UTF-8", "es_ES.UTF-8", "fr_FR.UTF-8", "it_IT.UTF-8",
+            "ja_JP.UTF-8", "pt_BR.UTF-8", "ru_RU.UTF-8", "zh_CN.UTF-8"
+        };
+
+        for (i = 0; i < (int)(sizeof fallback / sizeof fallback[0]); i++)
+            locale_choices_add(fallback[i]);
+    }
+    qsort(g_locale_choices.names, (size_t)g_locale_choices.count,
+          sizeof g_locale_choices.names[0], locale_name_cmp);
+}
+
+typedef struct locale_menu {
+    const char *items[MW_LOCALE_CHOICES_MAX + 2];
+    int count;
+    int selected;
+} locale_menu;
+
+static void locale_menu_build(locale_menu *menu, const char *current)
+{
+    int j;
+
+    menu->count = 1;
+    menu->selected = 0;
+    menu->items[0] = text.profile_locale_none;
+    for (j = 0; j < g_locale_choices.count &&
+                menu->count < MW_LOCALE_CHOICES_MAX + 1; j++)
+        menu->items[menu->count++] = g_locale_choices.names[j];
+    if (current && current[0]) {
+        for (j = 1; j < menu->count; j++) {
+            if (strcmp(menu->items[j], current) == 0) {
+                menu->selected = j;
+                return;
+            }
+        }
+        if (menu->count < MW_LOCALE_CHOICES_MAX + 2) {
+            menu->items[menu->count] = current;
+            menu->selected = menu->count++;
+        }
+    }
+}
+
+static void locale_menu_apply(const locale_menu *menu, int selected,
+                              char *out, size_t cap)
+{
+    if (!out || cap == 0)
+        return;
+    if (selected > 0 && selected < menu->count) {
+        if (menu->items[selected] != out)
+            (void)snprintf(out, cap, "%s", menu->items[selected]);
+    } else {
+        out[0] = '\0';
+    }
+}
 
 static void profiles_add(profiles_state *profiles)
 {
@@ -127,6 +352,7 @@ void draw_profiles(cui_ctx *ui, const char *socket_path,
     size_t delete_at = SIZE_MAX; /* SIZE_MAX means "none" */
     size_t i;
 
+    locale_choices_load();
     cui_column(ui, .pad = MW_UI_SPACE_5, .gap = MW_UI_SPACE_3,
                .width = CUI_FILL) {
         cui_row(ui, .width = CUI_FILL, .gap = MW_UI_SPACE_3,
@@ -206,11 +432,21 @@ void draw_profiles(cui_ctx *ui, const char *socket_path,
                                       .placeholder = "DE") & CUI_CHANGED)
                             profiles->dirty = 1;
                         (void)snprintf(id, sizeof id, "p%u_locale", rid);
-                        if (cui_input(ui, id, p->locale, sizeof p->locale,
-                                      .label = text.profile_locale,
-                                      .placeholder = "en_US.UTF-8") &
-                            CUI_CHANGED)
-                            profiles->dirty = 1;
+                        {
+                            locale_menu menu;
+
+                            locale_menu_build(&menu, p->locale);
+                            if (cui_select(ui, id, menu.items, menu.count,
+                                           &menu.selected,
+                                           .label = text.profile_locale,
+                                           .searchable = true,
+                                           .width = CUI_FILL)) {
+                                locale_menu_apply(&menu, menu.selected,
+                                                  p->locale,
+                                                  sizeof p->locale);
+                                profiles->dirty = 1;
+                            }
+                        }
                     }
                     cui_label(ui, text.profile_tz_mode);
                     (void)snprintf(id, sizeof id, "p%u_mode", rid);

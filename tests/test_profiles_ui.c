@@ -90,6 +90,62 @@ int main(void)
     dashboard_state d;
     char del[64];
 
+    /* Locale list: canonical .utf8 normalization, charset/length limits, and
+     * a non-empty loaded list for the profile dropdown. */
+    {
+        char norm[MW_PROFILE_LOCALE_MAX];
+        int i;
+
+        CHECK(locale_name_normalize("en_US.utf8", norm, sizeof norm) == 1);
+        CHECK(strcmp(norm, "en_US.UTF-8") == 0);
+        CHECK(locale_name_normalize("C.utf8", norm, sizeof norm) == 1);
+        CHECK(strcmp(norm, "C.UTF-8") == 0);
+        CHECK(locale_name_normalize("sr_RS.utf8@latin", norm,
+                                    sizeof norm) == 0); /* > field limit */
+        CHECK(locale_name_normalize("de_DE.utf8", norm, sizeof norm) == 1);
+        CHECK(strcmp(norm, "de_DE.UTF-8") == 0);
+        CHECK(locale_name_normalize("bad locale", norm, sizeof norm) == 0);
+        CHECK(locale_name_normalize("0123456789abcdef", norm,
+                                    sizeof norm) == 0);
+        locale_choices_load();
+        CHECK(g_locale_choices.loaded);
+        CHECK(g_locale_choices.count > 0);
+        CHECK(g_locale_choices.count <= MW_LOCALE_CHOICES_MAX);
+        for (i = 0; i < g_locale_choices.count; i++) {
+            CHECK(g_locale_choices.names[i][0] != '\0');
+            CHECK(strlen(g_locale_choices.names[i]) < MW_PROFILE_LOCALE_MAX);
+        }
+        /* Dropdown option build/apply: empty, known locale, custom appended,
+         * and clearing back to "No locale override". */
+        {
+            locale_menu menu;
+            char pick[MW_PROFILE_LOCALE_MAX];
+
+            locale_menu_build(&menu, "");
+            CHECK(menu.count > 1 && menu.selected == 0);
+            CHECK(strcmp(menu.items[0], text.profile_locale_none) == 0);
+            locale_menu_apply(&menu, 0, pick, sizeof pick);
+            CHECK(pick[0] == '\0');
+
+            locale_menu_build(&menu, "C.UTF-8");
+            CHECK(menu.selected > 0);
+            CHECK(strcmp(menu.items[menu.selected], "C.UTF-8") == 0);
+            locale_menu_apply(&menu, menu.selected, pick, sizeof pick);
+            CHECK(strcmp(pick, "C.UTF-8") == 0);
+
+            locale_menu_build(&menu, "custom_LOCALE.UTF-8");
+            CHECK(menu.selected == menu.count - 1);
+            CHECK(strcmp(menu.items[menu.selected],
+                         "custom_LOCALE.UTF-8") == 0);
+            locale_menu_apply(&menu, 0, pick, sizeof pick);
+            CHECK(pick[0] == '\0');
+            locale_menu_build(&menu, "C");
+            CHECK(menu.selected > 0);
+            locale_menu_apply(&menu, menu.selected, pick, sizeof pick);
+            CHECK(strcmp(pick, "C") == 0);
+        }
+    }
+
     memset(&d, 0, sizeof d);
     d.profiles.ok = 1; /* pretend the daemon answered with an empty set */
     cui_set_viewport(ui, 480, 1600, 1);
@@ -116,6 +172,7 @@ int main(void)
     /* The surviving card keeps its own id; the deleted one is not reused. */
     CHECK(d.profiles.row_id[0] == 1);
     CHECK(cui_get_rect(ui, cui_make_id(ui, "p1_name")).w > 0);
+    CHECK(cui_get_rect(ui, cui_make_id(ui, "p1_locale")).w > 0);
 
     /* One gated Apply: clean saves nothing, dirty reports the missing daemon
      * inline and keeps the edit marked for retry. */
