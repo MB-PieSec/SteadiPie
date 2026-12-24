@@ -8,22 +8,28 @@
 
 `0.2.5 Beta` · **Linux** · C99 + CUI · `GPL-3.0-or-later`
 
-<p>
+<p align="center">
+  <a href="https://github.com/MB-PieSec/SteadiPie/actions/workflows/ci.yml"><img src="https://github.com/MB-PieSec/SteadiPie/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status"></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/MB-PieSec/SteadiPie/releases/download/v0.2.5-beta/steadipie_0.2.5_amd64.deb"><strong>Download 0.2.5 Beta (.deb — Debian/Ubuntu amd64)</strong></a><br>
+  <sub><a href="https://github.com/MB-PieSec/SteadiPie/releases/tag/v0.2.5-beta">Release notes &amp; known limitations</a> · <a href="#install">Install</a> · <a href="#build-from-source">Build from source</a></sub>
+</p>
+
+<p align="center">
   <a href="#what-it-does">What it does</a> ·
+  <a href="#install">Install</a> ·
   <a href="#screenshots">Screenshots</a> ·
-  <a href="#quick-start">Quick start</a> ·
-  <a href="#install--packaging">Install &amp; packaging</a> ·
+  <a href="#build-from-source">Build from source</a> ·
   <a href="#browser-extension">Browser extension</a> ·
   <a href="#how-it-works">How it works</a> ·
-  <a href="#built-with-cui">Built with CUI</a> ·
   <a href="#donate">Donate</a> ·
-  <a href="#documentation">Docs</a>
+  <a href="#documentation">Docs</a> ·
+  <a href="#credits">Credits</a>
 </p>
 
 </div>
-
-> **A heartfelt thank-you to [yappologistic](https://github.com/yappologistic).**
-> SteadiPie's desktop interface is built with **[CUI](https://github.com/yappologistic/CUI)**, her native immediate-mode UI library for C. CUI made it possible to build a fast, self-contained native interface without a heavy GUI toolkit or an embedded web view. Thank you for creating and sharing CUI — SteadiPie would not look or feel like this without your work.
 
 > [!WARNING]
 > SteadiPie can change firewall, DNS and timezone state. Read the [safety section](#safety-and-recovery) and the [recovery guide](docs/RECOVERY.md) before applying firewall rules.
@@ -52,89 +58,24 @@ SteadiPie works **with** the connection you already use — a VPN tunnel or your
 
 ---
 
-## Screenshots
+## Install
 
-All screenshots are generated from real CUI states by `scripts/ui_shots.sh` and stored in [`docs/screenshots/`](docs/screenshots/). Dark and light themes are both covered at 1280×800 and 900×600.
+### Debian / Ubuntu — prebuilt beta
 
-<p align="center">
-  <img src="docs/screenshots/dashboard-protected.png" width="49%" alt="SteadiPie dashboard — protected">
-  <img src="docs/screenshots/settings-network.png" width="49%" alt="SteadiPie network settings">
-</p>
-<p align="center">
-  <img src="docs/screenshots/history-mismatch.png" width="49%" alt="SteadiPie site mismatch warning">
-  <img src="docs/screenshots/leak.png" width="49%" alt="SteadiPie leak self-test">
+<p>
+  <a href="https://github.com/MB-PieSec/SteadiPie/releases/download/v0.2.5-beta/steadipie_0.2.5_amd64.deb"><strong>Download 0.2.5 Beta (.deb — amd64)</strong></a>
+  · <a href="https://github.com/MB-PieSec/SteadiPie/releases/tag/v0.2.5-beta">Release notes, known limitations &amp; SHA256SUMS</a>
 </p>
 
-<p align="center"><sub><a href="docs/screenshots/"><strong>Browse all 200+ UI captures</strong></a> — every page, dialog, loading/empty/error state and theme</sub></p>
-
----
-
-## Quick start
-
-### Requirements
-
-- Linux with a C99 compiler and **CMake ≥ 3.14**
-- **libcurl** and **OpenSSL 3** (HTTPS endpoints, DoT/DoH)
-- **libsodium** (encrypted site history)
-- **libmaxminddb** (optional offline geo database)
-- **libX11** (window activation and global panic helper)
-- **git** — CUI is fetched by CMake at a pinned release tag on first configure
-
 ```bash
-# Debian / Ubuntu
-sudo apt install build-essential cmake git libcurl4-openssl-dev libssl-dev \
-  libsodium-dev libmaxminddb-dev libx11-dev
-
-# Fedora / RHEL
-sudo dnf install gcc make cmake git libcurl-devel openssl-devel \
-  libsodium-devel libmaxminddb-devel libX11-devel
-
-# Arch Linux
-sudo pacman -S --needed base-devel cmake git curl openssl libsodium \
-  libmaxminddb libx11
+sudo apt install ./steadipie_0.2.5_amd64.deb
 ```
 
-### Build and test
+> [!NOTE]
+> This is a Beta release. The acceptance gates and other known limitations
+> are listed on the [release page](https://github.com/MB-PieSec/SteadiPie/releases/tag/v0.2.5-beta).
 
-```bash
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
-cmake --build build -j
-ctest --test-dir build --output-on-failure
-```
-
-Debug builds default to ASan + UBSan. The full test suite includes unit tests,
-daemon/IPC/extension tests, UI checks and screenshot verification. See
-[Development checks](#development-checks) for the sanitizer and fuzzing scripts.
-
-### Run locally
-
-> [!CAUTION]
-> Running the daemon with `--kill-switch` and the real `nft` backend installs real firewall rules. A wrong expected IP leaves the machine blocked until you run `steadipiectl disarm` (root). Try the packaged service disarmed, or use `--fw-backend mock` / a disposable VM, until you are ready to test the real firewall.
-
-```bash
-# Replace 203.0.113.10 with your actual current public IP.
-# With a VPN, also pin its endpoint so reconnect traffic stays allowed:
-#   --pin 203.0.113.20:51820
-sudo ./build/steadipie-daemon --kill-switch --expect-ip 203.0.113.10 \
-    --endpoint https://your-ip-echo.example/ &
-./build/steadipie
-```
-
-The daemon starts **disarmed** unless `--kill-switch` is given. It refuses
-`--kill-switch` without `--expect-ip`, and packages start the service disarmed
-by default. Pick your own IP-check endpoints in **Settings → Network** on first
-run — SteadiPie contacts nothing by default. See
-[IP-check endpoints](docs/IP_ENDPOINTS.md) for suggestions and how to run your
-own endpoint.
-
-The desktop window connects with no flags when the packaged service is running.
-If the service is not running, the dashboard shows the exact start command with
-a copy button. The UI never runs as root; all privileged work belongs to the
-daemon.
-
----
-
-## Install & packaging
+### Build packages yourself
 
 Build a Release tree configured for `/usr` and create a package:
 
@@ -197,6 +138,90 @@ not exit for missing configuration.
   `pre_remove`) stops the service, disarms, restores DNS and timezone, and
   disables the unit. Debian `postrm` deletes state only on purge; RPM and Arch
   removal keeps state, config and logs. See [Shutdown semantics](docs/SHUTDOWN.md).
+
+---
+
+## Screenshots
+
+All screenshots are generated from real CUI states by `scripts/ui_shots.sh` and stored in [`docs/screenshots/`](docs/screenshots/). Dark and light themes are both covered at 1280×800 and 900×600.
+
+<p align="center">
+  <img src="docs/screenshots/dashboard-protected.png" width="49%" alt="SteadiPie dashboard — protected">
+  <img src="docs/screenshots/settings-network.png" width="49%" alt="SteadiPie network settings">
+</p>
+<p align="center">
+  <img src="docs/screenshots/history-mismatch.png" width="49%" alt="SteadiPie site mismatch warning">
+  <img src="docs/screenshots/leak.png" width="49%" alt="SteadiPie leak self-test">
+</p>
+
+<p align="center"><sub><a href="docs/screenshots/"><strong>Browse all 200+ UI captures</strong></a> — every page, dialog, loading/empty/error state and theme</sub></p>
+
+---
+
+## Build from source
+
+Prefer the ready-made package? [Download the Debian beta](#install) instead.
+
+### Requirements
+
+- Linux with a C99 compiler and **CMake ≥ 3.14**
+- **libcurl** and **OpenSSL 3** (HTTPS endpoints, DoT/DoH)
+- **libsodium** (encrypted site history)
+- **libmaxminddb** (optional offline geo database)
+- **libX11** (window activation and global panic helper)
+- **git** — CUI is fetched by CMake at a pinned release tag on first configure
+
+```bash
+# Debian / Ubuntu
+sudo apt install build-essential cmake git libcurl4-openssl-dev libssl-dev \
+  libsodium-dev libmaxminddb-dev libx11-dev
+
+# Fedora / RHEL
+sudo dnf install gcc make cmake git libcurl-devel openssl-devel \
+  libsodium-devel libmaxminddb-devel libX11-devel
+
+# Arch Linux
+sudo pacman -S --needed base-devel cmake git curl openssl libsodium \
+  libmaxminddb libx11
+```
+
+### Build and test
+
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
+cmake --build build -j
+ctest --test-dir build --output-on-failure
+```
+
+Debug builds default to ASan + UBSan. The full test suite includes unit tests,
+daemon/IPC/extension tests, UI checks and screenshot verification. See
+[Development checks](#development-checks) for the sanitizer and fuzzing scripts.
+
+### Run locally
+
+> [!CAUTION]
+> Running the daemon with `--kill-switch` and the real `nft` backend installs real firewall rules. A wrong expected IP leaves the machine blocked until you run `steadipiectl disarm` (root). Try the packaged service disarmed, or use `--fw-backend mock` / a disposable VM, until you are ready to test the real firewall.
+
+```bash
+# Replace 203.0.113.10 with your actual current public IP.
+# With a VPN, also pin its endpoint so reconnect traffic stays allowed:
+#   --pin 203.0.113.20:51820
+sudo ./build/steadipie-daemon --kill-switch --expect-ip 203.0.113.10 \
+    --endpoint https://your-ip-echo.example/ &
+./build/steadipie
+```
+
+The daemon starts **disarmed** unless `--kill-switch` is given. It refuses
+`--kill-switch` without `--expect-ip`, and packages start the service disarmed
+by default. Pick your own IP-check endpoints in **Settings → Network** on first
+run — SteadiPie contacts nothing by default. See
+[IP-check endpoints](docs/IP_ENDPOINTS.md) for suggestions and how to run your
+own endpoint.
+
+The desktop window connects with no flags when the packaged service is running.
+If the service is not running, the dashboard shows the exact start command with
+a copy button. The UI never runs as root; all privileged work belongs to the
+daemon.
 
 ---
 
@@ -264,21 +289,6 @@ Native apps outside Tier 2 still receive Tier 1 protection. Tier 2 applies only
 to apps launched through the launcher; Tier 3 applies only to supported
 browsers. The daemon owns all state-changing operations, and the UI, CLI and
 extension can only request changes.
-
----
-
-## Built with CUI
-
-SteadiPie's Linux window is built on **[CUI](https://github.com/yappologistic/CUI)** by
-**[yappologistic](https://github.com/yappologistic)** — a native immediate-mode
-UI library written for C. CUI gives SteadiPie a lightweight, software-rendered
-interface with no heavy toolkit dependency, and its block-based API fits the
-project's C99 codebase and small-binary goals.
-
-Thank you, yappologistic, for building CUI and sharing it with the community.
-CUI is MIT-licensed; its license, bundled font/icon/Unicode notices and
-third-party attributions are installed with SteadiPie's packages under
-`/usr/share/doc/steadipie/third-party/cui/`.
 
 ---
 
@@ -465,12 +475,28 @@ supported versions, scope, safe-testing rules and what to expect.
 
 ---
 
-## Credits and license
+## Credits
 
 - **SteadiPie** — by MB-PieSec and contributors.
-- **[CUI](https://github.com/yappologistic/CUI)** — native immediate-mode C UI library by **[yappologistic](https://github.com/yappologistic)**. Thank you for making this interface possible. CUI is MIT-licensed; its bundled fonts, icons and Unicode data retain their respective licenses (notices ship with packages).
 - Runtime libraries: **libcurl**, **OpenSSL 3**, **libsodium**, **libmaxminddb**, **libX11**, **nftables** and **systemd**.
 - Built with **CMake** and tested with CTest, ASan/UBSan and Node-based extension tests.
+
+### Built with CUI — thank you, yappologistic
+
+SteadiPie's Linux window is built on **[CUI](https://github.com/yappologistic/CUI)** by
+**[yappologistic](https://github.com/yappologistic)** — a native immediate-mode
+UI library written for C. CUI gives SteadiPie a lightweight, software-rendered
+interface with no heavy toolkit dependency, and its block-based API fits the
+project's C99 codebase and small-binary goals.
+
+Thank you, yappologistic, for building CUI and sharing it with the community.
+CUI is MIT-licensed; its license, bundled font/icon/Unicode notices and
+third-party attributions are installed with SteadiPie's packages under
+`/usr/share/doc/steadipie/third-party/cui/`.
+
+---
+
+## License
 
 SteadiPie is licensed under the **GNU General Public License v3.0 or later**
 (`GPL-3.0-or-later`). See [LICENSE](LICENSE).
