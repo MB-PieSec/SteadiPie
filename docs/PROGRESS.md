@@ -105,7 +105,7 @@ Design authority is `DESIGN.md`; the RD roadmap is `redesign.md`. Same confirmat
 | RD1   | Kill switch card grouping and spacing (`redesign.md`)                                                                                           | confirmed   |
 | RD2   | Hint hierarchy and selective warning treatment (`redesign.md`)                                                                                  | confirmed   |
 | RD3   | Settings typography pass (`redesign.md`)                                                                                                        | confirmed   |
-| RD4   | Remaining Settings tabs consistency (`redesign.md`)                                                                                             | pending     |
+| RD4   | Remaining Settings tabs consistency (`redesign.md`)                                                                                             | confirmed   |
 | RD5   | Sidebar footer treatment and 900x600 fit (`redesign.md`)                                                                                        | confirmed   |
 | RD6   | Empty/loading/error state consistency and final polish (`redesign.md`)                                                                          | pending     |
 

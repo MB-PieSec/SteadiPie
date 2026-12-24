@@ -1051,6 +1051,7 @@ static void network_tab(cui_ctx *ui, const char *socket_path,
     (void)snprintf(lines, sizeof lines, "%s", settings->interfaces);
     line = lines;
 
+    cui_column(ui, .width = CUI_FILL, .gap = MW_UI_SPACE_5) {
     cui_card(ui, .id = "network-settings", .pad = MW_UI_SPACE_4,
              .gap = MW_UI_SPACE_3, .width = CUI_FILL) {
         card_intro(ui, text.settings_ip_checks, NULL);
@@ -1245,7 +1246,7 @@ static void network_tab(cui_ctx *ui, const char *socket_path,
     }
 
     cui_card(ui, .id = "network-interfaces", .pad = MW_UI_SPACE_4,
-             .gap = MW_UI_SPACE_2, .width = CUI_FILL) {
+             .gap = MW_UI_SPACE_3, .width = CUI_FILL) {
         card_intro(ui, text.settings_interfaces, NULL);
         if (!line[0]) {
             cui_secondary(ui, text.settings_no_interfaces);
@@ -1312,6 +1313,7 @@ static void network_tab(cui_ctx *ui, const char *socket_path,
             }
         }
     }
+    }
 }
 
 /* First read of the settings groups (DESIGN 7). */
@@ -1361,8 +1363,7 @@ static void timezone_tab(cui_ctx *ui, const char *socket_path,
             if (tz->changed) {
                 (void)snprintf(line, sizeof line, text.tz_applied_format,
                                tz->applied);
-                cui_text(ui, line,
-                         .color = cui_color_of(ui, CUI_COLOR_WARNING));
+                note(ui, line, 1);
             } else {
                 cui_secondary(ui, text.tz_unchanged);
             }
