@@ -569,6 +569,16 @@ static void tz_action_done(cui_ctx *ui, dashboard_state *dashboard, int rc,
     }
 }
 
+/* RD3: one typography treatment for every Settings card heading and its
+ * optional description. Page title is level 2, card titles level 4 and all
+ * labels/helpers share the body size via weight/color. */
+static void card_intro(cui_ctx *ui, const char *title, const char *description)
+{
+    cui_heading(ui, title, 4);
+    if (description)
+        cui_secondary(ui, description);
+}
+
 static void override_note(cui_ctx *ui, const dashboard_state *dashboard,
                           const char *flag)
 {
@@ -589,8 +599,7 @@ static void kill_switch_tab(cui_ctx *ui, const char *socket_path,
     if (!kill_switch->ok) {
         cui_card(ui, .id = "kill-switch-settings", .pad = MW_UI_SPACE_4,
                  .gap = MW_UI_SPACE_3, .width = CUI_FILL) {
-            cui_heading(ui, text.ks_settings, 3);
-            cui_secondary(ui, text.ks_settings_description);
+            card_intro(ui, text.ks_settings, text.ks_settings_description);
             cui_alert(ui, text.ks_unavailable, .tone = CUI_TONE_DANGER);
         }
         return;
@@ -607,8 +616,8 @@ static void kill_switch_tab(cui_ctx *ui, const char *socket_path,
         cui_column(ui, .width = CUI_FILL, .gap = MW_UI_SPACE_5) {
             cui_card(ui, .id = "kill-switch-settings", .pad = MW_UI_SPACE_4,
                      .gap = MW_UI_SPACE_3, .width = CUI_FILL) {
-                cui_heading(ui, text.ks_settings, 3);
-                cui_secondary(ui, text.ks_settings_description);
+                card_intro(ui, text.ks_settings,
+                           text.ks_settings_description);
                 if (cui_switch(ui, text.ks_arm, &arm, .description = NULL)) {
                     kill_switch->enabled = arm ? 1 : 0;
                     kill_switch->dirty = 1;
@@ -640,8 +649,8 @@ static void kill_switch_tab(cui_ctx *ui, const char *socket_path,
 
             cui_card(ui, .id = "kill-switch-exceptions", .pad = MW_UI_SPACE_4,
                      .gap = MW_UI_SPACE_3, .width = CUI_FILL) {
-                cui_heading(ui, text.ks_group_exceptions, 3);
-                cui_secondary(ui, text.ks_exceptions_description);
+                card_intro(ui, text.ks_group_exceptions,
+                           text.ks_exceptions_description);
                 if (cui_switch(ui, text.ks_allow_lan, &allow_lan,
                                .description = NULL)) {
                     kill_switch->allow_lan = allow_lan ? 1 : 0;
@@ -660,7 +669,7 @@ static void kill_switch_tab(cui_ctx *ui, const char *socket_path,
 
             cui_card(ui, .id = "kill-switch-interfaces", .pad = MW_UI_SPACE_4,
                      .gap = MW_UI_SPACE_3, .width = CUI_FILL) {
-                cui_heading(ui, text.ks_ifaces, 3);
+                card_intro(ui, text.ks_ifaces, NULL);
                 {
                     char iflines[MW_JSON_STR_MAX];
                     char *iface;
@@ -706,8 +715,8 @@ static void kill_switch_tab(cui_ctx *ui, const char *socket_path,
 
             cui_card(ui, .id = "kill-switch-recovery", .pad = MW_UI_SPACE_4,
                      .gap = MW_UI_SPACE_3, .width = CUI_FILL) {
-                cui_heading(ui, text.ks_group_recovery, 3);
-                cui_secondary(ui, text.ks_recovery_description);
+                card_intro(ui, text.ks_group_recovery,
+                           text.ks_recovery_description);
                 if (cui_number(ui, "kill-switch-auto-resume",
                                &kill_switch->auto_resume, 0,
                                MW_KS_AUTO_RESUME_MAX,
@@ -792,8 +801,7 @@ static void reconnect_tab(cui_ctx *ui, const char *socket_path,
 
     cui_card(ui, .id = "reconnect-settings", .pad = MW_UI_SPACE_4,
              .gap = MW_UI_SPACE_3, .width = CUI_FILL) {
-        cui_heading(ui, text.settings_tab_reconnect, 3);
-        cui_secondary(ui, text.rc_description);
+        card_intro(ui, text.settings_tab_reconnect, text.rc_description);
         if (!rc->ok) {
             cui_alert(ui, text.rc_unavailable, .tone = CUI_TONE_DANGER);
         } else {
@@ -859,8 +867,7 @@ static void dns_tab(cui_ctx *ui, const char *socket_path,
 
     cui_card(ui, .id = "dns-settings", .pad = MW_UI_SPACE_4,
              .gap = MW_UI_SPACE_3, .width = CUI_FILL) {
-        cui_heading(ui, text.dns_settings, 3);
-        cui_secondary(ui, text.dns_description);
+        card_intro(ui, text.dns_settings, text.dns_description);
         if (!dns->ok) {
             cui_alert(ui, text.dns_unavailable, .tone = CUI_TONE_DANGER);
         } else {
@@ -982,8 +989,8 @@ static void appearance_tab(cui_ctx *ui, const char *socket_path,
 
     cui_card(ui, .id = "appearance-settings", .pad = MW_UI_SPACE_4,
              .gap = MW_UI_SPACE_3, .width = CUI_FILL) {
-        cui_heading(ui, text.settings_tab_appearance, 3);
-        cui_secondary(ui, text.appearance_description);
+        card_intro(ui, text.settings_tab_appearance,
+                   text.appearance_description);
         if (!look->ok) {
             cui_alert(ui, text.appearance_unavailable,
                       .tone = CUI_TONE_DANGER);
@@ -1046,7 +1053,7 @@ static void network_tab(cui_ctx *ui, const char *socket_path,
 
     cui_card(ui, .id = "network-settings", .pad = MW_UI_SPACE_4,
              .gap = MW_UI_SPACE_3, .width = CUI_FILL) {
-        cui_heading(ui, text.settings_ip_checks, 3);
+        card_intro(ui, text.settings_ip_checks, NULL);
         if (!settings->ok) {
             cui_alert(ui, text.settings_unavailable, .tone = CUI_TONE_DANGER);
         } else {
@@ -1097,8 +1104,7 @@ static void network_tab(cui_ctx *ui, const char *socket_path,
 
     cui_card(ui, .id = "geo-settings", .pad = MW_UI_SPACE_4,
              .gap = MW_UI_SPACE_3, .width = CUI_FILL) {
-        cui_heading(ui, text.geo_settings, 3);
-        cui_secondary(ui, text.geo_description);
+        card_intro(ui, text.geo_settings, text.geo_description);
         if (!geo->ok) {
             cui_alert(ui, text.geo_unavailable, .tone = CUI_TONE_DANGER);
         } else {
@@ -1131,8 +1137,8 @@ static void network_tab(cui_ctx *ui, const char *socket_path,
 
     cui_card(ui, .id = "reputation-settings", .pad = MW_UI_SPACE_4,
              .gap = MW_UI_SPACE_3, .width = CUI_FILL) {
-        cui_heading(ui, text.reputation_settings, 3);
-        cui_secondary(ui, text.reputation_description);
+        card_intro(ui, text.reputation_settings,
+                   text.reputation_description);
         if (!reputation->ok) {
             cui_alert(ui, text.reputation_unavailable,
                       .tone = CUI_TONE_DANGER);
@@ -1240,7 +1246,7 @@ static void network_tab(cui_ctx *ui, const char *socket_path,
 
     cui_card(ui, .id = "network-interfaces", .pad = MW_UI_SPACE_4,
              .gap = MW_UI_SPACE_2, .width = CUI_FILL) {
-        cui_heading(ui, text.settings_interfaces, 3);
+        card_intro(ui, text.settings_interfaces, NULL);
         if (!line[0]) {
             cui_secondary(ui, text.settings_no_interfaces);
         } else {
@@ -1340,8 +1346,7 @@ static void timezone_tab(cui_ctx *ui, const char *socket_path,
         char line[192];
         bool on;
 
-        cui_heading(ui, text.settings_tab_timezone, 3);
-        cui_secondary(ui, text.tz_description);
+        card_intro(ui, text.settings_tab_timezone, text.tz_description);
         if (!tz->ok) {
             cui_alert(ui, text.tz_unavailable, .tone = CUI_TONE_DANGER);
         } else {
