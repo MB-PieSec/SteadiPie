@@ -1,4 +1,6 @@
+#ifndef _POSIX_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
+#endif
 /* Installation diagnostics (D9): Health panel + redacted bundle copy. */
 #include <mw/branding.h>
 #include <mw/diagnostics.h>
