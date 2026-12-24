@@ -1,0 +1,18 @@
+#!/bin/sh
+# @MW_PRODUCT_NAME@ RPM %postun scriptlet: reload systemd on final removal
+# ($1 = 0). State under /var/lib/@MW_PRODUCT_SLUG@, config under
+# /etc/@MW_PRODUCT_SLUG@ and logs under /var/log/@MW_PRODUCT_SLUG@ are kept;
+# uninstalling the package must not delete user data. The unit and the CLI in
+# @CMAKE_INSTALL_FULL_BINDIR@ have already been removed by the package manager.
+set -u
+
+slug=@MW_PRODUCT_SLUG@
+count=${1:-1}
+
+if [ "$count" = "0" ]; then
+    if command -v systemctl >/dev/null 2>&1; then
+        systemctl daemon-reload >/dev/null 2>&1 || true
+    fi
+fi
+
+exit 0

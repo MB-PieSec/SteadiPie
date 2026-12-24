@@ -77,15 +77,16 @@ under `/usr/share/steadipie/extension/`, a desktop menu entry and icon under
 logrotate snippet in `/etc/logrotate.d/steadipie`, and the docs under
 `/usr/share/doc/steadipie/`. No AppImage yet.
 
-The package's `postinst` adds the installing user (`SUDO_USER`, or
-`PKEXEC_UID` under pkexec; otherwise it prints the exact commands) to
-`/etc/steadipie/users.conf` as a root-owned file that is not group/world
-writable, then reloads systemd, enables the service and starts it. The
-daemon starts **disarmed** by default (TD4): a fresh install has no firewall
-rules loaded and does not exit for missing configuration. No socket group
-membership is needed: the socket is reachable by any local user and the uid
-allow-list is checked on every connection before parsing. After editing
-`users.conf` manually, restart the service — it is read once at startup.
+The package's post-install hook (Debian `postinst`, RPM `%post`, Arch
+`post_install`) adds the installing user (`SUDO_USER`, or `PKEXEC_UID` under
+pkexec; otherwise it prints the exact commands) to `/etc/steadipie/users.conf`
+as a root-owned file that is not group/world writable, then reloads systemd,
+enables the service and starts it. The daemon starts **disarmed** by default
+(TD4): a fresh install has no firewall rules loaded and does not exit for
+missing configuration. No socket group membership is needed: the socket is
+reachable by any local user and the uid allow-list is checked on every
+connection before parsing. After editing `users.conf` manually, restart the
+service — it is read once at startup.
 
 Open **SteadiPie** from the desktop menu: it connects with no flags and shows
 the **first-run screen** until you configure at least one IP-check endpoint
@@ -104,9 +105,11 @@ The UI never elevates privileges; if the service is not running the
 dashboard shows the exact start command (`systemctl start steadipie.service`)
 with a copy button. A clean `systemctl stop` removes the firewall rules
 unless "block on stop" is enabled (CLI `--block-on-stop`, or Settings ->
-Kill switch); `systemctl restart` and a crash keep them. `prerm` stops the
-service, disarms, and restores DNS/timezone; `postrm` removes state only on
-purge. See [docs/SHUTDOWN.md](docs/SHUTDOWN.md) and
+Kill switch); `systemctl restart` and a crash keep them. The package's
+pre-remove hook (Debian `prerm`, RPM `%preun` on final removal, Arch
+`pre_remove`) stops the service, disarms, and restores DNS/timezone. Debian's
+`postrm` deletes state only on purge; RPM/Arch removal keeps state and logs.
+See [docs/SHUTDOWN.md](docs/SHUTDOWN.md) and
 [docs/INSTALL_TEST.md](docs/INSTALL_TEST.md).
 
 ---

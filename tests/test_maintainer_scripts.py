@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""D7 maintainer-script checks: run generated postinst/prerm/postrm against a
-staging root with fake systemctl/control binaries. No host paths are touched.
+"""D7 maintainer-script checks: run generated Debian postinst/prerm/postrm
+against a staging root, plus path-staged copies of the RPM scriptlets and Arch
+.install hooks, with fake systemctl/control binaries. No host paths are touched.
 
 Usage: test_maintainer_scripts.py <build-dir>
 """
@@ -29,7 +30,7 @@ def write_exec(path, text):
     path.chmod(0o755)
 
 
-def run_script(script, arg, root, fakebin, extra_env=None, version=None):
+def script_env(root, fakebin, extra_env=None):
     env = {
         "PATH": f"{fakebin}:/usr/bin:/bin",
         "DPKG_ROOT": str(root),
@@ -38,11 +39,41 @@ def run_script(script, arg, root, fakebin, extra_env=None, version=None):
     }
     if extra_env:
         env.update(extra_env)
+    return env
+
+
+def run_script(script, arg, root, fakebin, extra_env=None, version=None):
+    env = script_env(root, fakebin, extra_env)
     argv = ["sh", str(script), arg]
     if version is not None:
         argv.append(version)
     return subprocess.run(argv, capture_output=True,
                           text=True, env=env, timeout=20)
+
+
+def run_arch_hook(script, hook, root, fakebin, extra_env=None):
+    return subprocess.run(
+        ["bash", "-c", '. "$1"; "$2"', "arch-hook", str(script), hook],
+        capture_output=True, text=True,
+        env=script_env(root, fakebin, extra_env), timeout=20)
+
+
+def stage_script(source, root, bindir):
+    """Copy a packaged hook with /etc and the configured bindir redirected
+    under a temporary root; production scripts keep real system paths."""
+    dest = root / ("staged-" + source.name)
+    text = source.read_text()
+    text = text.replace("/etc/", f"{root}/etc/")
+    if bindir:
+        text = text.replace(bindir + "/", f"{root}{bindir}/")
+    dest.write_text(text)
+    dest.chmod(0o755)
+    return dest
+
+
+def script_bindir(text):
+    m = re.search(r'^ctl_bin="([^"]*)/\$\{slug\}ctl"$', text, re.M)
+    return m.group(1) if m else "/usr/bin"
 
 
 def has_repair_commands(stderr):
@@ -448,6 +479,194 @@ def main():
               "postrm purge must remove runtime directory")
         r = run_script(build / "postrm", "purge", root, fakebin)
         check(r.returncode == 0, "postrm purge must be idempotent")
+
+        # RPM scriptlets: stage copies under a temp root and run with fake
+        # systemctl/ctl so the shell logic (not only syntax) is exercised.
+        rpm = {}
+        for name in ("postinstall", "preuninstall", "postuninstall"):
+            path = build / name
+            check(path.exists(), f"generated RPM {name} missing")
+            if path.exists():
+                rpm[name] = path
+        rpm_bindir = script_bindir(rpm["preuninstall"].read_text()) \
+            if "preuninstall" in rpm else "/usr/bin"
+
+        if len(rpm) == 3:
+            root = fresh_root("rpm-fresh")
+            post = stage_script(rpm["postinstall"], root, rpm_bindir)
+            r = run_script(post, "1", root, fakebin, {"PKEXEC_UID": "1234"})
+            check(r.returncode == 0, f"RPM postinstall fresh failed: {r.stderr}")
+            users = root / f"etc/{slug}/users.conf"
+            check(users.exists() and
+                  users.read_text().splitlines().count("1234") == 1,
+                  "RPM postinstall must create users.conf for PKEXEC_UID")
+            if users.exists():
+                check((stat.S_IMODE(users.stat().st_mode) & 0o022) == 0,
+                      "RPM users.conf must not be group/world writable")
+            log = calls.read_text() if calls.exists() else ""
+            reload_at = log.find("systemctl daemon-reload")
+            enable_at = log.find(f"systemctl enable {slug}.service")
+            start_at = log.find(f"systemctl start {slug}.service")
+            check(0 <= reload_at < enable_at < start_at,
+                  "RPM fresh postinstall must reload/enable/start in order")
+            check("try-restart" not in log,
+                  "RPM fresh postinstall must not try-restart")
+            check(not list((root / f"etc/{slug}").glob(".users.conf.*")),
+                  "RPM postinstall left a temporary users.conf")
+
+            root = fresh_root("rpm-upgrade")
+            post = stage_script(rpm["postinstall"], root, rpm_bindir)
+            r = run_script(post, "2", root, fakebin, {"PKEXEC_UID": "1234"})
+            check(r.returncode == 0, f"RPM postinstall upgrade failed: {r.stderr}")
+            log = calls.read_text() if calls.exists() else ""
+            check("systemctl daemon-reload" in log and
+                  f"systemctl try-restart {slug}.service" in log,
+                  "RPM upgrade postinstall must reload and try-restart")
+            check("systemctl enable" not in log and "systemctl start" not in log,
+                  "RPM upgrade postinstall must not enable or start")
+
+            root = fresh_root("rpm-malformed")
+            users = root / f"etc/{slug}/users.conf"
+            users.parent.mkdir(parents=True)
+            users.write_text("not-a-uid\n")
+            users.chmod(0o644)
+            post = stage_script(rpm["postinstall"], root, rpm_bindir)
+            r = run_script(post, "1", root, fakebin, {"PKEXEC_UID": "1234"})
+            check(r.returncode == 0, "RPM postinstall malformed must succeed")
+            check(users.read_text() == "not-a-uid\n" and
+                  has_repair_commands(r.stderr),
+                  "RPM postinstall must preserve malformed users.conf "
+                  "and print repair steps")
+
+            root = fresh_root("rpm-preun")
+            ctl = root / rpm_bindir.lstrip("/") / f"{slug}ctl"
+            write_exec(ctl, "#!/bin/sh\n"
+                       f"printf 'ctl %s\\n' \"$*\" >> '{calls}'\n"
+                       "exit 0\n")
+            pre = stage_script(rpm["preuninstall"], root, rpm_bindir)
+            r = run_script(pre, "1", root, fakebin)
+            check(r.returncode == 0 and
+                  not (calls.exists() and calls.read_text()),
+                  "RPM preuninstall upgrade must do nothing")
+            r = run_script(pre, "0", root, fakebin)
+            check(r.returncode == 0, f"RPM preuninstall failed: {r.stderr}")
+            log = calls.read_text() if calls.exists() else ""
+            check(f"systemctl stop {slug}.service" in log and
+                  f"systemctl disable {slug}.service" in log,
+                  "RPM final preuninstall must stop and disable")
+            for action in ("disarm", "dns-restore", "tz-restore"):
+                check(f"ctl {action}" in log,
+                      f"RPM final preuninstall must run {action}")
+            check(0 <= log.find(f"systemctl stop {slug}.service") <
+                  log.find("ctl disarm") <
+                  log.find(f"systemctl disable {slug}.service"),
+                  "RPM preuninstall must stop, clean up, then disable")
+
+            root = fresh_root("rpm-postun")
+            state = root / f"var/lib/{slug}/history.bin"
+            logs = root / f"var/log/{slug}/events.log"
+            for p in (state, logs):
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text("keep")
+            postun = stage_script(rpm["postuninstall"], root, rpm_bindir)
+            r = run_script(postun, "0", root, fakebin)
+            check(r.returncode == 0, f"RPM postuninstall failed: {r.stderr}")
+            check("systemctl daemon-reload" in
+                  (calls.read_text() if calls.exists() else ""),
+                  "RPM postuninstall final removal must reload systemd")
+            check(state.exists() and logs.exists(),
+                  "RPM postuninstall must keep state and logs")
+
+        # Arch .install hooks: sourced under bash after path staging.
+        arch_install = build / f"{slug}.install"
+        check(arch_install.exists(), f"generated Arch {slug}.install missing")
+        if arch_install.exists():
+            arch_text = arch_install.read_text()
+            arch_bindir = script_bindir(arch_text)
+
+            root = fresh_root("arch-fresh")
+            staged = stage_script(arch_install, root, arch_bindir)
+            r = run_arch_hook(staged, "post_install", root, fakebin,
+                              {"PKEXEC_UID": "1234"})
+            check(r.returncode == 0, f"Arch post_install failed: {r.stderr}")
+            users = root / f"etc/{slug}/users.conf"
+            check(users.exists() and
+                  users.read_text().splitlines().count("1234") == 1,
+                  "Arch post_install must create users.conf")
+            log = calls.read_text() if calls.exists() else ""
+            reload_at = log.find("systemctl daemon-reload")
+            enable_at = log.find(f"systemctl enable {slug}.service")
+            start_at = log.find(f"systemctl start {slug}.service")
+            check(0 <= reload_at < enable_at < start_at,
+                  "Arch post_install must reload/enable/start in order")
+            check("try-restart" not in log,
+                  "Arch fresh post_install must not try-restart")
+
+            root = fresh_root("arch-upgrade")
+            staged = stage_script(arch_install, root, arch_bindir)
+            r = run_arch_hook(staged, "post_install", root, fakebin,
+                              {"PKEXEC_UID": "1234"})
+            check(r.returncode == 0, f"Arch post_install failed: {r.stderr}")
+            if calls.exists():
+                calls.unlink()
+            r = run_arch_hook(staged, "post_upgrade", root, fakebin,
+                              {"PKEXEC_UID": "1234"})
+            check(r.returncode == 0, f"Arch post_upgrade failed: {r.stderr}")
+            log = calls.read_text() if calls.exists() else ""
+            check("systemctl daemon-reload" in log and
+                  f"systemctl try-restart {slug}.service" in log,
+                  "Arch post_upgrade must reload and try-restart")
+            check("systemctl enable" not in log and "systemctl start" not in log,
+                  "Arch post_upgrade must not enable or start")
+
+            root = fresh_root("arch-symlink")
+            etc = root / f"etc/{slug}"
+            etc.mkdir(parents=True)
+            target = root / "keep-target"
+            target.write_text("keep\n")
+            target.chmod(0o644)
+            (etc / "users.conf").symlink_to(target)
+            staged = stage_script(arch_install, root, arch_bindir)
+            r = run_arch_hook(staged, "post_install", root, fakebin,
+                              {"PKEXEC_UID": "1234"})
+            check(r.returncode == 0, "Arch post_install symlink must succeed")
+            check((etc / "users.conf").is_symlink() and
+                  target.read_text() == "keep\n" and
+                  has_repair_commands(r.stderr),
+                  "Arch post_install must leave symlink users.conf untouched "
+                  "and print repair steps")
+
+            root = fresh_root("arch-remove")
+            ctl = root / arch_bindir.lstrip("/") / f"{slug}ctl"
+            write_exec(ctl, "#!/bin/sh\n"
+                       f"printf 'ctl %s\\n' \"$*\" >> '{calls}'\n"
+                       "exit 0\n")
+            state = root / f"var/lib/{slug}/history.bin"
+            state.parent.mkdir(parents=True)
+            state.write_text("keep")
+            staged = stage_script(arch_install, root, arch_bindir)
+            r = run_arch_hook(staged, "pre_remove", root, fakebin)
+            check(r.returncode == 0, f"Arch pre_remove failed: {r.stderr}")
+            log = calls.read_text() if calls.exists() else ""
+            check(f"systemctl stop {slug}.service" in log and
+                  f"systemctl disable {slug}.service" in log,
+                  "Arch pre_remove must stop and disable")
+            for action in ("disarm", "dns-restore", "tz-restore"):
+                check(f"ctl {action}" in log,
+                      f"Arch pre_remove must run {action}")
+            check(0 <= log.find(f"systemctl stop {slug}.service") <
+                  log.find("ctl disarm") <
+                  log.find(f"systemctl disable {slug}.service"),
+                  "Arch pre_remove must stop, clean up, then disable")
+            if calls.exists():
+                calls.unlink()
+            r = run_arch_hook(staged, "post_remove", root, fakebin)
+            check(r.returncode == 0, f"Arch post_remove failed: {r.stderr}")
+            check("systemctl daemon-reload" in
+                  (calls.read_text() if calls.exists() else ""),
+                  "Arch post_remove must reload systemd")
+            check(state.exists() and state.read_text() == "keep",
+                  "Arch post_remove must keep state")
 
     if failures:
         print(f"maintainer scripts: {failures} check(s) failed")

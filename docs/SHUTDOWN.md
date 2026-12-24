@@ -10,8 +10,8 @@ setting are delivered by D7 (`TestPhase.md` §7 D7).
 | `systemctl restart` (also `try-restart` / `reload-or-restart`) | **stay** (no gap) | restored on the stop half, then re-applied on the next start |
 | `systemctl stop` (clean SIGTERM/SIGINT) | **disarmed** by default; stays if "block on stop" is enabled | restored |
 | Boot | rules installed before `READY=1` when `ks_arm_at_startup=1` (or explicit `--kill-switch`); otherwise disarmed with no product table | nothing restored unless a previous run left DNS/timezone state; then the normal startup recovery applies |
-| Package removal | disarmed by `prerm` | restored by `prerm` |
-| Package purge | disarmed, state deleted by `postrm` | restored by `prerm` |
+| Package removal | disarmed by the pre-remove hook (Debian `prerm`, RPM `%preun`, Arch `pre_remove`) | restored by the same pre-remove hook |
+| Package purge (Debian only) | disarmed by `prerm`; `postrm purge` deletes state | restored by `prerm` |
 
 ## Runtime behavior
 
@@ -52,17 +52,22 @@ setting are delivered by D7 (`TestPhase.md` §7 D7).
   boot and installs blocking rules before `READY=1`; an explicit CLI
   `--kill-switch` still overrides it, and an existing corrupt/unreadable
   config starts fail-closed in INIT rather than silently dropping protection.
-- **Package scripts:** `prerm remove`/`purge` (and `deconfigure`) stops the
-  service, runs `<slug>ctl disarm`, `dns-restore` and `tz-restore`
-  (idempotent and best-effort); `prerm upgrade` leaves the running service,
-  firewall rules, DNS takeover and timezone untouched. `postrm` deletes
-  `/var/lib/<slug>`, `/var/log/<slug>`, `/run/<slug>`, generated `users.conf`,
-  operator `daemon.conf` and stale users.conf temp files only on purge.
-  `postinst` adds the installing user (`SUDO_USER`/`PKEXEC_UID`) to
+- **Package scripts:** The packager's pre-remove hook (Debian
+  `prerm remove`/`purge`/`deconfigure`, RPM `%preun` on final removal,
+  Arch `pre_remove`) stops the service, runs `<slug>ctl disarm`, `dns-restore`
+  and `tz-restore` (idempotent and best-effort); upgrades leave the running
+  service, firewall rules, DNS takeover and timezone untouched. Debian's
+  `postrm` deletes `/var/lib/<slug>`, `/var/log/<slug>`, `/run/<slug>`,
+  generated `users.conf`, operator `daemon.conf` and stale users.conf temp
+  files only on purge; RPM `%postun` and Arch `post_remove` only reload
+  systemd and never delete user data, config or logs (there is no automatic
+  purge step). The post-install hook (Debian `postinst`, RPM `%post`, Arch
+  `post_install`) adds the installing user (`SUDO_USER`/`PKEXEC_UID`) to
   `/etc/<slug>/users.conf` safely and normalizes `/etc/<slug>` to 0755. A
   fresh install reloads systemd, enables and starts the service (disarmed by
-  default); an upgrade/reconfigure reloads and runs `try-restart` only, so a
-  stopped or disabled service stays that way.
+  default); an upgrade/reconfigure reloads and runs `try-restart` only (RPM
+  `%post`/Arch `post_upgrade`), so a stopped or disabled service stays that
+  way.
 
 ## Settings
 
@@ -89,13 +94,13 @@ setting are delivered by D7 (`TestPhase.md` §7 D7).
   runs in the exec'd IP-check worker while status IPC is answered promptly and
   the keepalive thread still sends `WATCHDOG=1`.
 - `tests/test_packaging.py` / `tests/test_maintainer_scripts.py`: generated
-  unit hardening/watchdog checks, maintainer-script staging-root runs with
-  fake `systemctl`/control binaries, idempotent install/upgrade/remove/purge,
-  repair/recreate guidance for bad `users.conf`, prerm disable on remove/purge
-  only, prerm upgrade leaving the service running, postinst upgrade preserving
-  disabled/stopped state and normalizing `/etc/<slug>` mode, postinst
-  abort-path service restore, and packaged
-  script/conffiles/metadata checks.
+  unit hardening/watchdog checks, staged runs of the Debian maintainer scripts
+  plus RPM and Arch hooks with fake `systemctl`/control binaries, idempotent
+  install/upgrade/remove/purge, repair/recreate guidance for bad
+  `users.conf`, pre-remove disable on final removal only, upgrade leaving the
+  service running, post-install upgrade preserving disabled/stopped state and
+  normalizing `/etc/<slug>` mode, post-install abort-path service restore, and
+  packaged script/conffiles/metadata checks.
 - `tests/lab/killswitch_matrix.sh` group 5: real nftables namespace lab
   `kill -9` persistence and restart reconciliation.
 - `tests/orv/C4-systemd-stop-restart.sh`: owner-run real systemd VM/container

@@ -30,20 +30,123 @@ tests run in the ordinary test suite (`ctest --test-dir build-pkg
 ## Maintainer scripts in a staging root
 
 Verified offline by `tests/test_maintainer_scripts.py` (CTest
-`packaging_scripts`), which runs the generated scripts with `DPKG_ROOT` and a
-fake `systemctl`/control binary: fresh enable+start, reload-before-restart,
+`packaging_scripts`), which runs the generated scripts with staged roots and
+fake `systemctl`/control binaries: Debian `DPKG_ROOT`, plus path-staged copies
+of the RPM `postinstall`/`preuninstall`/`postuninstall` scriptlets and Arch
+`post_install`/`post_upgrade`/`pre_remove`/`post_remove` hooks (no host paths
+are touched). Scenarios include fresh enable+start, reload-before-restart,
 idempotent second configure, SUDO_USER/PKEXEC_UID allow-list insertion,
-malformed/unsafe `users.conf` left untouched with printed manual commands,
-postinst fresh enable/start versus upgrade reload/try-restart without
-re-enabling or starting a stopped/disabled unit, prerm remove/purge/deconfigure
-stop/disarm/dns-restore/tz-restore (upgrade leaves the running service and rules
-untouched), and postrm state kept on remove and deleted on purge (including
-generated users.conf, daemon.conf and stale users.conf temp files).
+malformed/unsafe/symlink `users.conf` left untouched with printed manual
+commands, fresh install enable/start versus upgrade reload/try-restart without
+re-enabling or starting a stopped/disabled unit, final-removal stop,
+disarm/dns-restore/tz-restore and disable (upgrades leave the running service
+and rules untouched), and state kept on removal; Debian purge deletes state
+(including generated users.conf, daemon.conf and stale users.conf temp files)
+while RPM/Arch removal keeps state/logs/config.
 
 The package-build and metadata commands above were run during F1 documentation
 sync (and by the E5 packaging checks); the install/remove/purge commands below
 still require the owner-run clean VM/snapshot (D10), because they modify the
 host firewall, DNS/timezone and systemd state.
+
+## RPM package build (Fedora/RHEL/openSUSE)
+
+The same `build-pkg` configure (`-DCMAKE_INSTALL_PREFIX=/usr`) generates the
+CPack RPM metadata and the POSIX-sh scriptlets `postinstall`, `preuninstall`
+and `postuninstall` in `build-pkg/`. Building the `.rpm` needs `rpmbuild`
+(Fedora/RHEL: `sudo dnf install rpm-build`; openSUSE package names differ) and
+was **not run on this Debian host**: `rpmbuild`/`rpm` are absent here, so the
+packaging test statically checks the metadata, conffile list and scriptlets
+and skips the actual RPM build. On an RPM-distro VM:
+
+```bash
+(cd build-pkg && cpack -G RPM)
+rpm -qp --qf '%{NAME}\n%{VENDOR}\n%{LICENSE}\n%{URL}\n%{GROUP}\n%{SUMMARY}\n' build-pkg/steadipie-*.rpm
+rpm -qp --requires build-pkg/steadipie-*.rpm
+rpm -qp --recommends build-pkg/steadipie-*.rpm
+rpm -qp --scripts build-pkg/steadipie-*.rpm
+rpm -qp --configfiles build-pkg/steadipie-*.rpm
+sudo dnf install ./build-pkg/steadipie-*.rpm
+systemctl status steadipie.service
+steadipiectl status
+sudo dnf remove steadipie
+```
+
+- Metadata: name `steadipie`, vendor/summary/description/URL
+  `https://github.com/MB-PieSec/SteadiPie`, group `Applications/System`,
+  release `1`, and license from the `MW_PACKAGE_LICENSE` cache variable
+  (default `"Unspecified"` placeholder: the owner has not chosen a license
+  yet; set `-DMW_PACKAGE_LICENSE='<chosen license>'` at configure time once
+  decided, do not guess one).
+- Requires use Fedora/RHEL names derived from the linked libraries plus
+  runtime tools: `libcurl`, `openssl-libs`, `libsodium`, `libmaxminddb`,
+  `libX11`, `gawk` (the post-install script parses `users.conf` with awk),
+  `nftables`, `systemd`. Recommends: `ca-certificates`, `logrotate`,
+  `(systemd-resolved or NetworkManager)` (valid RPM rich dependency; needs
+  CMake >= 4.1 for `CPACK_RPM_PACKAGE_RECOMMENDS`, supported by the local
+  CMake 4.5.1; older `rpmbuild` without `Recommends` warns and ignores it).
+  For openSUSE and other RPM distros with different package names, override
+  at configure time; include an awk provider such as `gawk` in the Requires
+  override:
+  `-DMW_RPM_PACKAGE_REQUIRES='...' -DMW_RPM_PACKAGE_RECOMMENDS='...'`.
+- The four `/etc` files (`users.conf.example`, logrotate snippet and
+  Chrome/Chromium native messaging manifests) are marked
+  `%config(noreplace)` via `CPACK_RPM_USER_FILELIST` /
+  `CPACK_RPM_RUNTIME_USER_FILELIST`.
+- Scriptlets: `%post` ensures `/etc/steadipie` is a real root-owned 0755
+  directory, safely adds `SUDO_USER`/`PKEXEC_UID` to `users.conf`, and on
+  fresh install (`$1 = 1`) runs `systemctl daemon-reload`, enable and start;
+  on upgrade (`$1 > 1`) only reloads and `try-restart`s an active service,
+  preserving a disabled/stopped unit. `%preun` on final removal (`$1 = 0`)
+  stops the service, runs `steadipiectl disarm`, `dns-restore`, `tz-restore`,
+  and disables the unit (upgrades do nothing). `%postun` on final removal
+  only runs `systemctl daemon-reload`; `/var/lib/steadipie`,
+  `/etc/steadipie` and `/var/log/steadipie` are kept on removal.
+
+## Arch Linux PKGBUILD
+
+The build directory also contains configured `PKGBUILD` and
+`steadipie.install` (from `packaging/arch/*.in`; generated into the build dir
+only). It expects a source tarball `steadipie-<pkgver>.tar.gz` with top-level
+directory `steadipie-<pkgver>`, and needs an Arch machine with `base-devel`,
+`cmake`, `git` and network access for CUI's FetchContent (runtime deps are in
+`depends`). This was **not run on this Debian host** (`makepkg` is absent;
+the packaging test only checks the generated files and shell syntax). On an
+Arch VM, from the repo root:
+
+```bash
+mkdir -p /tmp/archbuild
+PKGNAME=$(sed -n 's/^pkgname=//p' build-pkg/PKGBUILD)
+PKGVER=$(sed -n 's/^pkgver=//p' build-pkg/PKGBUILD)
+cp build-pkg/PKGBUILD "build-pkg/$PKGNAME.install" /tmp/archbuild/
+tar --exclude-vcs --exclude='./build*' --exclude='*.tar.gz' \
+    --transform "s,^\./,$PKGNAME-$PKGVER/," \
+    -czf "/tmp/archbuild/$PKGNAME-$PKGVER.tar.gz" .
+(cd /tmp/archbuild && makepkg -si)
+systemctl status steadipie.service
+steadipiectl status
+```
+
+- The PKGBUILD uses `pkgname=steadipie`, `pkgver` from the CMake project
+  version, `pkgrel=1`, `arch=('x86_64' 'aarch64')`, GitHub URL, license from
+  `MW_PACKAGE_LICENSE` (same `"Unspecified"` placeholder/override as RPM),
+  `depends=('curl' 'openssl' 'libsodium' 'libmaxminddb' 'libx11' 'nftables'
+  'systemd' 'ca-certificates' 'logrotate')`, `makedepends=('cmake' 'git')`,
+  `install=steadipie.install`, `sha256sums=('SKIP')`, and `backup` listing the
+  same four config files without a leading slash (so pacman preserves edits
+  and writes `.pacnew`). `build()` configures CMake with
+  `-DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr` and builds;
+  `package()` runs `DESTDIR="$pkgdir" cmake --install build --prefix /usr
+  --component Runtime` so CUI's build-only install rules stay out of the
+  package.
+- `steadipie.install` provides `post_install` (safe users.conf setup,
+  daemon-reload, enable/start), `post_upgrade` (safe setup, reload +
+  try-restart active only), `pre_remove` (stop, disarm, dns-restore,
+  tz-restore, disable) and `post_remove` (daemon-reload only; `/var/lib`,
+  `/etc` and logs kept).
+- Actual RPM and Arch package installs/removals/upgrades still need a
+  disposable Fedora/RHEL and Arch VM run; they were not performed on this
+  Debian host.
 
 ## Clean-VM acceptance checklist (D10)
 

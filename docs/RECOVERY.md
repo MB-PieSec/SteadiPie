@@ -225,9 +225,12 @@ steadipiectl dns-restore
 rm -rf /var/lib/steadipie /var/log/steadipie /etc/steadipie /run/steadipie
 ```
 
-Then remove the package (`sudo apt remove steadipie` / `dpkg -r steadipie`);
-its `prerm` stops the service, disarms, restores DNS and timezone, and keeps
-state on remove. Use `sudo apt purge steadipie` (`dpkg --purge steadipie`) to
-delete `/var/lib/steadipie`, `/var/log/steadipie`, generated `users.conf` and
-the optional `daemon.conf` as well. The encrypted site history lives under the state directory above;
+Then remove the package (`sudo apt remove steadipie` / `dpkg -r steadipie`,
+or the RPM/Arch package manager's remove command); the pre-remove hook
+(Debian `prerm`, RPM `%preun`, Arch `pre_remove`) stops the service, disarms,
+restores DNS and timezone, and keeps state on remove. Use
+`sudo apt purge steadipie` (`dpkg --purge steadipie`) on Debian to delete
+`/var/lib/steadipie`, `/var/log/steadipie`, generated `users.conf` and the
+optional `daemon.conf` as well; RPM and Arch removal has no automatic purge
+step. The encrypted site history lives under the state directory above;
 deleting it is irreversible — use the UI's export first if you need it.

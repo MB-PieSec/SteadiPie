@@ -1,0 +1,287 @@
+#!/bin/sh
+# @MW_PRODUCT_NAME@ RPM %post scriptlet: ensure /etc/@MW_PRODUCT_SLUG@ is a
+# real root-owned 0755 directory, authorize the installing user through
+# users.conf, then reload systemd (CLI installed in @CMAKE_INSTALL_FULL_BINDIR@).
+# A fresh install ($1 = 1) enables and starts
+# the service, which begins disarmed by default (TD4). An upgrade ($1 > 1)
+# only reloads and try-restarts an active service, preserving an
+# administrator-disabled or stopped unit.
+set -u
+
+slug=@MW_PRODUCT_SLUG@
+unit="$slug.service"
+etc_dir="/etc/$slug"
+users="$etc_dir/users.conf"
+
+print_add_commands() {
+    uid=$1
+    echo "To authorize a user for the $slug daemon, run:" >&2
+    echo "  sudo install -d -m 0755 -o root -g root $etc_dir" >&2
+    if [ -n "$uid" ]; then
+        echo "  printf '%s\\n' '$uid' | sudo tee -a $etc_dir/users.conf" >&2
+    else
+        echo "  printf '%s\\n' \"\$(id -u)\" | sudo tee -a $etc_dir/users.conf" >&2
+    fi
+    echo "  sudo chown root:root $etc_dir/users.conf && sudo chmod 0644 $etc_dir/users.conf" >&2
+    echo "  sudo systemctl restart $unit" >&2
+}
+
+print_repair_commands() {
+    uid=$1
+    echo "To repair/recreate $etc_dir/users.conf (back it up first if it has authorized uids), run:" >&2
+    if [ -L "$etc_dir" ] ||
+        { [ -e "$etc_dir" ] && [ ! -d "$etc_dir" ]; }; then
+        echo "  sudo mv $etc_dir $etc_dir.broken" >&2
+    fi
+    echo "  sudo install -d -m 0755 -o root -g root $etc_dir" >&2
+    echo "  sudo mv -f $etc_dir/users.conf $etc_dir/users.conf.broken 2>/dev/null || true" >&2
+    if [ -n "$uid" ]; then
+        echo "  printf '%s\\n' '$uid' | sudo tee $etc_dir/users.conf" >&2
+    else
+        echo "  printf '%s\\n' \"\$(id -u)\" | sudo tee $etc_dir/users.conf" >&2
+    fi
+    echo "  sudo chown root:root $etc_dir/users.conf && sudo chmod 0644 $etc_dir/users.conf" >&2
+    echo "  sudo systemctl restart $unit" >&2
+}
+
+users_file_needs_repair() {
+    if [ -L "$etc_dir" ] ||
+        { [ -e "$etc_dir" ] && [ ! -d "$etc_dir" ]; }; then
+        return 0
+    fi
+    if [ -L "$users" ]; then
+        return 0
+    fi
+    if [ -e "$users" ] && [ ! -f "$users" ]; then
+        return 0
+    fi
+    if [ ! -f "$users" ]; then
+        return 1
+    fi
+    owner=$(stat -c '%u' "$users" 2>/dev/null) || return 0
+    mode=$(stat -c '%a' "$users" 2>/dev/null) || return 0
+    me=$(id -u)
+    if [ "$owner" != "0" ] && [ "$owner" != "$me" ]; then
+        return 0
+    fi
+    case "$mode" in
+        ''|*[!0-7]*) return 0 ;;
+    esac
+    if [ $((0$mode & 022)) -ne 0 ]; then
+        return 0
+    fi
+    awk '
+        /^[[:space:]]*($|#)/ { next }
+        /^[[:space:]]*[0-9]+[[:space:]]*(#.*)?$/ { next }
+        { bad = 1 }
+        END { exit (bad ? 2 : 0) }
+    ' "$users" || return 0
+    return 1
+}
+
+add_installing_user() {
+    want_uid=""
+    root_install=0
+
+    if [ -n "${SUDO_USER:-}" ]; then
+        if [ "$SUDO_USER" = "root" ]; then
+            root_install=1
+        else
+            case "$SUDO_USER" in
+                -*|*[!A-Za-z0-9._-]*) ;;
+                *)
+                    want_uid=$(id -u "$SUDO_USER" 2>/dev/null) || want_uid=""
+                    ;;
+            esac
+        fi
+    fi
+    if [ -z "$want_uid" ] && [ "$root_install" -eq 0 ] &&
+        [ -n "${PKEXEC_UID:-}" ]; then
+        case "$PKEXEC_UID" in
+            ''|*[!0-9]*) ;;
+            *) want_uid=$PKEXEC_UID ;;
+        esac
+    fi
+    case "$want_uid" in
+        ''|0|*[!0-9]*) want_uid="" ;;
+    esac
+    if [ -n "$want_uid" ] &&
+        { [ "$want_uid" -lt 1 ] || [ "$want_uid" -gt 4294967294 ]; }; then
+        want_uid=""
+    fi
+
+    # The config directory must be a real root-owned 0755 directory. Never
+    # remove or follow an attacker-controlled symlink or non-directory.
+    if [ -L "$etc_dir" ] ||
+        { [ -e "$etc_dir" ] && [ ! -d "$etc_dir" ]; }; then
+        echo "warning: $etc_dir is not a real directory; not changing users.conf" >&2
+        print_repair_commands "$want_uid"
+        return 0
+    fi
+    if [ ! -d "$etc_dir" ]; then
+        if ! (umask 022 && mkdir -p "$etc_dir"); then
+            echo "warning: cannot create $etc_dir" >&2
+            print_repair_commands "$want_uid"
+            return 0
+        fi
+    fi
+    me=$(id -u)
+    owner=$(stat -c '%u' "$etc_dir" 2>/dev/null) || owner=""
+    if [ "$owner" != "0" ] && [ "$owner" != "$me" ]; then
+        echo "warning: $etc_dir is not owned by root; not touching it" >&2
+        print_repair_commands "$want_uid"
+        return 0
+    fi
+    if [ "$me" = "0" ]; then
+        chown root:root "$etc_dir" 2>/dev/null || true
+    fi
+    if ! chmod 0755 "$etc_dir" 2>/dev/null; then
+        echo "warning: cannot set $etc_dir mode 0755" >&2
+        print_repair_commands "$want_uid"
+        return 0
+    fi
+    mode=$(stat -c '%a' "$etc_dir" 2>/dev/null) || mode=""
+    if [ "$mode" != "755" ]; then
+        echo "warning: $etc_dir is not mode 0755; not changing users.conf" >&2
+        print_repair_commands "$want_uid"
+        return 0
+    fi
+
+    if [ -z "$want_uid" ]; then
+        if users_file_needs_repair; then
+            echo "warning: $users needs repair before adding a user" >&2
+            print_repair_commands ""
+        else
+            print_add_commands ""
+        fi
+        return 0
+    fi
+
+    if [ -L "$users" ]; then
+        echo "warning: $users is a symlink; not changing it" >&2
+        print_repair_commands "$want_uid"
+        return 0
+    fi
+    if [ -e "$users" ] && [ ! -f "$users" ]; then
+        echo "warning: $users is not a regular file; not changing it" >&2
+        print_repair_commands "$want_uid"
+        return 0
+    fi
+
+    old_mode=644
+    if [ -f "$users" ]; then
+        owner=$(stat -c '%u' "$users" 2>/dev/null) || owner=""
+        mode=$(stat -c '%a' "$users" 2>/dev/null) || mode=""
+        me=$(id -u)
+        if [ "$owner" != "0" ] && [ "$owner" != "$me" ]; then
+            echo "warning: $users is not owned by root or the installing user; not changing it" >&2
+            print_repair_commands "$want_uid"
+            return 0
+        fi
+        case "$mode" in
+            ''|*[!0-7]*)
+                echo "warning: cannot read $users permissions; not changing it" >&2
+                print_repair_commands "$want_uid"
+                return 0
+                ;;
+        esac
+        if [ $((0$mode & 022)) -ne 0 ]; then
+            echo "warning: $users is group- or world-writable; not changing it" >&2
+            print_repair_commands "$want_uid"
+            return 0
+        fi
+        old_mode=$mode
+        awk -v uid="$want_uid" '
+            /^[[:space:]]*($|#)/ { next }
+            /^[[:space:]]*[0-9]+[[:space:]]*(#.*)?$/ {
+                line = $0
+                sub(/#.*/, "", line)
+                gsub(/[[:space:]]/, "", line)
+                if (line == uid) found = 1
+                next
+            }
+            { bad = 1 }
+            END { if (bad) exit 2; exit (found ? 0 : 1) }
+        ' "$users"
+        status=$?
+        if [ "$status" -eq 2 ]; then
+            echo "warning: $users contains malformed lines; not changing it" >&2
+            print_repair_commands "$want_uid"
+            return 0
+        fi
+        if [ "$status" -eq 0 ]; then
+            echo "$slug: uid $want_uid already allowed in $users"
+            return 0
+        fi
+        if [ "$status" -ne 1 ]; then
+            echo "warning: cannot read $users; not changing it" >&2
+            print_repair_commands "$want_uid"
+            return 0
+        fi
+    fi
+
+    tmp=$(mktemp "$etc_dir/.users.conf.XXXXXX") || {
+        echo "warning: cannot create a temporary users.conf file" >&2
+        print_repair_commands "$want_uid"
+        return 0
+    }
+    if [ "$(id -u)" = "0" ] && ! chown root:root "$tmp" 2>/dev/null; then
+        rm -f "$tmp"
+        print_repair_commands "$want_uid"
+        return 0
+    fi
+    if ! chmod "0$old_mode" "$tmp" 2>/dev/null; then
+        rm -f "$tmp"
+        print_repair_commands "$want_uid"
+        return 0
+    fi
+    if [ -f "$users" ]; then
+        if ! cat "$users" >"$tmp"; then
+            rm -f "$tmp"
+            print_repair_commands "$want_uid"
+            return 0
+        fi
+        if [ -s "$tmp" ] && [ "$(tail -c 1 "$tmp" | wc -l)" -eq 0 ]; then
+            if ! printf '\n' >>"$tmp"; then
+                rm -f "$tmp"
+                print_repair_commands "$want_uid"
+                return 0
+            fi
+        fi
+    else
+        if ! printf '# %s daemon IPC allow-list: one uid per line.\n' \
+            "@MW_PRODUCT_NAME@" >"$tmp"; then
+            rm -f "$tmp"
+            print_repair_commands "$want_uid"
+            return 0
+        fi
+    fi
+    if ! printf '%s\n' "$want_uid" >>"$tmp"; then
+        rm -f "$tmp"
+        print_repair_commands "$want_uid"
+        return 0
+    fi
+    if ! mv -f "$tmp" "$users"; then
+        rm -f "$tmp"
+        print_repair_commands "$want_uid"
+        return 0
+    fi
+    echo "$slug: authorized uid $want_uid in $users"
+}
+
+count=${1:-0}
+add_installing_user
+if command -v systemctl >/dev/null 2>&1; then
+    systemctl daemon-reload >/dev/null 2>&1 || true
+    if [ "$count" = "1" ]; then
+        systemctl enable "$unit" >/dev/null 2>&1 || true
+        systemctl start "$unit" >/dev/null 2>&1 || true
+    elif [ "$count" -gt 1 ] 2>/dev/null; then
+        systemctl try-restart "$unit" >/dev/null 2>&1 || true
+    fi
+else
+    echo "systemctl unavailable; enable and start the service manually:" >&2
+    echo "  sudo systemctl enable --now $unit" >&2
+fi
+
+exit 0

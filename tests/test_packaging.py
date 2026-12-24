@@ -37,6 +37,37 @@ def cmd_order(text):
             and restart_m.start() > reload_m.start())
 
 
+def cpack_var(text, name):
+    m = re.search(rf'^set\({re.escape(name)} "(.*)"\)\s*$', text, re.M)
+    if m:
+        return m.group(1)
+    return None
+
+
+def cache_var(build, name):
+    cache = build / "CMakeCache.txt"
+    if not cache.exists():
+        return None
+    m = re.search(rf"^{re.escape(name)}:[^=]*=(.*)$", cache.read_text(),
+                  re.M)
+    return m.group(1).strip() if m else None
+
+
+def shell_function(text, name):
+    m = re.search(rf'^{re.escape(name)}\s*\(\)\s*\{{', text, re.M)
+    if not m:
+        return ""
+    depth = 0
+    for idx in range(m.end() - 1, len(text)):
+        if text[idx] == "{":
+            depth += 1
+        elif text[idx] == "}":
+            depth -= 1
+            if depth == 0:
+                return text[m.start():idx + 1]
+    return ""
+
+
 def main():
     if len(sys.argv) != 2:
         print("usage: test_packaging.py <build-dir>")
@@ -636,6 +667,392 @@ def main():
                   "packaged logrotate snippet must match generated snippet")
     elif not (build / "steadipie-daemon").exists():
         print("packaging: no built daemon (deb checks skipped)")
+
+    # RPM packaging generation checks (CPackRPM variables confirmed against
+    # the local CPackRPM module docs/implementation). Building the actual RPM
+    # additionally needs rpmbuild/rpm from the target RPM distro.
+    license_m = re.search(
+        r"^MW_PACKAGE_LICENSE:STRING=(.*)$",
+        (build / "CMakeCache.txt").read_text()
+        if (build / "CMakeCache.txt").exists() else "", re.M)
+    license_value = license_m.group(1).strip() if license_m else "Unspecified"
+    check(re.search(r'set\(MW_PACKAGE_LICENSE\s+"Unspecified"\s+CACHE\s+STRING',
+                    cmake_text) is not None,
+          "CMakeLists.txt must define MW_PACKAGE_LICENSE cache default Unspecified")
+    for var in ("MW_RPM_PACKAGE_REQUIRES", "MW_RPM_PACKAGE_RECOMMENDS"):
+        check(re.search(rf'set\({var}\b.*?CACHE\s+STRING', cmake_text,
+                        re.S) is not None,
+              f"CMakeLists.txt must expose {var} as a cache override")
+    proj_version_m = re.search(r"^project\([^)]*\bVERSION\s+([0-9.]+)",
+                               cmake_text, re.M)
+    project_version = proj_version_m.group(1) if proj_version_m else ""
+    check(bool(project_version), "CMakeLists.txt must declare project VERSION")
+
+    rpm_metadata = {
+        "CPACK_RPM_PACKAGE_NAME": product_slug,
+        "CPACK_RPM_PACKAGE_VENDOR": f"{product_name} contributors",
+        "CPACK_RPM_PACKAGE_SUMMARY":
+            "Keeps network identity consistent and leak-free around the "
+            "current public IP",
+        "CPACK_RPM_PACKAGE_URL":
+            f"https://github.com/MB-PieSec/{product_name}",
+        "CPACK_RPM_PACKAGE_GROUP": "Applications/System",
+        "CPACK_RPM_PACKAGE_LICENSE": license_value,
+    }
+    for var, expected in rpm_metadata.items():
+        got = cpack_var(cpack, var)
+        check(got == expected,
+              f"CPack RPM metadata {var} must be {expected!r} (got {got!r})")
+    check(product_name in (cpack_var(cpack, "CPACK_RPM_PACKAGE_DESCRIPTION")
+                           or ""),
+          "CPACK_RPM_PACKAGE_DESCRIPTION must describe the product")
+    check(cpack_var(cpack, "CPACK_RPM_COMPONENT_INSTALL") == "ON" and
+          cpack_var(cpack, "CPACK_RPM_MAIN_COMPONENT") == "Runtime",
+          "CPack RPM must package only the Runtime component unsuffixed")
+
+    default_rpm_requires = ", ".join(sorted((
+        "gawk", "libcurl", "openssl-libs", "libsodium", "libmaxminddb",
+        "libX11", "nftables", "systemd")))
+    default_rpm_recommends = (
+        "ca-certificates, logrotate, (systemd-resolved or NetworkManager)")
+    configured_requires = cache_var(build, "MW_RPM_PACKAGE_REQUIRES")
+    if configured_requires is None:
+        configured_requires = default_rpm_requires
+    configured_recommends = cache_var(build, "MW_RPM_PACKAGE_RECOMMENDS")
+    if configured_recommends is None:
+        configured_recommends = default_rpm_recommends
+    rpm_requires = cpack_var(cpack, "CPACK_RPM_PACKAGE_REQUIRES") or ""
+    check(rpm_requires == configured_requires,
+          "CPACK_RPM_PACKAGE_REQUIRES must match configured "
+          f"MW_RPM_PACKAGE_REQUIRES ({configured_requires!r}, got "
+          f"{rpm_requires!r})")
+    rpm_recommends = cpack_var(cpack, "CPACK_RPM_PACKAGE_RECOMMENDS") or ""
+    check(rpm_recommends == configured_recommends,
+          "CPACK_RPM_PACKAGE_RECOMMENDS must match configured "
+          f"MW_RPM_PACKAGE_RECOMMENDS ({configured_recommends!r}, got "
+          f"{rpm_recommends!r})")
+    if configured_requires == default_rpm_requires:
+        for req in ("gawk", "libcurl", "openssl-libs", "libsodium",
+                    "libmaxminddb", "libX11", "nftables", "systemd"):
+            check(re.search(rf'(^|,\s*){re.escape(req)}(\s*,|$)',
+                            rpm_requires) is not None,
+                  f"CPACK_RPM_PACKAGE_REQUIRES must include {req}")
+        for deb_only in ("libcurl4", "libssl3", "libsodium23"):
+            check(deb_only not in rpm_requires,
+                  f"CPACK_RPM_PACKAGE_REQUIRES must not use Debian name "
+                  f"{deb_only}")
+    if configured_recommends == default_rpm_recommends:
+        for rec in ("ca-certificates", "logrotate"):
+            check(re.search(rf'(^|,\s*){re.escape(rec)}(\s*,|$)',
+                            rpm_recommends) is not None,
+                  f"CPACK_RPM_PACKAGE_RECOMMENDS must include {rec}")
+        check("(systemd-resolved or NetworkManager)" in rpm_recommends,
+              "CPACK_RPM_PACKAGE_RECOMMENDS must offer systemd-resolved or "
+              "NetworkManager")
+
+    rpm_filelist = cpack_var(cpack, "CPACK_RPM_USER_FILELIST") or ""
+    rpm_filelist_rt = cpack_var(cpack, "CPACK_RPM_RUNTIME_USER_FILELIST") or ""
+    for path in (f"/etc/{product_slug}/users.conf.example",
+                 f"/etc/logrotate.d/{product_slug}",
+                 f"/etc/opt/chrome/native-messaging-hosts/"
+                 f"{product_slug}_native_host.json",
+                 f"/etc/chromium/native-messaging-hosts/"
+                 f"{product_slug}_native_host.json"):
+        check(f"%config(noreplace) {path}" in rpm_filelist and
+              f"%config(noreplace) {path}" in rpm_filelist_rt,
+              f"CPack RPM config filelist must mark {path} %config(noreplace)")
+
+    rpm_script_vars = (
+        ("CPACK_RPM_POST_INSTALL_SCRIPT_FILE", "postinstall"),
+        ("CPACK_RPM_PRE_UNINSTALL_SCRIPT_FILE", "preuninstall"),
+        ("CPACK_RPM_POST_UNINSTALL_SCRIPT_FILE", "postuninstall"),
+    )
+    for var, name in rpm_script_vars:
+        val = cpack_var(cpack, var)
+        check(val is not None and pathlib.Path(val).name == name and
+              (build / name).exists(),
+              f"{var} must point to generated {name}")
+
+    for name in ("postinstall.in", "preuninstall.in", "postuninstall.in"):
+        tpath = repo / "packaging" / "rpm" / name
+        check(tpath.exists(), f"RPM template missing: {name}")
+        if not tpath.exists():
+            continue
+        text = tpath.read_text()
+        check(text.startswith("#!/bin/sh\n"),
+              f"RPM template {name} must start with #!/bin/sh")
+        for placeholder in ("@MW_PRODUCT_SLUG@", "@MW_PRODUCT_NAME@",
+                            "@CMAKE_INSTALL_FULL_BINDIR@"):
+            check(placeholder in text,
+                  f"RPM template {name} missing {placeholder}")
+        if product_name and product_slug:
+            check(product_name not in text and product_slug not in text,
+                  f"RPM template {name} hardcodes product name or slug")
+
+    rpm_scripts = {}
+    for name in ("postinstall", "preuninstall", "postuninstall"):
+        spath = build / name
+        check(spath.exists(), f"generated RPM {name} missing: {spath}")
+        text = spath.read_text() if spath.exists() else ""
+        rpm_scripts[name] = text
+        if spath.exists():
+            check(bool(spath.stat().st_mode & 0o111),
+                  f"generated RPM {name} must be executable")
+        check(text.startswith("#!/bin/sh\n"),
+              f"generated RPM {name} must start with #!/bin/sh")
+        check(re.search(r"@[A-Z][A-Z0-9_]*@", text) is None,
+              f"generated RPM {name} left a configure placeholder")
+        for shell in ("sh", "bash"):
+            if spath.exists() and shutil.which(shell):
+                syntax = subprocess.run([shell, "-n", str(spath)],
+                                        capture_output=True, text=True)
+                check(syntax.returncode == 0,
+                      f"generated RPM {name} {shell} -n failed: "
+                      f"{syntax.stderr.strip()}")
+
+    rpm_post = rpm_scripts.get("postinstall", "")
+    for needle in ("SUDO_USER", "PKEXEC_UID", "users.conf", "mktemp",
+                   "mv -f", "chmod 0755", "chown root:root",
+                   "systemctl daemon-reload", "systemctl enable",
+                   "systemctl start", "systemctl try-restart", "-gt 1",
+                   '-L "$etc_dir"'):
+        check(needle in rpm_post, f"RPM postinstall missing {needle}")
+    check(re.search(r'^count=\$\{1:-0\}$', rpm_post, re.M) is not None and
+          'if [ "$count" = "1" ]' in rpm_post and
+          '[ "$count" -gt 1 ]' in rpm_post,
+          "RPM postinstall must branch on $1=1 fresh and $1>1 upgrade")
+    check(cmd_order(rpm_post),
+          "RPM postinstall must daemon-reload before try-restart")
+    reload_m = re.search(r"^\s*systemctl daemon-reload\b", rpm_post, re.M)
+    enable_m = re.search(r"^\s*systemctl enable\b", rpm_post, re.M)
+    start_m = re.search(r"^\s*systemctl start\b", rpm_post, re.M)
+    check(bool(reload_m and enable_m and start_m and
+               reload_m.start() < enable_m.start() < start_m.start()),
+          "RPM postinstall must daemon-reload then enable then start fresh")
+
+    rpm_pre = rpm_scripts.get("preuninstall", "")
+    for needle in ("disarm", "dns-restore", "tz-restore", "systemctl stop",
+                   "systemctl disable", '"$count" = "0"'):
+        check(needle in rpm_pre, f"RPM preuninstall missing {needle}")
+    rpm_ctl_m = re.search(r'^ctl_bin="([^"]*)/\$\{slug\}ctl"$', rpm_pre, re.M)
+    check(rpm_ctl_m is not None and rpm_ctl_m.group(1).startswith("/"),
+          "RPM preuninstall must call ${bindir}/${slug}ctl")
+
+    rpm_postun = rpm_scripts.get("postuninstall", "")
+    check("systemctl daemon-reload" in rpm_postun and
+          '"$count" = "0"' in rpm_postun,
+          "RPM postuninstall must daemon-reload on final removal")
+    check(re.search(r"\brm\s+-[rf]", rpm_postun) is None,
+          "RPM postuninstall must preserve /var/lib, /etc and logs")
+
+    if (shutil.which("rpmbuild") and shutil.which("rpm") and
+            shutil.which("cpack") and
+            (build / f"{product_slug}-daemon").exists()):
+        for stale in build.glob("*.rpm"):
+            stale.unlink()
+        run = subprocess.run(["cpack", "-G", "RPM"], cwd=build,
+                             capture_output=True, text=True, timeout=300)
+        check(run.returncode == 0,
+              f"cpack RPM generation must succeed (rc={run.returncode})")
+        rpms = sorted(build.glob("*.rpm"))
+        check(len(rpms) >= 1,
+              "cpack must produce an .rpm when rpmbuild is available")
+        if rpms:
+            rpm_file = str(rpms[0])
+            qf = subprocess.run(
+                ["rpm", "-qp", "--qf",
+                 "%{NAME}\n%{VENDOR}\n%{LICENSE}\n%{URL}\n%{GROUP}\n"
+                 "%{SUMMARY}\n", rpm_file],
+                capture_output=True, text=True)
+            check(qf.returncode == 0,
+                  f"rpm metadata query failed: {qf.stderr.strip()}")
+            lines = qf.stdout.splitlines()
+            if len(lines) >= 6:
+                check(lines[0] == product_slug, "RPM Name mismatch")
+                check(lines[1] == f"{product_name} contributors",
+                      "RPM Vendor mismatch")
+                check(lines[2] == license_value, "RPM License mismatch")
+                check(lines[3] == f"https://github.com/MB-PieSec/{product_name}",
+                      "RPM URL mismatch")
+                check(lines[4] == "Applications/System", "RPM Group mismatch")
+                check(bool(lines[5].strip()), "RPM Summary missing")
+            req_q = subprocess.run(["rpm", "-qp", "--requires", rpm_file],
+                                   capture_output=True, text=True)
+            check(req_q.returncode == 0, "rpm --requires query failed")
+            for req in (x.strip() for x in configured_requires.split(",")):
+                if req:
+                    check(re.search(rf"^\s*{re.escape(req)}(\s|$)",
+                                    req_q.stdout, re.M) is not None,
+                          f"built RPM must explicitly require {req}")
+            rec_q = subprocess.run(["rpm", "-qp", "--recommends", rpm_file],
+                                   capture_output=True, text=True)
+            check(rec_q.returncode == 0, "rpm --recommends query failed")
+            for rec in (x.strip() for x in configured_recommends.split(",")):
+                if rec:
+                    check(re.search(rf"^\s*{re.escape(rec)}(\s|$)",
+                                    rec_q.stdout, re.M) is not None,
+                          f"built RPM must explicitly recommend {rec}")
+            cfg_q = subprocess.run(["rpm", "-qp", "--configfiles", rpm_file],
+                                   capture_output=True, text=True)
+            if cfg_q.returncode == 0:
+                for path in (f"/etc/{product_slug}/users.conf.example",
+                             f"/etc/logrotate.d/{product_slug}",
+                             f"/etc/opt/chrome/native-messaging-hosts/"
+                             f"{product_slug}_native_host.json",
+                             f"/etc/chromium/native-messaging-hosts/"
+                             f"{product_slug}_native_host.json"):
+                    check(path in cfg_q.stdout.splitlines(),
+                          f"built RPM config files must include {path}")
+            scr_q = subprocess.run(["rpm", "-qp", "--scripts", rpm_file],
+                                   capture_output=True, text=True)
+            check(scr_q.returncode == 0 and "systemctl" in scr_q.stdout and
+                  "disarm" in scr_q.stdout,
+                  "built RPM must carry the systemd/cleanup scriptlets")
+    else:
+        if not (shutil.which("rpmbuild") and shutil.which("rpm")):
+            print("packaging: rpmbuild/rpm not available; "
+                  "RPM package build skipped")
+        else:
+            print("packaging: daemon not built; RPM package build skipped")
+
+    # Arch Linux PKGBUILD + .install generation checks (makepkg is not
+    # invoked here; makepkg/Arch install is verified on an Arch VM).
+    arch_pkg_tpl = repo / "packaging" / "arch" / "PKGBUILD.in"
+    arch_inst_tpl = repo / "packaging" / "arch" / "install.in"
+    for tpath in (arch_pkg_tpl, arch_inst_tpl):
+        check(tpath.exists(), f"Arch template missing: {tpath}")
+        if tpath.exists():
+            text = tpath.read_text()
+            if product_name and product_slug:
+                check(product_name not in text and product_slug not in text,
+                      f"Arch template {tpath.name} hardcodes product name/slug")
+    if arch_pkg_tpl.exists():
+        tpl = arch_pkg_tpl.read_text()
+        for placeholder in ("@MW_PRODUCT_SLUG@", "@MW_PRODUCT_NAME@",
+                            "@PROJECT_VERSION@", "@MW_PACKAGE_LICENSE@"):
+            check(placeholder in tpl,
+                  f"PKGBUILD.in missing {placeholder}")
+    if arch_inst_tpl.exists():
+        tpl = arch_inst_tpl.read_text()
+        for placeholder in ("@MW_PRODUCT_SLUG@", "@MW_PRODUCT_NAME@",
+                            "@CMAKE_INSTALL_FULL_BINDIR@"):
+            check(placeholder in tpl,
+                  f"arch install.in missing {placeholder}")
+
+    arch_pkg = build / "PKGBUILD"
+    arch_install = build / f"{product_slug}.install"
+    check(arch_pkg.exists(), f"generated PKGBUILD missing: {arch_pkg}")
+    check(arch_install.exists(),
+          f"generated {product_slug}.install missing: {arch_install}")
+    pkg_text = arch_pkg.read_text() if arch_pkg.exists() else ""
+    inst_text = arch_install.read_text() if arch_install.exists() else ""
+    for label, text in (("PKGBUILD", pkg_text),
+                        (f"{product_slug}.install", inst_text)):
+        check(re.search(r"@[A-Z][A-Z0-9_]*@", text) is None,
+              f"generated {label} left a configure placeholder")
+
+    for line in (f"pkgname={product_slug}",
+                 f"pkgver={project_version}",
+                 "pkgrel=1",
+                 "arch=('x86_64' 'aarch64')",
+                 f'url="https://github.com/MB-PieSec/{product_name}"',
+                 f"license=('{license_value}')",
+                 "makedepends=('cmake' 'git')",
+                 f"install={product_slug}.install",
+                 'source=("$pkgname-$pkgver.tar.gz")',
+                 "sha256sums=('SKIP')"):
+        check(re.search(rf"^{re.escape(line)}$", pkg_text, re.M) is not None,
+              f"generated PKGBUILD missing line {line}")
+    check(re.search(r"^pkgdesc=\S", pkg_text, re.M) is not None,
+          "generated PKGBUILD missing pkgdesc")
+    dep_m = re.search(r"^depends=\((.*)\)$", pkg_text, re.M)
+    depends = dep_m.group(1) if dep_m else ""
+    for dep in ("curl", "openssl", "libsodium", "libmaxminddb", "libx11",
+                "nftables", "systemd", "ca-certificates", "logrotate"):
+        check(f"'{dep}'" in depends,
+              f"PKGBUILD depends must include {dep}")
+    backup_m = re.search(r"^backup=\((.*)\)$", pkg_text, re.M)
+    backup = backup_m.group(1) if backup_m else ""
+    for rel in (f"etc/{product_slug}/users.conf.example",
+                f"etc/logrotate.d/{product_slug}",
+                f"etc/opt/chrome/native-messaging-hosts/"
+                f"{product_slug}_native_host.json",
+                f"etc/chromium/native-messaging-hosts/"
+                f"{product_slug}_native_host.json"):
+        check(f"'{rel}'" in backup, f"PKGBUILD backup must list {rel}")
+        check(f"'/{rel}'" not in backup,
+              f"PKGBUILD backup path must not have a leading slash: {rel}")
+
+    arch_build = shell_function(pkg_text, "build")
+    arch_package = shell_function(pkg_text, "package")
+    check('cd "$srcdir/$pkgname-$pkgver"' in arch_build and
+          "cmake -S . -B build" in arch_build and
+          "-DCMAKE_BUILD_TYPE=Release" in arch_build and
+          "-DCMAKE_INSTALL_PREFIX=/usr" in arch_build and
+          'cmake --build build -j"$(nproc)"' in arch_build,
+          "PKGBUILD build() must configure Release with /usr and build")
+    check('cd "$srcdir/$pkgname-$pkgver"' in arch_package and
+          'DESTDIR="$pkgdir" cmake --install build --prefix /usr' in
+          arch_package,
+          "PKGBUILD package() must install with DESTDIR=$pkgdir")
+    check("--component Runtime" in arch_package,
+          "PKGBUILD package() must install only the Runtime component "
+          "(CUI's own install rules must stay out of the package)")
+
+    if arch_pkg.exists() and shutil.which("bash"):
+        syntax = subprocess.run(["bash", "-n", str(arch_pkg)],
+                                capture_output=True, text=True)
+        check(syntax.returncode == 0,
+              f"PKGBUILD bash -n failed: {syntax.stderr.strip()}")
+    for shell in ("bash", "sh"):
+        if arch_install.exists() and shutil.which(shell):
+            syntax = subprocess.run([shell, "-n", str(arch_install)],
+                                    capture_output=True, text=True)
+            check(syntax.returncode == 0,
+                  f"{product_slug}.install {shell} -n failed: "
+                  f"{syntax.stderr.strip()}")
+
+    for fn in ("post_install", "post_upgrade", "pre_remove", "post_remove"):
+        check(bool(shell_function(inst_text, fn)),
+              f"{product_slug}.install missing {fn}()")
+    for needle in ("SUDO_USER", "PKEXEC_UID", "users.conf", "mktemp",
+                   "mv -f", "chmod 0755", "chown root:root",
+                   "systemctl daemon-reload", "systemctl enable",
+                   "systemctl start", "systemctl try-restart",
+                   "systemctl stop", "systemctl disable", "disarm",
+                   "dns-restore", "tz-restore", '-L "$etc_dir"'):
+        check(needle in inst_text,
+              f"{product_slug}.install missing {needle}")
+    post_install_body = shell_function(inst_text, "post_install")
+    post_upgrade_body = shell_function(inst_text, "post_upgrade")
+    pre_remove_body = shell_function(inst_text, "pre_remove")
+    post_remove_body = shell_function(inst_text, "post_remove")
+    check("systemctl daemon-reload" in post_install_body and
+          "systemctl enable" in post_install_body and
+          "systemctl start" in post_install_body and
+          "try-restart" not in post_install_body,
+          "Arch post_install must reload, enable and start")
+    check("systemctl daemon-reload" in post_upgrade_body and
+          "systemctl try-restart" in post_upgrade_body and
+          "systemctl enable" not in post_upgrade_body and
+          "systemctl start" not in post_upgrade_body,
+          "Arch post_upgrade must reload and try-restart only")
+    check("systemctl stop" in pre_remove_body and
+          "systemctl disable" in pre_remove_body and
+          "disarm" in pre_remove_body and
+          "dns-restore" in pre_remove_body and
+          "tz-restore" in pre_remove_body,
+          "Arch pre_remove must stop, disarm/restore and disable")
+    check("systemctl daemon-reload" in post_remove_body and
+          "systemctl stop" not in post_remove_body and
+          "rm -rf" not in post_remove_body,
+          "Arch post_remove must reload and preserve state/logs")
+    check("rm -rf" not in inst_text,
+          "Arch install script must not delete user state/logs")
+    arch_ctl_m = re.search(r'^ctl_bin="([^"]*)/\$\{slug\}ctl"$', inst_text,
+                           re.M)
+    check(arch_ctl_m is not None and arch_ctl_m.group(1).startswith("/"),
+          "Arch install script must call ${bindir}/${slug}ctl")
 
     if failures:
         print(f"packaging: {failures} check(s) failed")

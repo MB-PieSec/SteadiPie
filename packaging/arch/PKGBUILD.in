@@ -1,0 +1,27 @@
+# Maintainer: @MW_PRODUCT_NAME@ contributors
+pkgname=@MW_PRODUCT_SLUG@
+pkgver=@PROJECT_VERSION@
+pkgrel=1
+pkgdesc="@MW_PRODUCT_NAME@ keeps network identity consistent and leak-free around the current public IP"
+arch=('x86_64' 'aarch64')
+url="https://github.com/MB-PieSec/@MW_PRODUCT_NAME@"
+license=('@MW_PACKAGE_LICENSE@')
+depends=('curl' 'openssl' 'libsodium' 'libmaxminddb' 'libx11' 'nftables' 'systemd' 'ca-certificates' 'logrotate')
+makedepends=('cmake' 'git')
+install=@MW_PRODUCT_SLUG@.install
+backup=('etc/@MW_PRODUCT_SLUG@/users.conf.example' 'etc/logrotate.d/@MW_PRODUCT_SLUG@' 'etc/opt/chrome/native-messaging-hosts/@MW_PRODUCT_SLUG@_native_host.json' 'etc/chromium/native-messaging-hosts/@MW_PRODUCT_SLUG@_native_host.json')
+source=("$pkgname-$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+build() {
+    cd "$srcdir/$pkgname-$pkgver"
+    cmake -S . -B build \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX=/usr
+    cmake --build build -j"$(nproc)"
+}
+
+package() {
+    cd "$srcdir/$pkgname-$pkgver"
+    DESTDIR="$pkgdir" cmake --install build --prefix /usr --component Runtime
+}

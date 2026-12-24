@@ -668,4 +668,126 @@ set(CPACK_DEBIAN_FILE_NAME "DEB-DEFAULT")
 set(CPACK_GENERATOR "DEB")
 # E5: the installed package must contain stripped release binaries.
 set(CPACK_STRIP_FILES TRUE)
+
+# Packaging license placeholder: the owner has not chosen a project license
+# yet, so RPM and Arch metadata use this cache variable (override with
+# -DMW_PACKAGE_LICENSE=... once chosen).
+set(MW_PACKAGE_LICENSE "Unspecified" CACHE STRING
+    "Package metadata license string (placeholder until the owner chooses one)")
+
+# RPM runtime Requires default to Fedora/RHEL package names. Other RPM
+# distros (openSUSE) use different names, so both lists are cache variables
+# that a packager can override without editing this file. The library names
+# are derived from the same linked library locations used for the DEB mapping.
+function(_mw_rpm_pkg_for_lib lib out)
+    if(NOT lib)
+        return()
+    endif()
+    get_filename_component(_name "${lib}" NAME)
+    if(_name MATCHES "^libcurl")
+        set(_pkg "libcurl")
+    elseif(_name MATCHES "^libssl" OR _name MATCHES "^libcrypto")
+        set(_pkg "openssl-libs")
+    elseif(_name MATCHES "^libsodium")
+        set(_pkg "libsodium")
+    elseif(_name MATCHES "^libmaxminddb")
+        set(_pkg "libmaxminddb")
+    elseif(_name MATCHES "^libX11")
+        set(_pkg "libX11")
+    else()
+        message(FATAL_ERROR
+            "no RPM package mapping for linked library ${_name}; "
+            "update _mw_rpm_pkg_for_lib in CMakeLists.txt")
+    endif()
+    set(${out} "${_pkg}" PARENT_SCOPE)
+endfunction()
+
+set(MW_RPM_RUNTIME_REQUIRES "")
+foreach(_lib IN LISTS MW_DEB_LINKED_LIBS)
+    if(_lib)
+        set(_entries "${_lib}")
+        foreach(_entry IN LISTS _entries)
+            if(_entry MATCHES "^-" OR _entry MATCHES "^(optimized|debug|general|RELEASE|DEBUG)$")
+                continue()
+            endif()
+            _mw_rpm_pkg_for_lib("${_entry}" _pkg)
+            list(APPEND MW_RPM_RUNTIME_REQUIRES "${_pkg}")
+        endforeach()
+    endif()
+endforeach()
+list(REMOVE_DUPLICATES MW_RPM_RUNTIME_REQUIRES)
+# gawk: postinstall parses/appends users.conf with awk.
+list(APPEND MW_RPM_RUNTIME_REQUIRES gawk nftables systemd)
+list(SORT MW_RPM_RUNTIME_REQUIRES)
+string(REPLACE ";" ", " MW_RPM_REQUIRES_DEFAULT "${MW_RPM_RUNTIME_REQUIRES}")
+
+set(MW_RPM_PACKAGE_REQUIRES "${MW_RPM_REQUIRES_DEFAULT}" CACHE STRING
+    "RPM Requires (comma-separated Fedora/RHEL capability names; override for other RPM distros)")
+set(MW_RPM_PACKAGE_RECOMMENDS
+    "ca-certificates, logrotate, (systemd-resolved or NetworkManager)"
+    CACHE STRING
+    "RPM Recommends (comma-separated RPM capability expressions; override for other RPM distros)")
+
+# CPack RPM: `cpack -G RPM` from the same -DCMAKE_INSTALL_PREFIX=/usr build
+# (needs rpmbuild on the target distro). Variables below are the exact
+# CPackRPM names read by CMake's CPackRPM module. Runtime component only, like
+# DEB, so CUI's own install rules stay out of the package. The config files
+# are marked %config(noreplace) and the scriptlets match the maintainer-script
+# safety intent (safe users.conf update, removal keeps /var/lib, /etc, logs).
+set(CPACK_RPM_COMPONENT_INSTALL ON)
+set(CPACK_RPM_MAIN_COMPONENT Runtime)
+set(CPACK_RPM_PACKAGE_NAME "${MW_PRODUCT_SLUG}")
+set(CPACK_RPM_PACKAGE_VENDOR "${CPACK_PACKAGE_VENDOR}")
+set(CPACK_RPM_PACKAGE_SUMMARY "${CPACK_PACKAGE_DESCRIPTION_SUMMARY}")
+set(CPACK_RPM_PACKAGE_DESCRIPTION
+    "${MW_PRODUCT_NAME} keeps network identity consistent and leak-free around the current public IP.")
+set(CPACK_RPM_PACKAGE_URL "https://github.com/MB-PieSec/${MW_PRODUCT_NAME}")
+set(CPACK_RPM_PACKAGE_GROUP "Applications/System")
+set(CPACK_RPM_PACKAGE_LICENSE "${MW_PACKAGE_LICENSE}")
+set(CPACK_RPM_PACKAGE_REQUIRES "${MW_RPM_PACKAGE_REQUIRES}")
+set(CPACK_RPM_PACKAGE_RECOMMENDS "${MW_RPM_PACKAGE_RECOMMENDS}")
+set(CPACK_RPM_FILE_NAME "RPM-DEFAULT")
+set(CPACK_RPM_POST_INSTALL_SCRIPT_FILE "${CMAKE_BINARY_DIR}/postinstall")
+set(CPACK_RPM_PRE_UNINSTALL_SCRIPT_FILE "${CMAKE_BINARY_DIR}/preuninstall")
+set(CPACK_RPM_POST_UNINSTALL_SCRIPT_FILE "${CMAKE_BINARY_DIR}/postuninstall")
+set(MW_RPM_CONFIG_FILELIST
+    "%config(noreplace) /etc/${MW_PRODUCT_SLUG}/users.conf.example"
+    "%config(noreplace) /etc/logrotate.d/${MW_PRODUCT_SLUG}"
+    "%config(noreplace) /etc/opt/chrome/native-messaging-hosts/${MW_PRODUCT_SLUG}_native_host.json"
+    "%config(noreplace) /etc/chromium/native-messaging-hosts/${MW_PRODUCT_SLUG}_native_host.json")
+set(CPACK_RPM_USER_FILELIST "${MW_RPM_CONFIG_FILELIST}")
+set(CPACK_RPM_RUNTIME_USER_FILELIST "${MW_RPM_CONFIG_FILELIST}")
+
+configure_file(
+    packaging/rpm/postinstall.in
+    ${CMAKE_BINARY_DIR}/postinstall
+    @ONLY)
+configure_file(
+    packaging/rpm/preuninstall.in
+    ${CMAKE_BINARY_DIR}/preuninstall
+    @ONLY)
+configure_file(
+    packaging/rpm/postuninstall.in
+    ${CMAKE_BINARY_DIR}/postuninstall
+    @ONLY)
+foreach(_mw_script postinstall preuninstall postuninstall)
+    execute_process(COMMAND chmod 0755 ${CMAKE_BINARY_DIR}/${_mw_script}
+                    RESULT_VARIABLE MW_RPM_SCRIPT_CHMOD)
+    if(NOT MW_RPM_SCRIPT_CHMOD EQUAL 0)
+        message(FATAL_ERROR "cannot chmod generated ${_mw_script}")
+    endif()
+endforeach()
+
+# Arch Linux packaging: generated PKGBUILD + .install template pair in the
+# build directory only (docs/INSTALL_TEST.md documents the tarball + makepkg
+# flow). Product name/slug/version/license come from the CMake variables above.
+configure_file(
+    packaging/arch/PKGBUILD.in
+    ${CMAKE_BINARY_DIR}/PKGBUILD
+    @ONLY)
+configure_file(
+    packaging/arch/install.in
+    ${CMAKE_BINARY_DIR}/${MW_PRODUCT_SLUG}.install
+    @ONLY)
+
 include(CPack)

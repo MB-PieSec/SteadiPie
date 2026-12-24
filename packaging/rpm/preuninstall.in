@@ -1,0 +1,33 @@
+#!/bin/sh
+# @MW_PRODUCT_NAME@ RPM %preun scriptlet: on final removal ($1 = 0) stop the
+# daemon, disarm the firewall and restore any DNS/timezone takeover through
+# @CMAKE_INSTALL_FULL_BINDIR@/@MW_PRODUCT_SLUG@ctl, then disable the unit.
+# Upgrades ($1 >= 1) do nothing so the running service and its rules stay up.
+set -u
+
+slug=@MW_PRODUCT_SLUG@
+unit="$slug.service"
+ctl_bin="@CMAKE_INSTALL_FULL_BINDIR@/${slug}ctl"
+count=${1:-1}
+
+run_ctl() {
+    if [ -x "$ctl_bin" ]; then
+        "$ctl_bin" "$@" >/dev/null 2>&1 || true
+    elif command -v "${slug}ctl" >/dev/null 2>&1; then
+        "${slug}ctl" "$@" >/dev/null 2>&1 || true
+    fi
+}
+
+if [ "$count" = "0" ]; then
+    if command -v systemctl >/dev/null 2>&1; then
+        systemctl stop "$unit" >/dev/null 2>&1 || true
+    fi
+    run_ctl disarm
+    run_ctl dns-restore
+    run_ctl tz-restore
+    if command -v systemctl >/dev/null 2>&1; then
+        systemctl disable "$unit" >/dev/null 2>&1 || true
+    fi
+fi
+
+exit 0

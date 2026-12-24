@@ -2,8 +2,9 @@
 
 Status: the backend, the manual commands, the daemon's kill switch, and a
 systemd unit ordered before the network exist. The package installs the unit
-(and the native-messaging manifests and hotkey binary), then postinst enables
-and starts the service. The daemon starts **disarmed** by default (TD4); the
+(and the native-messaging manifests and hotkey binary), then its post-install
+hook (Debian `postinst`, RPM `%post`, Arch `post_install`) enables and starts
+the service. The daemon starts **disarmed** by default (TD4); the
 persisted Settings -> Kill switch -> "Arm the kill switch at startup"
 setting arms it at boot when you choose.
 
@@ -192,7 +193,7 @@ when you need continuous protection.
 
 `packaging/systemd/service.in` becomes `<slug>.service` in the build directory
 and is installed as `/usr/lib/systemd/system/<slug>.service` by the package.
-`postinst` enables and starts it; the daemon starts **disarmed** unless
+The post-install hook enables and starts it; the daemon starts **disarmed** unless
 `ks_arm_at_startup` is on (default off, TD4). The unit starts before the
 network:
 
