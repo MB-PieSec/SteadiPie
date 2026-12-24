@@ -86,7 +86,7 @@ The owner, not the agent, marks a task `confirmed`. The agent moves a task to
 
 ## UI redesign
 
-Design authority is `DESIGN.md`; the RD roadmap is `redesign.md`. Same confirmation protocol as everything else: one task at a time, report to `bugReports.md` during TestPhase, owner confirms. Order is the recommended order in `redesign.md`; do not reorder without the owner.
+Design authority is `DESIGN.md`. The RD tasks below are complete; their temporary roadmap file was removed after completion. Same confirmation protocol as everything else: one task at a time, report to `bugReports.md` during TestPhase, owner confirms.
 
 | Task  | Title                                                                                                                                           | Status      |
 | ----- | ----------------------------------------------------------------------------------------------------------------------------------------------- | ----------- |
@@ -102,12 +102,12 @@ Design authority is `DESIGN.md`; the RD roadmap is `redesign.md`. Same confirmat
 | R7b2  | Settings, Network tab restyle: hints, one dirty-gated Apply for IP checks and geo, toast/inline feedback, read-only interface cards                  | confirmed   |
 | R8    | Profiles restyle: name as card title, two-column field grid, timezone segmented control, stable per-profile widget ids, dirty-gated Apply, empty state | confirmed   |
 | R9    | Polish pass: loading/empty/error states, contrast in both themes, focus order, minimum size, reduced motion, software renderer; "as built" notes  | confirmed     |
-| RD1   | Kill switch card grouping and spacing (`redesign.md`)                                                                                           | confirmed   |
-| RD2   | Hint hierarchy and selective warning treatment (`redesign.md`)                                                                                  | confirmed   |
-| RD3   | Settings typography pass (`redesign.md`)                                                                                                        | confirmed   |
-| RD4   | Remaining Settings tabs consistency (`redesign.md`)                                                                                             | confirmed   |
-| RD5   | Sidebar footer treatment and 900x600 fit (`redesign.md`)                                                                                        | confirmed   |
-| RD6   | Empty/loading/error state consistency and final polish (`redesign.md`)                                                                          | confirmed   |
+| RD1   | Kill switch card grouping and spacing                                                                                                           | confirmed   |
+| RD2   | Hint hierarchy and selective warning treatment                                                                                                  | confirmed   |
+| RD3   | Settings typography pass                                                                                                                        | confirmed   |
+| RD4   | Remaining Settings tabs consistency                                                                                                             | confirmed   |
+| RD5   | Sidebar footer treatment and 900x600 fit                                                                                                        | confirmed   |
+| RD6   | Empty/loading/error state consistency and final polish                                                                                          | confirmed   |
 
 New UI pages from later feature tasks (M5.10, M5.11, M6.3, M7, M8.4, M9.4, M11.2) are built after R1–R4 so they land in the new module structure and shell. The owner decides that ordering.
 
