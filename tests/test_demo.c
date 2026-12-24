@@ -22,6 +22,20 @@ int main(void)
     MW_CHECK(strcmp(d.profiles.set.items[1].name, "united-states") == 0);
     fill_profiles(&d, 0);
     MW_CHECK(d.profiles.set.count == 0);
+    /* Demo refreshes reset the state but keep the cached sidebar textures. */
+    {
+        int ctx = 0;
+
+        d.brand_logo = (cui_texture)11;
+        d.brand_github = (cui_texture)22;
+        d.brand_heart = (cui_texture)33;
+        d.brand_ui = (const cui_ctx *)&ctx;
+        MW_CHECK(demo_apply(&d, "dashboard-protected") == 1);
+        MW_CHECK(d.brand_logo == (cui_texture)11);
+        MW_CHECK(d.brand_github == (cui_texture)22);
+        MW_CHECK(d.brand_heart == (cui_texture)33);
+        MW_CHECK(d.brand_ui == (const cui_ctx *)&ctx);
+    }
 #else
     printf("demo: demo states compiled out in NDEBUG build\n");
 #endif

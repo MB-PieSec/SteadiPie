@@ -537,7 +537,8 @@ add_test(NAME eventlog_ui COMMAND test_eventlog_ui)
 
 add_executable(test_shell_ui test_shell_ui.c
     ${CMAKE_SOURCE_DIR}/src/ui/helper.c
-    ${CMAKE_SOURCE_DIR}/src/ui/palette.c)
+    ${CMAKE_SOURCE_DIR}/src/ui/palette.c
+    ${CMAKE_SOURCE_DIR}/src/ui/brand_assets.c)
 target_link_libraries(test_shell_ui PRIVATE mw_common mw_hardening cui::cui)
 add_test(NAME shell_ui COMMAND test_shell_ui)
 

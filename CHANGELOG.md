@@ -3,6 +3,15 @@
 All notable changes to SteadiPie are recorded here. Versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.2.5] - 2026-12-24
+
+### Added
+
+- Sidebar branding: minimal logo mark beside the product name; "Beta" tag on
+  the version; GitHub repo icon/link, Donate emoji link placeholder and
+  "Made by MB-PieSec" credit.
+- Version bumped from 0.2.0 to 0.2.5.
+
 ## [0.2.0] - 2026-12-23
 
 This is the Linux test-phase candidate. The release gate (`F3`) and the

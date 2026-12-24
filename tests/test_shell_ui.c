@@ -71,7 +71,10 @@ static int captured_badge_has(const char *needle)
 #include <cui/cui_render.h>
 #include "ui_fake_daemon.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 static int failed;
 
@@ -534,6 +537,111 @@ int main(void)
         CHECK(footer.y < connected_footer.y);
         CHECK(footer.y >= 0 &&
               footer.y + footer.h <= 600.0f - MW_UI_SPACE_2 + 0.01f);
+    }
+
+    /* Sidebar brand row, links and version footer: compact logo + Beta
+     * version, GitHub/Donate open their configured URLs via the desktop
+     * opener, and the credit line is present. Use a fake xdg-open so the
+     * test never starts the real browser. */
+    {
+        dashboard_state links;
+        cui_rect brand, gr, dr;
+        char dir[128], script[256], logfile[256], vb[64];
+        char oldpath[4096];
+        const char *envpath = getenv("PATH");
+        FILE *fp;
+        int tries;
+
+        memset(&links, 0, sizeof links);
+        links.tab = MW_PAGE_DASHBOARD;
+        links.status_checked = 1;
+        links.connected = 1;
+        links.link_state = UI_LINK_CONNECTED;
+        links.have_updated = 1;
+        links.last_updated = cui_time(ui);
+        cui_set_viewport(ui, 900, 600, 1);
+        frames(ui, pages, count, &links, 3);
+        brand = cui_get_rect(ui, cui_make_id(ui, "sidebar-brand"));
+        gr = cui_get_rect(ui, cui_make_id(ui, "github-link"));
+        dr = cui_get_rect(ui, cui_make_id(ui, "donate-link"));
+        CHECK(brand.w > 0 && brand.h > 0);
+        CHECK(gr.w > 0 && gr.h > 0 && dr.w > 0 && dr.h > 0);
+        CHECK(links.brand_logo != 0 && links.brand_github != 0 &&
+              links.brand_heart != 0);
+        shell_version_text(vb, sizeof vb);
+        CHECK(strstr(vb, mw_version()) != NULL);
+        CHECK(strstr(vb, "0.2.5") != NULL);
+        CHECK(strstr(vb, text.version_beta) != NULL);
+        CHECK(strcmp(text.made_by, "Made by MB-PieSec") == 0);
+        CHECK(strstr(sidebar_repo_url, "https://github.com/MB-PieSec/") != NULL);
+        CHECK(strstr(sidebar_repo_url, MW_PRODUCT_NAME) != NULL);
+        CHECK(strstr(sidebar_donate_url, "example.com") != NULL);
+
+        (void)snprintf(dir, sizeof dir, "/tmp/mw-xdg-%ld", (long)getpid());
+        (void)snprintf(script, sizeof script, "%s/xdg-open", dir);
+        (void)snprintf(logfile, sizeof logfile, "%s/log", dir);
+        (void)mkdir(dir, 0700);
+        fp = fopen(script, "w");
+        CHECK(fp != NULL);
+        if (fp) {
+            (void)fprintf(fp,
+                          "#!/bin/sh\nprintf '%%s\\n' \"$1\" >> '%s'\n",
+                          logfile);
+            (void)fclose(fp);
+            CHECK(chmod(script, 0700) == 0);
+            if (envpath && strlen(envpath) + sizeof dir + 2 < sizeof oldpath) {
+                (void)snprintf(oldpath, sizeof oldpath, "%s:%s", dir,
+                               envpath);
+                CHECK(setenv("PATH", oldpath, 1) == 0);
+            } else {
+                CHECK(setenv("PATH", dir, 1) == 0);
+            }
+            if (gr.w > 0 && gr.h > 0) {
+                cui_input_mouse_move(ui, gr.x + gr.w / 2, gr.y + gr.h / 2);
+                frames(ui, pages, count, &links, 1);
+                cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+                frames(ui, pages, count, &links, 1);
+                cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+                frames(ui, pages, count, &links, 2);
+            }
+            if (dr.w > 0 && dr.h > 0) {
+                cui_input_mouse_move(ui, dr.x + dr.w / 2, dr.y + dr.h / 2);
+                frames(ui, pages, count, &links, 1);
+                cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+                frames(ui, pages, count, &links, 1);
+                cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+                frames(ui, pages, count, &links, 2);
+            }
+            {
+                char got[512] = "";
+                size_t got_len = 0;
+
+                for (tries = 0; tries < 100 && got_len < 2; tries++) {
+                    FILE *rf = fopen(logfile, "r");
+                    size_t n = 0;
+
+                    if (rf) {
+                        n = fread(got, 1, sizeof got - 1, rf);
+                        (void)fclose(rf);
+                        got[n] = '\0';
+                    }
+                    got_len = 0;
+                    for (size_t k = 0; k < n; k++)
+                        if (got[k] == '\n')
+                            got_len++;
+                    if (got_len < 2)
+                        (void)usleep(10000);
+                }
+                CHECK(strstr(got, sidebar_repo_url) != NULL);
+                CHECK(strstr(got, sidebar_donate_url) != NULL);
+            }
+            if (envpath)
+                (void)setenv("PATH", envpath, 1);
+            (void)unlink(logfile);
+            (void)unlink(script);
+            (void)rmdir(dir);
+        }
+        cui_set_viewport(ui, 1100, 720, 1);
     }
 
     cui_destroy(ui);

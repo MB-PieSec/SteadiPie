@@ -340,7 +340,17 @@ static void fill_leak(dashboard_state *d)
 /* Fills d from scratch for the named state; 1 when the name was known. */
 int demo_apply(dashboard_state *d, const char *name)
 {
+    /* Keep the lazily created sidebar textures across demo refreshes. */
+    cui_texture brand_logo = d->brand_logo;
+    cui_texture brand_github = d->brand_github;
+    cui_texture brand_heart = d->brand_heart;
+    const cui_ctx *brand_ui = d->brand_ui;
+
     memset(d, 0, sizeof *d);
+    d->brand_logo = brand_logo;
+    d->brand_github = brand_github;
+    d->brand_heart = brand_heart;
+    d->brand_ui = brand_ui;
     d->connected = 1;
     d->events_ok = 1;
     d->status_checked = 1;

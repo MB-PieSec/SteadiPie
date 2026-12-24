@@ -495,6 +495,10 @@ typedef struct ui_strings {
     const char *profile_locale_none;
     const char *rule_target_profile_placeholder;
     const char *rule_no_profiles;
+    const char *version_beta;
+    const char *github_tooltip;
+    const char *donate;
+    const char *made_by;
 } ui_strings;
 
 extern const ui_strings text;

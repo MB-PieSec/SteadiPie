@@ -456,5 +456,9 @@ const ui_strings text = {
     "No health checks yet",
     "No locale override",
     "Select a profile",
-    "Create a profile on the Profiles page first."
+    "Create a profile on the Profiles page first.",
+    "Beta",
+    "Open GitHub repository",
+    "Donate",
+    "Made by MB-PieSec"
 };

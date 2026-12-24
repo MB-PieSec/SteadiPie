@@ -347,6 +347,11 @@ typedef struct dashboard_state {
     bool resume_dialog;
     int hotkey_pid; /* panic hotkey helper child, 0 when not running */
     int refresh_now;
+    /* Sidebar brand textures, created lazily for the active CUI context. */
+    cui_texture brand_logo;
+    cui_texture brand_github;
+    cui_texture brand_heart;
+    const cui_ctx *brand_ui;
     cui_tone notice_tone;
     const char *notice;
     char error_notice[MW_UI_NOTICE_MAX];

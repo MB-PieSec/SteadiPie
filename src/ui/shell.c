@@ -1,10 +1,12 @@
 /* The navigation shell: registry, sidebar and the content area. The frame
  * loop and the refreshing live in main.c. */
+#include <cui/cui_app.h>
 #include <mw/branding.h>
 #include <mw/version.h>
 #include <stdio.h>
 #include <string.h>
 
+#include "brand_assets.h"
 #include "daemon_client.h"
 #include "palette.h"
 #include "shell.h"
@@ -102,6 +104,142 @@ static int shell_updated_line(const dashboard_state *d, double now,
     return 1;
 }
 
+/* Sidebar links. The repository URL uses the branded product name so the
+ * source has no product-name literal; the donation URL is a placeholder
+ * until the owner supplies the real link. */
+static const char sidebar_repo_url[] =
+    "https://github.com/MB-PieSec/" MW_PRODUCT_NAME;
+static const char sidebar_donate_url[] = "https://example.com/donate";
+
+static void shell_version_text(char *out, size_t cap)
+{
+    if (!out || cap == 0)
+        return;
+    (void)snprintf(out, cap, "%s %s", mw_version(), text.version_beta);
+}
+
+static void sidebar_assets(cui_ctx *ui, dashboard_state *d)
+{
+    if (d->brand_ui == ui)
+        return;
+    d->brand_ui = ui;
+    d->brand_logo = cui_image_create(ui, MW_UI_LOGO_PX, MW_UI_LOGO_PX,
+                                     mw_ui_logo_rgba());
+    d->brand_github = cui_image_create(ui, MW_UI_GITHUB_PX,
+                                       MW_UI_GITHUB_PX, mw_ui_github_rgba());
+    d->brand_heart = cui_image_create(ui, MW_UI_HEART_PX,
+                                      MW_UI_HEART_PX, mw_ui_heart_rgba());
+}
+
+typedef struct sidebar_icon_paint {
+    cui_texture tex;
+    cui_id id;
+} sidebar_icon_paint;
+
+typedef struct sidebar_donate_paint {
+    cui_texture heart;
+    cui_id id;
+} sidebar_donate_paint;
+
+static bool pointer_over(cui_ctx *ui, cui_rect r)
+{
+    cui_vec2 m = cui_mouse_pos(ui);
+
+    return m.x >= r.x && m.x <= r.x + r.w && m.y >= r.y &&
+           m.y <= r.y + r.h;
+}
+
+static void sidebar_focus_paint(cui_ctx *ui, cui_rect r, cui_id id)
+{
+    if (cui_focus_visible(ui, id))
+        cui_draw_rect_border(ui, r, CUI_CORNERS(7), (cui_color){ 0 },
+                             cui_color_of(ui, CUI_TOKEN_COLOR(
+                                                   CUI_TOKEN_FOCUS_RING)),
+                             2.0f);
+}
+
+static void paint_github_link(cui_ctx *ui, cui_rect r, void *user)
+{
+    const sidebar_icon_paint *p = user;
+    bool hover = pointer_over(ui, r);
+
+    if (hover)
+        cui_draw_rect(ui, r, CUI_CORNERS(7),
+                      cui_color_of(ui, CUI_COLOR_HOVER));
+    sidebar_focus_paint(ui, r, p->id);
+    if (p->tex) {
+        float side = 16.0f;
+        cui_rect ir = { r.x + (r.w - side) * 0.5f,
+                        r.y + (r.h - side) * 0.5f, side, side };
+        cui_color tint = hover ? cui_color_of(ui, CUI_COLOR_FOREGROUND)
+                               : cui_color_of(ui, CUI_COLOR_TEXT_SECONDARY);
+
+        cui_draw_image(ui, p->tex, ir, (cui_rect){ 0, 0, 1, 1 },
+                       CUI_CORNERS(0), tint);
+    }
+}
+
+static void paint_donate_link(cui_ctx *ui, cui_rect r, void *user)
+{
+    const sidebar_donate_paint *p = user;
+    cui_theme *theme = cui_theme_get(ui);
+    bool hover = pointer_over(ui, r);
+    float emoji = 15.0f;
+    cui_rect er = { r.x + 5.0f, r.y + (r.h - emoji) * 0.5f, emoji, emoji };
+    float ts = theme->text_sm * theme->font_scale;
+    cui_color fg = hover ? cui_color_of(ui, CUI_COLOR_FOREGROUND)
+                         : cui_color_of(ui, CUI_COLOR_TEXT_SECONDARY);
+
+    if (hover)
+        cui_draw_rect(ui, r, CUI_CORNERS(7),
+                      cui_color_of(ui, CUI_COLOR_HOVER));
+    sidebar_focus_paint(ui, r, p->id);
+    if (p->heart)
+        cui_draw_image(ui, p->heart, er, (cui_rect){ 0, 0, 1, 1 },
+                       CUI_CORNERS(0), (cui_color){ 255, 255, 255, 255 });
+    cui_draw_text(ui, CUI_FONT_MEDIUM, ts,
+                  (cui_vec2){ r.x + 5.0f + emoji + 5.0f,
+                              r.y + (r.h - ts) * 0.5f },
+                  fg, text.donate, -1);
+}
+
+static void sidebar_github_link(cui_ctx *ui, dashboard_state *d)
+{
+    cui_id id = cui_make_id(ui, "github-link");
+    sidebar_icon_paint paint = { d->brand_github, id };
+    cui_canvas_result r = cui_canvas_ex(
+        ui, "github-link", CUI_PX(24), CUI_PX(24), paint_github_link,
+        &paint, sizeof paint,
+        &(cui_canvas_opts){ .focusable = true });
+
+    if (r.hovered)
+        cui_set_cursor(ui, CUI_CURSOR_HAND);
+    cui_tooltip(ui, text.github_tooltip);
+    if (r.clicked)
+        (void)cui_app_open_url(sidebar_repo_url);
+}
+
+static void sidebar_donate_link(cui_ctx *ui, dashboard_state *d)
+{
+    cui_id id = cui_make_id(ui, "donate-link");
+    sidebar_donate_paint paint = { d->brand_heart, id };
+    cui_theme *theme = cui_theme_get(ui);
+    float ts = theme->text_sm * theme->font_scale;
+    float width = 5.0f + 15.0f + 5.0f +
+                  cui_measure_text(ui, CUI_FONT_MEDIUM, ts, text.donate,
+                                   -1).width +
+                  6.0f;
+    cui_canvas_result r = cui_canvas_ex(
+        ui, "donate-link", CUI_PX(width), CUI_PX(24), paint_donate_link,
+        &paint, sizeof paint,
+        &(cui_canvas_opts){ .focusable = true });
+
+    if (r.hovered)
+        cui_set_cursor(ui, CUI_CURSOR_HAND);
+    if (r.clicked)
+        (void)cui_app_open_url(sidebar_donate_url);
+}
+
 static void draw_sidebar(cui_ctx *ui, const page *pages, int count,
                          dashboard_state *d)
 {
@@ -109,13 +247,22 @@ static void draw_sidebar(cui_ctx *ui, const page *pages, int count,
         mw_ui_gradient_of(MW_UI_BRAND,
                           cui_get_theme_mode(ui) == CUI_THEME_LIGHT);
     cui_theme *theme = cui_theme_get(ui);
+    char version[64];
     int i;
 
+    sidebar_assets(ui, d);
+    shell_version_text(version, sizeof version);
     cui_column(ui, .id = "sidebar", .width = CUI_PX(224),
                .height = CUI_FILL, .pad_x = MW_UI_SPACE_2,
-               .pad_y = MW_UI_SPACE_2, .gap = MW_UI_SPACE_1) {
-        cui_gradient_text(ui, MW_PRODUCT_NAME, .font = CUI_FONT_MEDIUM,
-                          .size = 18, .from = brand.from, .to = brand.to);
+               .pad_y = MW_UI_SPACE_2) {
+        cui_row(ui, .id = "sidebar-brand", .width = CUI_FILL,
+                .gap = MW_UI_SPACE_2, .align = CUI_ALIGN_CENTER) {
+            cui_image(ui, d->brand_logo, .width = CUI_PX(28),
+                      .height = CUI_PX(28), .radius = 7.0f);
+            cui_gradient_text(ui, MW_PRODUCT_NAME, .font = CUI_FONT_MEDIUM,
+                              .size = 18, .from = brand.from,
+                              .to = brand.to);
+        }
         for (i = 0; i < count; i++) {
             if (i == 0 || strcmp(pages[i].section, pages[i - 1].section) != 0)
                 cui_nav_section(ui, pages[i].section);
@@ -126,6 +273,17 @@ static void draw_sidebar(cui_ctx *ui, const page *pages, int count,
                 d->tab = pages[i].id;
         }
         cui_spacer(ui);
+        cui_gap(ui, MW_UI_SPACE_1);
+        cui_row(ui, .id = "sidebar-links", .width = CUI_FILL,
+                .gap = MW_UI_SPACE_2, .align = CUI_ALIGN_CENTER) {
+            sidebar_github_link(ui, d);
+            sidebar_donate_link(ui, d);
+            cui_spacer(ui);
+            cui_text(ui, version, .font = CUI_FONT_BODY,
+                     .size = theme->text_sm,
+                     .color = CUI_COLOR_TEXT_MUTED, .nowrap = true);
+        }
+        cui_gap(ui, MW_UI_SPACE_1);
         /* Compact footer card (RD5): keeps the status, version and metadata
          * together with a clear boundary without stealing height from the
          * navigation at the 600px minimum. */
@@ -134,13 +292,8 @@ static void draw_sidebar(cui_ctx *ui, const page *pages, int count,
                    .gap = MW_UI_SPACE_1,
                    .bg = cui_color_of(ui, CUI_COLOR_SURFACE),
                    .border = 1, .radius = theme->radius_control) {
-            cui_row(ui, .width = CUI_FILL, .gap = MW_UI_SPACE_2,
-                    .align = CUI_ALIGN_CENTER) {
-                cui_badge(ui, shell_link_label(d), .dot = true,
-                          .tone = shell_link_tone(d));
-                cui_spacer(ui);
-                cui_muted(ui, mw_version());
-            }
+            cui_badge(ui, shell_link_label(d), .dot = true,
+                      .tone = shell_link_tone(d));
             if (ui_link_state_of(d) != UI_LINK_CONNECTED &&
                 ui_link_state_of(d) != UI_LINK_CHECKING &&
                 ui_link_state_of(d) != UI_LINK_CONNECTING)
@@ -158,6 +311,10 @@ static void draw_sidebar(cui_ctx *ui, const page *pages, int count,
                 }
             }
         }
+        cui_gap(ui, MW_UI_SPACE_1);
+        cui_text(ui, text.made_by, .font = CUI_FONT_BODY,
+                 .size = theme->text_xs, .color = CUI_COLOR_TEXT_SECONDARY,
+                 .align = CUI_TEXT_CENTER, .width = CUI_FILL);
     }
 }
 
