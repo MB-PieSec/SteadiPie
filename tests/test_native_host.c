@@ -280,6 +280,23 @@ int main(int argc, char **argv)
         MW_CHECK(len > 0 && reply_is(buf, len, 38, 0));
         MW_CHECK(strstr(buf, "command not allowed") != NULL);
 
+        /* Read-only state poll (site-mismatches) is on the five-command
+         * allow-list and reaches the daemon even while history is locked. */
+        MW_CHECK(send_msg(h.to_host,
+                          "{\"id\":46,\"cmd\":\"site-mismatches\"}") == 0);
+        len = recv_msg(h.from_host, buf, sizeof buf);
+        MW_CHECK(len > 0 && reply_is(buf, len, 46, 1));
+        {
+            mw_json_obj state;
+            uint64_t seq = 99;
+            const char *outcome;
+
+            MW_CHECK(mw_json_parse(buf, (size_t)len, &state) == MW_OK);
+            MW_CHECK(mw_json_uint(&state, "seq", &seq));
+            outcome = mw_json_str(&state, "outcome");
+            MW_CHECK(outcome != NULL && outcome[0] == '\0');
+        }
+
         MW_CHECK(send_msg(h.to_host,
                           "{\"id\":47,\"cmd\":\"browser-status\"}") == 0);
         len = recv_msg(h.from_host, buf, sizeof buf);

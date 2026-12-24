@@ -269,6 +269,7 @@
 #define MW_IPC_F_OFFSET                      "offset"
 #define MW_IPC_F_OK                          "ok"
 #define MW_IPC_F_ORIGINAL                    "original"
+#define MW_IPC_F_OUTCOME                     "outcome"
 #define MW_IPC_F_PANIC                       "panic"
 #define MW_IPC_F_PASSPHRASE_HEX              "passphrase_hex"
 #define MW_IPC_F_PATH                        "path"

@@ -547,7 +547,13 @@ public IP. It does not change the IP; it aligns everything around it.
   interstitial page offering Go back / Allow once / Remember / Block via
   the existing `site-action` command (newest blocked site only). Only
   hostnames ever reach the daemon or the log; the original URL is a
-  transient interstitial parameter. What this does not cover: the
+  transient interstitial parameter. The interstitial page can poll the
+  read-only `site-mismatches` state through the same host while it carries
+  the mismatch sequence, so desktop-side Allow once/Remember (or a daemon
+  resolution when the remembered IP returns) makes the tab load its target,
+  desktop-side Block sends it to `about:blank`, and a cleared or superseded
+  warning explains itself instead of acting stale; an unresolved or failed
+  desktop action leaves the warning pending. What this does not cover: the
   extension-layer redirect races the page load (the DNS REFUSED remains
   the hard halt when the resolver is in the path), subframe navigations
   are not reported, and a checked mismatch needs a known current IP.
@@ -705,14 +711,18 @@ public IP. It does not change the IP; it aligns everything around it.
 
 - The native messaging host (M10.1) is the browser extension's only bridge
   to the daemon. It validates framing and JSON shape, accepts only the
-  four browser commands the extension sends (`browser-context`,
-  `site-visit`, `site-action`, `browser-status`; anything else is refused
-  host-side), forwards to the daemon byte for byte, and checks the reply
+  five browser commands the extension sends (`browser-context`,
+  `site-visit`, `site-action`, `browser-status`, and the read-only
+  `site-mismatches` state poll; anything else is refused host-side),
+  forwards to the daemon byte for byte, and checks the reply
   id; the daemon re-validates everything and authenticates the peer uid
   (TD2), so the host adds no privilege beyond the IPC any authorized
-  local client already has. Oversized frames exit the host (fail closed). What
-  this does not cover: it is request/response only (no daemon push events
-  forwarded yet). The browser extension (M10.2+) is its only client, and the
+  local client already has. The poll returns only the same newest-mismatch
+  fields the extension already receives from a blocked visit, plus how that
+  mismatch was resolved, and cannot change state. Oversized frames exit
+  the host (fail closed). What this does not cover: it is
+  request/response only (no daemon push events forwarded yet). The browser
+  extension (M10.2+) is its only client, and the
   Tools -> Browser panel (M10.7) exposes extension activity, mode choice and
   hardened-launch controls.
 

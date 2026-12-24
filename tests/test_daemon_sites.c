@@ -387,6 +387,7 @@ int main(int argc, char **argv)
     mw_history seed;
     mw_json_obj reply;
     uint64_t value = 0;
+    uint64_t seq = 0;
     const char *stored = NULL;
     pid_t pid = 0, server_pid = 0;
     int status = 0;
@@ -515,16 +516,25 @@ int main(int argc, char **argv)
     MW_CHECK_STR(mw_json_str(&reply, "site"), "quote.example");
     MW_CHECK_STR(mw_json_str(&reply, "seen_ip"), QUOTE_IP);
     MW_CHECK_STR(mw_json_str(&reply, "now_ip"), NEW_IP);
+    MW_CHECK(mw_json_uint(&reply, "seq", &seq) && seq > 0);
     MW_CHECK(send_json(socket_path,
                        "{\"id\":17,\"cmd\":\"site-mismatches\"}",
                        17, &reply) == 1);
     MW_CHECK_STR(mw_json_str(&reply, "site"), "quote.example");
     MW_CHECK_STR(mw_json_str(&reply, "seen_ip"), QUOTE_IP);
     MW_CHECK_STR(mw_json_str(&reply, "now_ip"), NEW_IP);
+    MW_CHECK_STR(mw_json_str(&reply, "outcome"), "");
+    MW_CHECK(mw_json_uint(&reply, "seq", &value) && value == seq);
     MW_CHECK(send_json(socket_path,
                        "{\"id\":21,\"cmd\":\"site-action\","
                        "\"site\":\"quote.example\",\"mode\":0}",
                        21, &reply) == 1);
+    MW_CHECK(send_json(socket_path,
+                       "{\"id\":17,\"cmd\":\"site-mismatches\"}",
+                       17, &reply) == 1);
+    MW_CHECK_STR(mw_json_str(&reply, "site"), "");
+    MW_CHECK_STR(mw_json_str(&reply, "outcome"), "allow-once");
+    MW_CHECK(mw_json_uint(&reply, "seq", &value) && value == seq);
 
     /* BUG-036: empty site-action without a mismatch is refused and never
      * consumes allow-once slots. */
@@ -633,11 +643,25 @@ int main(int argc, char **argv)
     MW_CHECK_STR(mw_json_str(&reply, "site"), "bank.example");
     MW_CHECK_STR(mw_json_str(&reply, "seen_ip"), OLD_IP);
     MW_CHECK_STR(mw_json_str(&reply, "now_ip"), NEW_IP);
+    MW_CHECK(mw_json_uint(&reply, "seq", &value) && value > seq);
+    seq = value;
+    MW_CHECK(send_json(socket_path,
+                       "{\"id\":17,\"cmd\":\"site-mismatches\"}",
+                       17, &reply) == 1);
+    MW_CHECK_STR(mw_json_str(&reply, "site"), "bank.example");
+    MW_CHECK_STR(mw_json_str(&reply, "outcome"), "");
+    MW_CHECK(mw_json_uint(&reply, "seq", &value) && value == seq);
     MW_CHECK(chmod(dir, 0500) == 0);
     MW_CHECK(send_json(socket_path,
                        "{\"id\":21,\"cmd\":\"site-action\","
                        "\"site\":\"bank.example\",\"mode\":1}",
                        21, &reply) == -1);
+    MW_CHECK(send_json(socket_path,
+                       "{\"id\":17,\"cmd\":\"site-mismatches\"}",
+                       17, &reply) == 1);
+    MW_CHECK_STR(mw_json_str(&reply, "site"), "bank.example");
+    MW_CHECK_STR(mw_json_str(&reply, "outcome"), "");
+    MW_CHECK(mw_json_uint(&reply, "seq", &value) && value == seq);
     MW_CHECK(history_sites(socket_path, &reply, &value, &stored));
     MW_CHECK(value == 3);
     MW_CHECK(stored && strstr(stored, "bank.example\t" OLD_IP "\n") != NULL);
@@ -659,6 +683,8 @@ int main(int argc, char **argv)
                        "{\"id\":17,\"cmd\":\"site-mismatches\"}",
                        17, &reply) == 1);
     MW_CHECK_STR(mw_json_str(&reply, "site"), "");
+    MW_CHECK_STR(mw_json_str(&reply, "outcome"), "remember");
+    MW_CHECK(mw_json_uint(&reply, "seq", &value) && value == seq);
 
     /* BUG-036 same-site mismatch across two IP changes A->B then B->C: the
      * fresh C visit must refresh mismatch fields (not stay stuck at B) and
@@ -689,6 +715,9 @@ int main(int argc, char **argv)
     MW_CHECK_STR(mw_json_str(&reply, "site"), "other.example");
     MW_CHECK_STR(mw_json_str(&reply, "seen_ip"), OLD_IP);
     MW_CHECK_STR(mw_json_str(&reply, "now_ip"), C_IP);
+    MW_CHECK_STR(mw_json_str(&reply, "outcome"), "");
+    MW_CHECK(mw_json_uint(&reply, "seq", &value) && value > seq);
+    seq = value;
     MW_CHECK(send_json(socket_path,
                        "{\"id\":21,\"cmd\":\"site-action\","
                        "\"site\":\"other.example\",\"mode\":1}",
@@ -702,6 +731,8 @@ int main(int argc, char **argv)
                        "{\"id\":17,\"cmd\":\"site-mismatches\"}",
                        17, &reply) == 1);
     MW_CHECK_STR(mw_json_str(&reply, "site"), "");
+    MW_CHECK_STR(mw_json_str(&reply, "outcome"), "remember");
+    MW_CHECK(mw_json_uint(&reply, "seq", &value) && value == seq);
 
     /* A genuinely stale mismatch (another IP change with no fresh visit) is
      * rejected; a fresh same-site visit refreshes it and mode 0 still needs
@@ -715,6 +746,13 @@ int main(int argc, char **argv)
     MW_CHECK_STR(mw_json_str(&reply, "site"), "bank.example");
     MW_CHECK_STR(mw_json_str(&reply, "seen_ip"), NEW_IP);
     MW_CHECK_STR(mw_json_str(&reply, "now_ip"), C_IP);
+    MW_CHECK(mw_json_uint(&reply, "seq", &value) && value > seq);
+    seq = value;
+    MW_CHECK(send_json(socket_path,
+                       "{\"id\":17,\"cmd\":\"site-mismatches\"}",
+                       17, &reply) == 1);
+    MW_CHECK_STR(mw_json_str(&reply, "site"), "bank.example");
+    MW_CHECK_STR(mw_json_str(&reply, "outcome"), "");
     MW_CHECK(write_text_file(answer_path, D_IP "\n", 0644));
     MW_CHECK(wait_ip(socket_path, D_IP));
     MW_CHECK(send_json(socket_path,
@@ -722,6 +760,12 @@ int main(int argc, char **argv)
                        "\"site\":\"bank.example\",\"mode\":1}",
                        21, &reply) == -1);
     MW_CHECK_STR(mw_json_str(&reply, "error"), "no such mismatch");
+    MW_CHECK(send_json(socket_path,
+                       "{\"id\":17,\"cmd\":\"site-mismatches\"}",
+                       17, &reply) == 1);
+    MW_CHECK_STR(mw_json_str(&reply, "site"), "bank.example");
+    MW_CHECK_STR(mw_json_str(&reply, "outcome"), "");
+    MW_CHECK(mw_json_uint(&reply, "seq", &value) && value == seq);
     MW_CHECK(send_json(socket_path,
                        "{\"id\":33,\"cmd\":\"site-visit\","
                        "\"host\":\"bank.example\"}",
@@ -731,6 +775,13 @@ int main(int argc, char **argv)
     MW_CHECK_STR(mw_json_str(&reply, "site"), "bank.example");
     MW_CHECK_STR(mw_json_str(&reply, "seen_ip"), NEW_IP);
     MW_CHECK_STR(mw_json_str(&reply, "now_ip"), D_IP);
+    MW_CHECK(mw_json_uint(&reply, "seq", &value) && value > seq);
+    seq = value;
+    MW_CHECK(send_json(socket_path,
+                       "{\"id\":17,\"cmd\":\"site-mismatches\"}",
+                       17, &reply) == 1);
+    MW_CHECK_STR(mw_json_str(&reply, "site"), "bank.example");
+    MW_CHECK_STR(mw_json_str(&reply, "outcome"), "");
     MW_CHECK(send_json(socket_path,
                        "{\"id\":21,\"cmd\":\"site-action\","
                        "\"site\":\"bank.example\",\"mode\":0}",
@@ -739,6 +790,8 @@ int main(int argc, char **argv)
                        "{\"id\":17,\"cmd\":\"site-mismatches\"}",
                        17, &reply) == 1);
     MW_CHECK_STR(mw_json_str(&reply, "site"), "");
+    MW_CHECK_STR(mw_json_str(&reply, "outcome"), "allow-once");
+    MW_CHECK(mw_json_uint(&reply, "seq", &value) && value == seq);
 
     /* Late allow/remember no-ops stay accepted when the remembered IP matches
      * the current one, without changing history. */
@@ -788,6 +841,127 @@ int main(int argc, char **argv)
                        "{\"id\":17,\"cmd\":\"site-mismatches\"}",
                        17, &reply) == 1);
     MW_CHECK_STR(mw_json_str(&reply, "site"), "other.example");
+    MW_CHECK_STR(mw_json_str(&reply, "outcome"), "");
+    MW_CHECK(mw_json_uint(&reply, "seq", &value) && value > seq);
+    seq = value;
+
+    /* Desktop/browser sync: the remembered IP returns and a fresh same-site
+     * visit resolves the pending mismatch ("resolved", seq unchanged). */
+    MW_CHECK(write_text_file(answer_path, C_IP "\n", 0644));
+    MW_CHECK(wait_ip(socket_path, C_IP));
+    MW_CHECK(send_json(socket_path,
+                       "{\"id\":33,\"cmd\":\"site-visit\","
+                       "\"host\":\"other.example\"}",
+                       33, &reply) == 1);
+    MW_CHECK(mw_json_uint(&reply, "blocked", &value) && value == 0);
+    MW_CHECK(mw_json_uint(&reply, "checked", &value) && value == 1);
+    MW_CHECK(send_json(socket_path,
+                       "{\"id\":17,\"cmd\":\"site-mismatches\"}",
+                       17, &reply) == 1);
+    MW_CHECK_STR(mw_json_str(&reply, "site"), "");
+    MW_CHECK_STR(mw_json_str(&reply, "outcome"), "resolved");
+    MW_CHECK(mw_json_uint(&reply, "seq", &value) && value == seq);
+
+    /* A new mismatch resets the outcome; locking clears a pending one. */
+    MW_CHECK(send_json(socket_path,
+                       "{\"id\":33,\"cmd\":\"site-visit\","
+                       "\"host\":\"bank.example\"}",
+                       33, &reply) == 1);
+    MW_CHECK(mw_json_uint(&reply, "blocked", &value) && value == 1);
+    MW_CHECK(mw_json_uint(&reply, "checked", &value) && value == 1);
+    MW_CHECK(send_json(socket_path,
+                       "{\"id\":17,\"cmd\":\"site-mismatches\"}",
+                       17, &reply) == 1);
+    MW_CHECK_STR(mw_json_str(&reply, "site"), "bank.example");
+    MW_CHECK_STR(mw_json_str(&reply, "outcome"), "");
+    MW_CHECK(mw_json_uint(&reply, "seq", &value) && value > seq);
+    seq = value;
+    MW_CHECK(send_json(socket_path,
+                       "{\"id\":15,\"cmd\":\"lock-history\"}",
+                       15, &reply) == 1);
+    MW_CHECK(send_json(socket_path,
+                       "{\"id\":17,\"cmd\":\"site-mismatches\"}",
+                       17, &reply) == 1);
+    MW_CHECK_STR(mw_json_str(&reply, "site"), "");
+    MW_CHECK_STR(mw_json_str(&reply, "outcome"), "cleared");
+    MW_CHECK(mw_json_uint(&reply, "seq", &value) && value == seq);
+
+    /* Mode 2 (Block) records its outcome too. */
+    {
+        char req[256];
+
+        MW_CHECK(snprintf(req, sizeof req,
+                          "{\"id\":14,\"cmd\":\"unlock-history\","
+                          "\"passphrase_hex\":\"%s\"}",
+                          passphrase_hex) > 0);
+        MW_CHECK(send_json(socket_path, req, 14, &reply) == 1);
+    }
+    MW_CHECK(send_json(socket_path,
+                       "{\"id\":33,\"cmd\":\"site-visit\","
+                       "\"host\":\"bank.example\"}",
+                       33, &reply) == 1);
+    MW_CHECK(mw_json_uint(&reply, "blocked", &value) && value == 1);
+    MW_CHECK(mw_json_uint(&reply, "checked", &value) && value == 1);
+    MW_CHECK(mw_json_uint(&reply, "seq", &value) && value > seq);
+    seq = value;
+    MW_CHECK(send_json(socket_path,
+                       "{\"id\":21,\"cmd\":\"site-action\","
+                       "\"site\":\"bank.example\",\"mode\":2}",
+                       21, &reply) == 1);
+    MW_CHECK(send_json(socket_path,
+                       "{\"id\":17,\"cmd\":\"site-mismatches\"}",
+                       17, &reply) == 1);
+    MW_CHECK_STR(mw_json_str(&reply, "site"), "");
+    MW_CHECK_STR(mw_json_str(&reply, "outcome"), "block");
+    MW_CHECK(mw_json_uint(&reply, "seq", &value) && value == seq);
+
+    /* Late allow/remember on a warning whose remembered IP returned clears
+     * it with "resolved" so an open interstitial tab stops polling stale. */
+    MW_CHECK(write_text_file(answer_path, NEW_IP "\n", 0644));
+    MW_CHECK(wait_ip(socket_path, NEW_IP));
+    MW_CHECK(send_json(socket_path,
+                       "{\"id\":33,\"cmd\":\"site-visit\","
+                       "\"host\":\"other.example\"}",
+                       33, &reply) == 1);
+    MW_CHECK(mw_json_uint(&reply, "blocked", &value) && value == 1);
+    MW_CHECK(mw_json_uint(&reply, "checked", &value) && value == 1);
+    MW_CHECK(mw_json_uint(&reply, "seq", &value) && value > seq);
+    seq = value;
+    MW_CHECK(write_text_file(answer_path, C_IP "\n", 0644));
+    MW_CHECK(wait_ip(socket_path, C_IP));
+    MW_CHECK(send_json(socket_path,
+                       "{\"id\":21,\"cmd\":\"site-action\","
+                       "\"site\":\"other.example\",\"mode\":0}",
+                       21, &reply) == 1);
+    MW_CHECK(send_json(socket_path,
+                       "{\"id\":17,\"cmd\":\"site-mismatches\"}",
+                       17, &reply) == 1);
+    MW_CHECK_STR(mw_json_str(&reply, "site"), "");
+    MW_CHECK_STR(mw_json_str(&reply, "outcome"), "resolved");
+    MW_CHECK(mw_json_uint(&reply, "seq", &value) && value == seq);
+
+    /* Forgetting the site that owns the pending mismatch clears it too. */
+    MW_CHECK(send_json(socket_path,
+                       "{\"id\":33,\"cmd\":\"site-visit\","
+                       "\"host\":\"quote.example\"}",
+                       33, &reply) == 1);
+    MW_CHECK(mw_json_uint(&reply, "blocked", &value) && value == 1);
+    MW_CHECK(mw_json_uint(&reply, "checked", &value) && value == 1);
+    MW_CHECK(mw_json_uint(&reply, "seq", &value) && value > seq);
+    seq = value;
+    MW_CHECK(send_json(socket_path,
+                       "{\"id\":19,\"cmd\":\"forget-site\","
+                       "\"host\":\"quote.example\"}",
+                       19, &reply) == 1);
+    MW_CHECK(send_json(socket_path,
+                       "{\"id\":17,\"cmd\":\"site-mismatches\"}",
+                       17, &reply) == 1);
+    MW_CHECK_STR(mw_json_str(&reply, "site"), "");
+    MW_CHECK_STR(mw_json_str(&reply, "outcome"), "cleared");
+    MW_CHECK(mw_json_uint(&reply, "seq", &value) && value == seq);
+    MW_CHECK(history_sites(socket_path, &reply, &value, &stored));
+    MW_CHECK(value == 2);
+    MW_CHECK(stored && strstr(stored, "quote.example") == NULL);
 
     MW_CHECK(stop_daemon(pid, &status));
     if (server_pid > 0) {

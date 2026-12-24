@@ -264,6 +264,7 @@ function interstitialUrl(reply, originalUrl) {
     k + "=" + encodeURIComponent(v === undefined || v === null ? "" : v);
   return api.runtime.getURL("interstitial.html") + "?" + [
     q("site", reply.site),
+    q("seq", reply.seq),
     q("seen_ip", reply.seen_ip),
     q("now_ip", reply.now_ip),
     q("seen_where", reply.seen_where),
@@ -314,6 +315,8 @@ if (api && api.runtime && api.runtime.onMessage) {
                (msg.mode === 0 || msg.mode === 1 || msg.mode === 2)) {
       work = fetchNative({ id: 21, cmd: "site-action",
                            site: msg.site, mode: msg.mode });
+    } else if (msg.mz === "mismatch-state") {
+      work = fetchNative({ id: 17, cmd: "site-mismatches" });
     }
     if (!work) {
       return undefined;

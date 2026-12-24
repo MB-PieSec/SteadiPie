@@ -2,7 +2,10 @@
  * warning and offers the four daemon actions. All values come from the
  * daemon via URL parameters set by the background script, and are only
  * ever inserted as textContent. The original page URL is transient (tab
- * URL only); the daemon itself only ever receives the hostname. */
+ * URL only); the daemon itself only ever receives the hostname. When the
+ * URL carries a mismatch sequence, the page also polls the daemon's
+ * newest-mismatch state through the background so a resolution made in
+ * the desktop app updates or clears this tab instead of leaving it stale. */
 "use strict";
 
 const api = globalThis.browser || globalThis.chrome;
@@ -15,6 +18,22 @@ function param(name) {
 
 const site = param("site");
 const targetUrl = param("url");
+const seq = param("seq");
+const seqNum = Number(seq);
+const POLL_MS = 700;
+const STALE_STATUS =
+  "This warning is out of date because another site or connection " +
+  "replaced it. Go back and reload.";
+
+let resolved = false;
+let stopped = false;
+let acting = false;
+let pollTimer = null;
+let pollInFlight = false;
+
+function setStatus(text) {
+  document.getElementById("mz-status").textContent = text;
+}
 
 function describe(ip, where) {
   const whereText = where ? " (" + where + ")" : "";
@@ -27,52 +46,30 @@ document.getElementById("mz-seen").textContent =
 document.getElementById("mz-now").textContent =
   describe(param("now_ip"), param("now_where"));
 
-function sendAction(mode) {
-  const status = document.getElementById("mz-status");
-  const msg = { mz: "site-action", site, mode };
-  const done = (reply) => {
-    if (reply && reply.ok === 1) {
-      if (mode === 2) {
-        location.href = "about:blank";
-      } else if (targetUrl) {
-        location.href = targetUrl;
-      } else {
-        status.textContent = "Allowed. Go back to return to the site.";
-      }
-    } else {
-      const reason = reply && typeof reply.error === "string"
-        ? reply.error : "";
-      if (reason === "no such mismatch") {
-        status.textContent =
-          "The daemon refused that action: this warning is out of date. " +
-          "The site was already allowed or remembered, or your connection " +
-          "changed. Go back and reload the site.";
-      } else if (reason === "history locked") {
-        status.textContent =
-          "The daemon refused that action: site history is locked. " +
-          "Unlock it in the desktop app and try again.";
-      } else if (reason === "too many allowed sites") {
-        status.textContent =
-          "The daemon refused that action: too many sites are allowed for " +
-          "this visit. Choose Allow and remember or Block instead.";
-      } else if (reason === "rule list is full" ||
-                 reason === "cannot save the block rule") {
-        status.textContent =
-          "The daemon refused that action: the block rule could not be " +
-          "saved. Check the Rules screen and try again.";
-      } else {
-        status.textContent =
-          "The daemon refused that action" +
-          (reason ? " (" + reason + ")" : "") + ". " +
-          "It may have expired; go back and reload the site.";
-      }
-    }
-  };
+function stopPolling() {
+  if (pollTimer !== null && typeof clearTimeout === "function")
+    clearTimeout(pollTimer);
+  pollTimer = null;
+}
+
+function schedulePoll() {
+  if (resolved || stopped || acting || pollInFlight || seq === "" ||
+      typeof setTimeout !== "function" || pollTimer !== null)
+    return;
+  pollTimer = setTimeout(() => {
+    pollTimer = null;
+    pollMismatch();
+  }, POLL_MS);
+}
+
+/* Delivers one reply once across callback-style and promise-style browser
+ * messaging APIs (some browsers fire both). */
+function sendOnce(msg, onReply) {
   let finished = false;
   const doneOnce = (reply) => {
     if (finished) return;
     finished = true;
-    done(reply);
+    onReply(reply);
   };
   let attempt;
   try {
@@ -86,6 +83,118 @@ function sendAction(mode) {
   }
 }
 
+function resolveStale() {
+  resolved = true;
+  stopped = true;
+  stopPolling();
+  setStatus(STALE_STATUS);
+}
+
+function resolveCleared() {
+  resolved = true;
+  stopped = true;
+  stopPolling();
+  setStatus("This warning was cleared in the desktop app. " +
+            "Go back and reload the site.");
+}
+
+function pollMismatch() {
+  if (resolved || stopped || acting || pollInFlight || seq === "") return;
+  pollInFlight = true;
+  sendOnce({ mz: "mismatch-state" }, (reply) => {
+    pollInFlight = false;
+    if (resolved || stopped || acting) return;
+    if (!reply || reply.ok !== 1) {
+      schedulePoll();
+      return;
+    }
+    const curSeq = Number(reply.seq);
+    if (curSeq !== seqNum) {
+      resolveStale();
+      return;
+    }
+    const curSite = typeof reply.site === "string" ? reply.site : "";
+    if (curSite !== "") {
+      if (curSite !== site)
+        resolveStale();
+      else
+        schedulePoll();
+      return;
+    }
+    const outcome = typeof reply.outcome === "string" ? reply.outcome : "";
+    if (outcome === "allow-once" || outcome === "remember" ||
+        outcome === "resolved") {
+      resolved = true;
+      stopped = true;
+      stopPolling();
+      if (targetUrl) {
+        setStatus("Allowed in the desktop app. Loading the site...");
+        location.href = targetUrl;
+      } else {
+        setStatus("Allowed in the desktop app. " +
+                  "Go back to return to the site.");
+      }
+    } else if (outcome === "block") {
+      resolved = true;
+      stopped = true;
+      stopPolling();
+      setStatus("Blocked in the desktop app.");
+      location.href = "about:blank";
+    } else {
+      resolveCleared();
+    }
+  });
+}
+
+function sendAction(mode) {
+  if (resolved || acting) return;
+  const msg = { mz: "site-action", site, mode };
+  acting = true;
+  stopPolling();
+  sendOnce(msg, (reply) => {
+    acting = false;
+    if (reply && reply.ok === 1) {
+      stopped = true;
+      stopPolling();
+      if (mode === 2) {
+        location.href = "about:blank";
+      } else if (targetUrl) {
+        location.href = targetUrl;
+      } else {
+        setStatus("Allowed. Go back to return to the site.");
+      }
+      return;
+    }
+    const reason = reply && typeof reply.error === "string"
+      ? reply.error : "";
+    if (reason === "no such mismatch") {
+      setStatus(
+        "The daemon refused that action: this warning is out of date. " +
+        "The site was already allowed or remembered, or your connection " +
+        "changed. Go back and reload the site.");
+    } else if (reason === "history locked") {
+      setStatus(
+        "The daemon refused that action: site history is locked. " +
+        "Unlock it in the desktop app and try again.");
+    } else if (reason === "too many allowed sites") {
+      setStatus(
+        "The daemon refused that action: too many sites are allowed for " +
+        "this visit. Choose Allow and remember or Block instead.");
+    } else if (reason === "rule list is full" ||
+               reason === "cannot save the block rule") {
+      setStatus(
+        "The daemon refused that action: the block rule could not be " +
+        "saved. Check the Rules screen and try again.");
+    } else {
+      setStatus(
+        "The daemon refused that action" +
+        (reason ? " (" + reason + ")" : "") + ". " +
+        "It may have expired; go back and reload the site.");
+    }
+    schedulePoll();
+  });
+}
+
 document.getElementById("mz-back")
   .addEventListener("click", () => { history.back(); });
 document.getElementById("mz-allow")
@@ -94,3 +203,6 @@ document.getElementById("mz-remember")
   .addEventListener("click", () => { sendAction(1); });
 document.getElementById("mz-block")
   .addEventListener("click", () => { sendAction(2); });
+
+if (seq !== "" && typeof setTimeout === "function")
+  schedulePoll();

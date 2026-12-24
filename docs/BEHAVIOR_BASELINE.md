@@ -733,7 +733,7 @@ Notation: fields are exact JSON keys. "req" = request; "rep" = reply beyond
 | Command | Request | Reply | Notes |
 | --- | --- | --- | --- |
 | `browser-context` | `host` valid DNS-ish hostname (lowercased, one trailing dot stripped, <=253) | `profile`, `tz`, `locale`, `lat`, `lon`, `country`, `seed` (uint FNV-1a), `mode` 0..3 | fields are strings (`""` = no override); jitter on lat/lon ±0.030° (4dp) deterministic per profile name; `bad host` |
-| `site-visit` | `host` | `blocked` 0/1, `checked` 0/1, `site`, `seen_ip`, `now_ip`, `seen_where`, `now_where` (empty unless blocked) | mirrors resolver checking; `bad host` |
+| `site-visit` | `host` | `blocked` 0/1, `checked` 0/1, `seq`, `site`, `seen_ip`, `now_ip`, `seen_where`, `now_where` (empty unless blocked) | mirrors resolver checking; `bad host` |
 | `browser-status` | none | `mode` 0..3, `last_seen` epoch s, `contexts` count, `visits` count | |
 | `set-browser-mode` | `mode` 0..3 | none | `invalid browser mode`; saves config |
 
@@ -758,7 +758,7 @@ because the timezone change itself already succeeded.
 | `history-sites` | `offset` uint (optional, default 0; clamped to count) | `total`, `next`, `chunk` (`host\tip\n` lines) | `history locked` when locked |
 | `forget-site` | `host` | none | `cannot forget site` |
 | `wipe-history` | none | none | `cannot wipe history` |
-| `site-mismatches` | none | `seq`, `site`, `seen_ip`, `seen_where`, `now_ip`, `now_where` | `site:""` when none pending |
+| `site-mismatches` | none | `seq`, `site`, `seen_ip`, `seen_where`, `now_ip`, `now_where`, `outcome` | `site:""` when none pending; `outcome` is `""`, `allow-once`, `remember`, `block`, `resolved`, or `cleared` |
 | `site-action` | `site`, `mode` 0 allow once / 1 remember current IP / 2 add block rule | none | errors `invalid site action`, `history locked`, `no such mismatch`, `too many allowed sites` (max 16), `cannot remember site`, `rule list is full`, `cannot save the block rule`; allow/remember on a site already matching current IP are accepted no-ops; block strict |
 
 #### Timezone and launcher
@@ -1057,10 +1057,11 @@ Clients:
 - Launcher (`src/launcher/main.c`): `profiles` 27; `status` 1; `launch-prep`
   29.
 - Hotkey (`src/hotkey/main.c`): `panic` 38.
-- Native host: forwards the four allow-listed extension commands' payload id
+- Native host: forwards the five allow-listed extension commands' payload id
   unchanged and rejects other commands before connecting.
 - Extension (`extension/*/background.js`): `browser-context` 32; `site-visit`
-  33; `site-action` 21; `browser-status` 34.
+  33; `site-action` 21; `browser-status` 34; `site-mismatches` 17 (read-only
+  interstitial state poll; desktop actions update the open interstitial tab).
 - Windows GUI (`src/win/main.c`): `status` 1; `tz-status` 22; `tz-set` 23;
   `tz-restore` 24.
 - Windows service (`src/win/svc_main.c`): serves `status`, `tz-status`,

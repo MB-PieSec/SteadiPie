@@ -35,7 +35,7 @@ browser refuses the bridge).
 | Permission | Why | Since |
 |---|---|---|
 | `privacy` | Required to read/write `privacy.network.webRTCIPHandlingPolicy`. Nothing else in the privacy API is touched. | M10.2 |
-| `nativeMessaging` | Required by `runtime.connectNative` to reach the native messaging host and daemon for browser context, site visits, interstitial actions and browser status. | M10.1/M10.3 |
+| `nativeMessaging` | Required by `runtime.connectNative` to reach the native messaging host and daemon for browser context, site visits, interstitial actions, browser status and mismatch state polling. | M10.1/M10.3 |
 | `declarativeNetRequestWithHostAccess` (Chromium only) | Sets the `Accept-Language` request header per host from the profile locale (M10.6). The plain `declarativeNetRequest` permission is **not** enough on Chromium: header-modifying rules silently never apply without the WithHostAccess variant (verified live in Brave). | M10.6 |
 | `declarativeNetRequest` (Firefox) | Firefox uses the regular declarativeNetRequest permission plus `<all_urls>` host permission for the same per-host `Accept-Language` header rules. | M10.6 |
 | Host access to all sites (`<all_urls>`) | The `document_start` content script must run on every site to fetch that site's browser context and inject overrides before page scripts. It reads only `location.hostname` and injects nothing when the daemon has no context for the host. Firefox also needs it for header-modifying declarativeNetRequest rules. | M10.3/M10.6 |
@@ -109,6 +109,18 @@ intercepts the reload. The daemon receives
 hostnames only, never URLs; the original URL exists only as a transient
 parameter of the interstitial tab so Allow can return you to the page.
 
+When the interstitial URL carries the mismatch sequence, the open tab
+polls the daemon's read-only `site-mismatches` reply through the native
+host (about every 700 ms, one request at a time). That keeps both windows
+in sync: an **Allow once** or **Allow and remember** chosen in the desktop
+app (or the daemon resolving the warning because the remembered IP came
+back) makes the interstitial load its target URL; **Block** in the desktop
+app sends the tab to `about:blank`; a cleared warning or a newer
+mismatch shows an explanatory status instead of a stale action. If the
+desktop app only closes the dialog, nothing changes and the browser
+interstitial stays valid. No new permission is used: the page already
+has the native host bridge through the background script.
+
 ## Fingerprint consistency (M10.6)
 
 Everything is derived from the daemon's per-profile seed (deterministic
@@ -153,7 +165,9 @@ the same values every session):
 - Native-host requests time out after 5 seconds and degrade to applying
   nothing (or no visit reply), rather than hanging the page's context lookup.
   Message relays send each request once for both callback and promise API
-  styles.
+  styles. The interstitial's state poll is request/response only (no daemon
+  push events are forwarded yet), so desktop-side changes appear on the next
+  poll cycle while the page is open.
 - The config arrives after an async daemon round-trip, so a very fast
   page may observe real values briefly on first load. On Firefox a
   locked-down page CSP can block the `<script>` injection entirely

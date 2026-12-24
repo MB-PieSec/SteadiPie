@@ -341,6 +341,7 @@ struct daemon {
      * not reopen the dialog. */
     unsigned long long mismatch_seq;
     char mismatch_site[MW_HISTORY_HOST_MAX];
+    char mismatch_outcome[16]; /* how the last mismatch was resolved */
     char mismatch_seen_ip[MW_HISTORY_IP_MAX];
     char mismatch_seen_where[96];
     char mismatch_now_ip[MW_HISTORY_IP_MAX];
@@ -2218,6 +2219,7 @@ static void on_site(void *user, const char *site, const char *seen_ip,
         strcmp(now_ip, d->mismatch_now_ip) == 0)
         return; /* exact same mismatch already reported */
     d->mismatch_seq++;
+    d->mismatch_outcome[0] = '\0';
     (void)snprintf(d->mismatch_site, sizeof d->mismatch_site, "%s", site);
     (void)snprintf(d->mismatch_seen_ip, sizeof d->mismatch_seen_ip, "%s",
                    seen_ip);
@@ -2792,7 +2794,7 @@ static void handle_site_visit(struct daemon *d, mw_ipc_conn *conn,
     char e_now_ip[MW_HISTORY_IP_MAX * 2];
     char e_seen_where[2 * sizeof d->mismatch_seen_where];
     char e_now_where[2 * sizeof d->mismatch_now_where];
-    char buf[1024];
+    char buf[1536];
     int blocked = 0;
     int checked = 0;
     int n;
@@ -2838,6 +2840,8 @@ static void handle_site_visit(struct daemon *d, mw_ipc_conn *conn,
                  * mismatch is resolved, so stale interstitial tabs must not
                  * find an actionable mismatch anymore. */
                 d->mismatch_site[0] = '\0';
+                (void)snprintf(d->mismatch_outcome,
+                               sizeof d->mismatch_outcome, "%s", "resolved");
             }
         }
     }
@@ -2855,9 +2859,10 @@ static void handle_site_visit(struct daemon *d, mw_ipc_conn *conn,
      * otherwise they may still hold an older, unrelated mismatch. */
     n = snprintf(buf, sizeof buf,
                  "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK "\":1,\"" MW_IPC_F_BLOCKED "\":%d,\"" MW_IPC_F_CHECKED "\":%d,"
-                 "\"" MW_IPC_F_SITE "\":\"%s\",\"" MW_IPC_F_SEEN_IP "\":\"%s\",\"" MW_IPC_F_NOW_IP "\":\"%s\","
+                 "\"" MW_IPC_F_SEQ "\":%llu,\"" MW_IPC_F_SITE "\":\"%s\",\"" MW_IPC_F_SEEN_IP "\":\"%s\",\"" MW_IPC_F_NOW_IP "\":\"%s\","
                  "\"" MW_IPC_F_SEEN_WHERE "\":\"%s\",\"" MW_IPC_F_NOW_WHERE "\":\"%s\"}",
                  (unsigned long long)id, blocked, checked,
+                 d->mismatch_seq,
                  blocked ? e_site : "",
                  blocked ? e_seen_ip : "", blocked ? e_now_ip : "",
                  blocked ? e_seen_where : "", blocked ? e_now_where : "");
@@ -3374,6 +3379,7 @@ static void reply_mismatch(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
     char now_ip[2 * MW_HISTORY_IP_MAX];
     char seen_where[2 * sizeof d->mismatch_seen_where];
     char now_where[2 * sizeof d->mismatch_now_where];
+    char outcome[2 * sizeof d->mismatch_outcome];
     char buf[1536];
     int n;
 
@@ -3386,12 +3392,14 @@ static void reply_mismatch(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
                 strlen(d->mismatch_seen_where));
     json_escape(now_where, sizeof now_where, d->mismatch_now_where,
                 strlen(d->mismatch_now_where));
+    json_escape(outcome, sizeof outcome, d->mismatch_outcome,
+                strlen(d->mismatch_outcome));
     n = snprintf(buf, sizeof buf,
                  "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK "\":1,\"" MW_IPC_F_SEQ "\":%llu,\"" MW_IPC_F_SITE "\":\"%s\","
                  "\"" MW_IPC_F_SEEN_IP "\":\"%s\",\"" MW_IPC_F_SEEN_WHERE "\":\"%s\",\"" MW_IPC_F_NOW_IP "\":\"%s\","
-                 "\"" MW_IPC_F_NOW_WHERE "\":\"%s\"}",
+                 "\"" MW_IPC_F_NOW_WHERE "\":\"%s\",\"" MW_IPC_F_OUTCOME "\":\"%s\"}",
                  (unsigned long long)id, d->mismatch_seq, site,
-                 seen_ip, seen_where, now_ip, now_where);
+                 seen_ip, seen_where, now_ip, now_where, outcome);
     if (n < 0 || (size_t)n >= sizeof buf) {
         reply_error(d, conn, id, "mismatch reply too large");
         return;
@@ -3535,6 +3543,8 @@ static void handle_history_lock(struct daemon *d, mw_ipc_conn *conn,
     /* Site checks are off now, so a pending mismatch no longer blocks
      * anything: do not let the UI show it as if it still did. */
     d->mismatch_site[0] = '\0';
+    (void)snprintf(d->mismatch_outcome, sizeof d->mismatch_outcome, "%s",
+                   "cleared");
     allow_clear(d);
     apply_rules(d);
     log_line(d, MW_LOG_INFO, "site history locked; site checks off");
@@ -3559,6 +3569,14 @@ static void handle_forget(struct daemon *d, mw_ipc_conn *conn,
         return;
     }
     log_durability_warning(d, "site history", rc);
+    if (d->mismatch_site[0] != '\0' &&
+        strcmp(host, d->mismatch_site) == 0) {
+        /* The warning is about a site no longer remembered; stop offering
+         * actions for it and tell an open interstitial page it is cleared. */
+        d->mismatch_site[0] = '\0';
+        (void)snprintf(d->mismatch_outcome, sizeof d->mismatch_outcome, "%s",
+                       "cleared");
+    }
     log_line(d, MW_LOG_INFO, "site history: forgot %s", host);
     reply_ok(d, conn, id);
 }
@@ -3574,6 +3592,8 @@ static void handle_history_wipe(struct daemon *d, mw_ipc_conn *conn,
     }
     log_durability_warning(d, "site history", rc);
     d->mismatch_site[0] = '\0';
+    (void)snprintf(d->mismatch_outcome, sizeof d->mismatch_outcome, "%s",
+                   "cleared");
     allow_clear(d);
     apply_rules(d);
     log_line(d, MW_LOG_WARN, "site history wiped over ipc");
@@ -3641,6 +3661,14 @@ static void handle_site_action(struct daemon *d, mw_ipc_conn *conn,
 
         if (seen && seen->ip[0] && now_ip[0] &&
             strcmp(seen->ip, now_ip) == 0) {
+            if (d->mismatch_site[0] != '\0' &&
+                strcmp(site, d->mismatch_site) == 0) {
+                /* A late desktop action on a warning the returning IP already
+                 * resolved must still release its open interstitial tab. */
+                d->mismatch_site[0] = '\0';
+                (void)snprintf(d->mismatch_outcome,
+                               sizeof d->mismatch_outcome, "%s", "resolved");
+            }
             log_line(d, MW_LOG_INFO,
                      "site check: %s already matches current IP "
                      "(late action ignored)",
@@ -3715,6 +3743,8 @@ static void handle_site_action(struct daemon *d, mw_ipc_conn *conn,
         log_line(d, MW_LOG_WARN, "site check: %s blocked by a new rule",
                  site);
     }
+    (void)snprintf(d->mismatch_outcome, sizeof d->mismatch_outcome, "%s",
+                   mode == 0 ? "allow-once" : mode == 1 ? "remember" : "block");
     d->mismatch_site[0] = '\0';
     apply_rules(d);
     reply_ok(d, conn, id);
