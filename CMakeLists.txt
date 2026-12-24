@@ -561,7 +561,7 @@ install(DIRECTORY ${CMAKE_BINARY_DIR}/extension/chromium/
         DESTINATION ${CMAKE_INSTALL_DATADIR}/${MW_PRODUCT_SLUG}/extension/chromium)
 install(DIRECTORY ${CMAKE_BINARY_DIR}/extension/firefox/
         DESTINATION ${CMAKE_INSTALL_DATADIR}/${MW_PRODUCT_SLUG}/extension/firefox)
-install(FILES README.md CHANGELOG.md LICENSE docs/RECOVERY.md docs/SHUTDOWN.md docs/INSTALL_TEST.md docs/THREAT_MODEL.md docs/WINDOWS.md
+install(FILES README.md CHANGELOG.md LICENSE SECURITY.md docs/RECOVERY.md docs/SHUTDOWN.md docs/INSTALL_TEST.md docs/THREAT_MODEL.md docs/WINDOWS.md
         DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/${MW_PRODUCT_SLUG})
 # CUI is statically linked and embeds fonts/icons/Unicode tables; ship its
 # MIT notice and the bundled third-party licenses with binary packages.

@@ -338,6 +338,7 @@ steadipiectl tz-restore      # restore the original system timezone
 | [Threat model](docs/THREAT_MODEL.md) | What SteadiPie protects against — and honestly what it does not |
 | [Settings matrix](docs/SETTINGS_MATRIX.md) | Every setting: UI, IPC, config key, CLI flag, default and validation |
 | [Changelog](CHANGELOG.md) | Release history and changes |
+| [Security policy](SECURITY.md) | Supported versions, private vulnerability reporting and scope |
 
 ### Protection and features
 
@@ -414,6 +415,17 @@ endpoint it can contact in the UI and documents the exact trade-offs in the
 
 ---
 
+## Reporting security issues
+
+Please report suspected vulnerabilities privately — do not open a public
+issue. Use GitHub's private vulnerability reporting/advisory form or email
+**MB-PieSec@gmail.com** with `SteadiPie security` in the subject. Include the
+version, environment, reproduction and impact; never include passphrases,
+history contents, keys or other secrets. See [SECURITY.md](SECURITY.md) for
+supported versions, scope, safe-testing rules and what to expect.
+
+---
+
 ## Credits and license
 
 - **SteadiPie** — by MB-PieSec and contributors.
@@ -423,3 +435,8 @@ endpoint it can contact in the UI and documents the exact trade-offs in the
 
 SteadiPie is licensed under the **GNU General Public License v3.0 or later**
 (`GPL-3.0-or-later`). See [LICENSE](LICENSE).
+
+---
+
+SteadiPie is an independent project by MB-PieSec and contributors.
+**Not affiliated with SteadIP.**

@@ -525,6 +525,7 @@ def main():
                 "share/steadipie/extension/firefox/logo-mark-dark.svg",
                 "share/steadipie/extension/firefox/logo-mark-light.svg",
                 "share/doc/steadipie/LICENSE",
+                "share/doc/steadipie/SECURITY.md",
                 "share/doc/steadipie/third-party/cui/LICENSE",
                 "share/doc/steadipie/third-party/cui/THIRD_PARTY.md",
                 "share/doc/steadipie/third-party/cui/LICENSE-Inter.txt",
