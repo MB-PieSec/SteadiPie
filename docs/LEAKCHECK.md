@@ -55,7 +55,10 @@ The drill proves the kill switch would block when the expected IP changes,
 blocking path; this is the safe simulation of it:
 
 1. It opens a throwaway `mock` backend and copies the current kill-switch
-   settings and expected IP into a private state machine.
+   settings and expected IP into a private state machine. Because a throwaway
+   controller has no kernel route, configured pinned endpoints are modeled as
+   the policy-routed allowlist; the drill checks the IP transition and armed
+   baseline, not whether pins match a live tunnel gateway.
 2. It feeds a synthetic address of the same family (the last byte flipped).
    The state must become `blocked-ip-changed` and the mock must report the
    blocking ruleset installed.

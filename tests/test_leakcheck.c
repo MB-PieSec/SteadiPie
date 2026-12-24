@@ -254,6 +254,23 @@ int main(void)
         mw_leakcheck_drill(&cfg, &expected, &drill);
         MW_CHECK(drill.status == MW_LEAK_FAIL);
 
+        /* BUG-188: a configured pin must not fail the simulated restore; the
+         * throwaway controller has no live route data, so the drill models
+         * pins as the explicit policy-routed allowlist. */
+        cfg.pin_count = 2;
+        MW_CHECK(mw_nft_pin_parse("198.51.100.9:51820", &cfg.pins[0]) ==
+                 MW_OK);
+        MW_CHECK(mw_nft_pin_parse("[2001:db8::9]:51820", &cfg.pins[1]) ==
+                 MW_OK);
+        expected.family = MW_IP_V4;
+        (void)snprintf(expected.address, sizeof expected.address,
+                       "198.51.100.7");
+        memset(&drill, 0, sizeof drill);
+        mw_leakcheck_drill(&cfg, &expected, &drill);
+        MW_CHECK(drill.status == MW_LEAK_PASS);
+        MW_CHECK(strstr(drill.detail, "real firewall was not touched") != NULL);
+        cfg.pin_count = 0;
+
         /* Invalid configuration, bad literal and NULL arguments. */
         expected.family = MW_IP_V4;
         (void)snprintf(expected.address, sizeof expected.address,

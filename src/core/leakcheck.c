@@ -433,6 +433,18 @@ void mw_leakcheck_drill(const mw_nft_config *cfg,
         mw_fw_close(fw);
         return;
     }
+    /* A throwaway controller has no kernel route. Model the policy-routed
+     * tunnel case (BUG-158): configured pins are the explicit allowlist, so
+     * the drill exercises the expected-IP transition and armed-baseline
+     * restore instead of failing pin gating for lack of route data
+     * (BUG-188). */
+    {
+        mw_gw_state gw;
+
+        memset(&gw, 0, sizeof gw);
+        gw.policy_routed = 1;
+        mw_ksctl_set_gateway(&ks, &gw);
+    }
     /* A simulated IP change must install the blocking ruleset. */
     rc = mw_ksctl_observe(&ks, &fake, 1, &result);
     if (rc == MW_OK && mw_ksctl_state(&ks) == MW_KS_BLOCKED_IP_CHANGED &&
