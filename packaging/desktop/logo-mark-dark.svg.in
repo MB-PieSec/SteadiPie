@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="@MW_PRODUCT_NAME@ — Minimal Logo (Light)">
+
+  <path d="M 84 48
+           L 84 34
+           A 20 20 0 0 0 44 34
+           L 44 50.5
+           A 34 34 0 1 0 97.5 84" fill="none" stroke="#0F2C4C" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round" />
+
+
+  <path d="M 86.7 82
+           A 23 23 0 1 1 80.3 61.7
+           L 70.4 71.6
+           A 9 9 0 1 0 72.9 79.6
+           Z" fill="#0EA5C6" />
+
+
+  <path d="M 90.6 53.4
+           A 32 32 0 0 1 100 76
+           L 89 76
+           L 89 71.5
+           A 3.5 3.5 0 1 0 83 71.5
+           L 83 76
+           L 68 76
+           Z" fill="#10B981" />
+</svg>

@@ -469,6 +469,24 @@ configure_file(
     extension/interstitial.js
     ${CMAKE_SOURCE_DIR}/extension/firefox/interstitial.js COPYONLY)
 
+# Minimal brand marks for the browser interstitial (the dark-tone mark is for
+# light backgrounds, the light-tone mark for dark backgrounds). The page sets
+# the brand name as text beside the mark so the wordmark stays readable.
+foreach(_mark logo-mark-dark logo-mark-light)
+    configure_file(
+        packaging/desktop/${_mark}.svg.in
+        ${CMAKE_BINARY_DIR}/extension/chromium/${_mark}.svg @ONLY)
+    configure_file(
+        packaging/desktop/${_mark}.svg.in
+        ${CMAKE_BINARY_DIR}/extension/firefox/${_mark}.svg @ONLY)
+    configure_file(
+        packaging/desktop/${_mark}.svg.in
+        ${CMAKE_SOURCE_DIR}/extension/chromium/${_mark}.svg @ONLY)
+    configure_file(
+        packaging/desktop/${_mark}.svg.in
+        ${CMAKE_SOURCE_DIR}/extension/firefox/${_mark}.svg @ONLY)
+endforeach()
+
 # overrides-main.js (Chromium MAIN world, M10.3 revision 4): the shared
 # overrides core plus a small bridge that waits for the config event the
 # isolated content script dispatches. Generated, like background.js.

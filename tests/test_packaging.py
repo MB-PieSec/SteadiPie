@@ -196,11 +196,27 @@ def main():
             text = path.read_text()
             check(product_name not in text and product_slug not in text,
                   f"extension/{rel} hardcodes the product name or slug")
+    # Minimal owner logo marks are templates so their accessible labels keep
+    # the product name from the branding variables.
+    for rel in ("logo-mark-dark.svg.in", "logo-mark-light.svg.in"):
+        path = repo / "packaging" / "desktop" / rel
+        check(path.exists(), f"logo mark template missing: {rel}")
+        if path.exists():
+            text = path.read_text()
+            check(text.lstrip().startswith("<svg") and "</svg>" in text,
+                  f"packaging/desktop/{rel} must be a valid SVG")
+            if product_name and product_slug:
+                check(product_name not in text and product_slug not in text,
+                      f"packaging/desktop/{rel} hardcodes the product name/slug")
+                check("@MW_PRODUCT_NAME@" in text,
+                      f"packaging/desktop/{rel} missing branding placeholder")
     for browser in ("chromium", "firefox"):
         for rel, needle in (
                 ("content.js", f"{product_slug}: "),
                 ("interstitial.html",
                  f"<title>Blocked — {product_name}</title>"),
+                ("interstitial.html", 'srcset="logo-mark-dark.svg"'),
+                ("interstitial.html", 'src="logo-mark-light.svg"'),
                 ("background.js", f"{product_slug}: ")):
             gen = build / "extension" / browser / rel
             check(gen.exists(), f"generated {browser}/{rel} missing: {gen}")
@@ -210,6 +226,16 @@ def main():
                       f"{browser}/{rel} missing substituted branding")
                 check("@MW_PRODUCT" not in text,
                       f"{browser}/{rel} left a branding placeholder")
+        for rel in ("logo-mark-dark.svg", "logo-mark-light.svg"):
+            logo = build / "extension" / browser / rel
+            check(logo.exists(), f"generated {browser}/{rel} missing: {logo}")
+            if logo.exists():
+                text = logo.read_text()
+                check(text.lstrip().startswith("<svg") and "</svg>" in text,
+                      f"generated {browser}/{rel} must be valid SVG")
+                if product_name:
+                    check(product_name in text and "@MW_PRODUCT" not in text,
+                          f"generated {browser}/{rel} missing substituted brand")
 
     # BUG-079: the screenshot script derives the binary name from CMake;
     # verify its shell syntax and that it resolves the product-slug binary.
@@ -463,6 +489,10 @@ def main():
         for suffix in (
                 "share/applications/steadipie.desktop",
                 "share/icons/hicolor/scalable/apps/steadipie.svg",
+                "share/steadipie/extension/chromium/logo-mark-dark.svg",
+                "share/steadipie/extension/chromium/logo-mark-light.svg",
+                "share/steadipie/extension/firefox/logo-mark-dark.svg",
+                "share/steadipie/extension/firefox/logo-mark-light.svg",
                 "share/doc/steadipie/SHUTDOWN.md",
                 "/etc/logrotate.d/steadipie",
                 "/etc/opt/chrome/native-messaging-hosts/steadipie_native_host.json",

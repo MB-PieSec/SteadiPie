@@ -1,19 +1,25 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
-  <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#1b1f3b"/>
-      <stop offset="1" stop-color="#3b2b6b"/>
-    </linearGradient>
-    <linearGradient id="slice1" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#8f7bff"/>
-      <stop offset="1" stop-color="#6b4ce6"/>
-    </linearGradient>
-  </defs>
-  <rect x="16" y="16" width="224" height="224" rx="52" fill="url(#bg)"/>
-  <path d="M128 128V48a80 80 0 0 1 69 40z" fill="url(#slice1)"/>
-  <path d="M128 128l69-40a80 80 0 0 1-29 102z" fill="#3cc8c0"/>
-  <path d="M128 128l40 62a80 80 0 0 1-108-14z" fill="#f2b84b"/>
-  <path d="M128 128l-68 48a80 80 0 0 1 68-128z" fill="#e86f8f"/>
-  <circle cx="128" cy="128" r="17" fill="#0f1224"/>
-  <circle cx="128" cy="128" r="7" fill="#f6f4ff"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="Application icon">
+  <rect width="128" height="128" rx="28" fill="#0E1726" />
+  <path d="M 84 48
+           L 84 34
+           A 20 20 0 0 0 44 34
+           L 44 50.5
+           A 34 34 0 1 0 97.5 84" fill="none" stroke="#FFFFFF" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round" />
+
+
+  <path d="M 86.7 82
+           A 23 23 0 1 1 80.3 61.7
+           L 70.4 71.6
+           A 9 9 0 1 0 72.9 79.6
+           Z" fill="#22D3EE" />
+
+
+  <path d="M 90.6 53.4
+           A 32 32 0 0 1 100 76
+           L 89 76
+           L 89 71.5
+           A 3.5 3.5 0 1 0 83 71.5
+           L 83 76
+           L 68 76
+           Z" fill="#34D399" />
 </svg>
