@@ -1,181 +1,425 @@
 <div align="center">
 
+<img src="packaging/desktop/icon.svg" alt="SteadiPie icon" width="96" />
+
 # SteadiPie
 
-**Keeps your network identity consistent and leak-free around the connection you already have.**
+**Keep your network identity consistent and leak-free around the connection you already have.**
 
-It watches your public IP, aligns DNS, IPv6, WebRTC, timezone, locale and browser behaviour to it,
-and blocks traffic if the connection changes or drops unexpectedly.
+`0.2.5 Beta` · **Linux** · C99 + CUI · `GPL-3.0-or-later`
 
-| Platform | Status |
-|---|---|
-| **Linux** | ✅ Built and tested — daemon, window, CLI, launcher, browser extension |
-| **Windows** | 🔨 Cross-compiled only — not yet run on a real Windows machine ([details](docs/WINDOWS.md)) |
+<p>
+  <a href="#what-it-does">What it does</a> ·
+  <a href="#screenshots">Screenshots</a> ·
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#install--packaging">Install &amp; packaging</a> ·
+  <a href="#browser-extension">Browser extension</a> ·
+  <a href="#how-it-works">How it works</a> ·
+  <a href="#built-with-cui">Built with CUI</a> ·
+  <a href="#documentation">Docs</a>
+</p>
 
 </div>
 
+> **A heartfelt thank-you to [yappologistic](https://github.com/yappologistic).**
+> SteadiPie's desktop interface is built with **[CUI](https://github.com/yappologistic/CUI)**, her native immediate-mode UI library for C. CUI made it possible to build a fast, self-contained native interface without a heavy GUI toolkit or an embedded web view. Thank you for creating and sharing CUI — SteadiPie would not look or feel like this without your work.
+
+> [!WARNING]
+> SteadiPie can change firewall, DNS and timezone state. Read the [safety section](#safety-and-recovery) and the [recovery guide](docs/RECOVERY.md) before applying firewall rules.
+
 ---
 
-## What it does — and doesn't
+## What it does
 
-| ✅ Does | ❌ Does not |
+SteadiPie works **with** the connection you already use — a VPN tunnel or your own IP. It watches the public IP that the outside world sees, derives what your machine and browser should look like from that IP, and keeps everything aligned. If the IP changes unexpectedly or the connection drops, the kill switch stops traffic until you decide what to do.
+
+| ✅ It does | ❌ It does not |
 |---|---|
-| Aligns everything around your current public IP | Spoof or forge your IP address |
-| Kill switch: blocks traffic if the IP/connection changes | Act as a VPN client (works *with* your VPN) |
-| DNS / IPv6 / WebRTC leak protection | Guarantee anonymity — see the [threat model](docs/THREAT_MODEL.md) |
-| Per-profile timezone, locale, geolocation, fingerprint | Phone home: no telemetry, no update checks |
-| Per-site memory with mismatch warnings | Store full URLs — hostnames only, encrypted at rest |
+| Aligns DNS, IPv6, WebRTC, timezone, locale, geolocation and browser fingerprint with the current public IP | Spoof or forge your IP address |
+| Kill switch: blocks traffic on an unexpected IP change or connection loss | Act as a VPN client (works *with* your VPN) |
+| DNS leak protection with a local resolver/forwarder and system takeover/restore | Promise anonymity — see the [threat model](docs/THREAT_MODEL.md) |
+| Identity profiles, ordered rules, per-app launcher and hardened browser profiles | Phone home: no telemetry, analytics, crash reporting or update checks |
+| Per-site memory with mismatch warnings and a browser interstitial | Store full URLs — hostnames only, encrypted at rest |
+| Leak self-test, diagnostics, event log and one-touch panic | Make script-level browser overrides undetectable by advanced fingerprinting |
+
+### Platform status
+
+| Platform | Status |
+|---|---|
+| **Linux** | Primary platform. Full daemon, CUI desktop UI, CLI, launcher, systemd unit, browser extension and packaging definitions for DEB, RPM and Arch. |
+| **Windows** | Partial. CUI window, WFP firewall and per-app rules, service, named-pipe IPC and timezone backend are built and cross-compiled; the full app has not been ported yet. See [Windows build](docs/WINDOWS.md). |
 
 ---
 
-## Quick start (Linux)
+## Screenshots
 
-**Dependencies** (Debian/Ubuntu): a C compiler, CMake ≥ 3.14, libcurl and
-OpenSSL 3 headers, libsodium, libmaxminddb, X11 headers.
+All screenshots are generated from real CUI states by `scripts/ui_shots.sh` and stored in [`docs/screenshots/`](docs/screenshots/). Dark and light themes are both covered at 1280×800 and 900×600.
+
+<p align="center">
+  <img src="docs/screenshots/dashboard-protected.png" width="49%" alt="SteadiPie dashboard — protected">
+  <img src="docs/screenshots/settings-network.png" width="49%" alt="SteadiPie network settings">
+</p>
+<p align="center">
+  <img src="docs/screenshots/history-mismatch.png" width="49%" alt="SteadiPie site mismatch warning">
+  <img src="docs/screenshots/leak.png" width="49%" alt="SteadiPie leak self-test">
+</p>
+
+<p align="center"><sub><a href="docs/screenshots/"><strong>Browse all 200+ UI captures</strong></a> — every page, dialog, loading/empty/error state and theme</sub></p>
+
+---
+
+## Quick start
+
+### Requirements
+
+- Linux with a C99 compiler and **CMake ≥ 3.14**
+- **libcurl** and **OpenSSL 3** (HTTPS endpoints, DoT/DoH)
+- **libsodium** (encrypted site history)
+- **libmaxminddb** (optional offline geo database)
+- **libX11** (window activation and global panic helper)
+- **git** — CUI is fetched by CMake at a pinned release tag on first configure
 
 ```bash
-sudo apt install build-essential cmake libcurl4-openssl-dev libssl-dev \
-    libsodium-dev libmaxminddb-dev libx11-dev
+# Debian / Ubuntu
+sudo apt install build-essential cmake git libcurl4-openssl-dev libssl-dev \
+  libsodium-dev libmaxminddb-dev libx11-dev
 
+# Fedora / RHEL
+sudo dnf install gcc make cmake git libcurl-devel openssl-devel \
+  libsodium-devel libmaxminddb-devel libX11-devel
+
+# Arch Linux
+sudo pacman -S --needed base-devel cmake git curl openssl libsodium \
+  libmaxminddb libx11
+```
+
+### Build and test
+
+```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
 cmake --build build -j
 ctest --test-dir build --output-on-failure
+```
 
-# Replace 203.0.113.10 with your real current public IP. Add
-# --pin <vpn-ip>:<port> (for example --pin 203.0.113.20:51820) when using
-# a VPN tunnel; omit it when not using one. A wrong value blocks traffic
-# until `steadipiectl disarm`.
-./build/steadipie-daemon --kill-switch --expect-ip 203.0.113.10 \
+Debug builds default to ASan + UBSan. The full test suite includes unit tests,
+daemon/IPC/extension tests, UI checks and screenshot verification. See
+[Development checks](#development-checks) for the sanitizer and fuzzing scripts.
+
+### Run locally
+
+> [!CAUTION]
+> Running the daemon with `--kill-switch` and the real `nft` backend installs real firewall rules. A wrong expected IP leaves the machine blocked until you run `steadipiectl disarm` (root). Try the packaged service disarmed, or use `--fw-backend mock` / a disposable VM, until you are ready to test the real firewall.
+
+```bash
+# Replace 203.0.113.10 with your actual current public IP.
+# With a VPN, also pin its endpoint so reconnect traffic stays allowed:
+#   --pin 203.0.113.20:51820
+sudo ./build/steadipie-daemon --kill-switch --expect-ip 203.0.113.10 \
     --endpoint https://your-ip-echo.example/ &
 ./build/steadipie
 ```
 
-> The daemon refuses `--kill-switch` without `--expect-ip` on the explicit CLI
-> path. Without `--kill-switch` it starts disarmed but still opens the firewall
-> backend, so the UI can arm it live; the packaged service starts disarmed by
-> default and uses the persisted **Arm the kill switch at startup** setting
-> (Settings → Kill switch, off by default, TD4). `--pin` entries are optional
-> and recommended for VPN reconnect. Pick your own IP-check endpoints in
-> **Settings → Network** on first run ([why](docs/IP_ENDPOINTS.md)) — by
-> default the app contacts nothing; the UI shows a first-run screen with a
-> direct path to those settings.
+The daemon starts **disarmed** unless `--kill-switch` is given. It refuses
+`--kill-switch` without `--expect-ip`, and packages start the service disarmed
+by default. Pick your own IP-check endpoints in **Settings → Network** on first
+run — SteadiPie contacts nothing by default. See
+[IP-check endpoints](docs/IP_ENDPOINTS.md) for suggestions and how to run your
+own endpoint.
 
-## Install
+The desktop window connects with no flags when the packaged service is running.
+If the service is not running, the dashboard shows the exact start command with
+a copy button. The UI never runs as root; all privileged work belongs to the
+daemon.
+
+---
+
+## Install & packaging
+
+Build a Release tree configured for `/usr` and create a package:
 
 ```bash
-cmake -S . -B build-pkg -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_BUILD_TYPE=Release
+cmake -S . -B build-pkg -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
 cmake --build build-pkg -j
-sudo cmake --install build-pkg        # or: (cd build-pkg && cpack -G DEB)
+
+# Debian / Ubuntu
+(cd build-pkg && cpack -G DEB)
+sudo apt install ./build-pkg/steadipie_0.2.5_amd64.deb
+
+# RPM (run on Fedora/RHEL/openSUSE with rpmbuild installed)
+(cd build-pkg && cpack -G RPM)
+
+# Arch Linux: generated build-pkg/PKGBUILD + build-pkg/steadipie.install
+# See docs/INSTALL_TEST.md for the source tarball + makepkg flow.
 ```
 
-Installs the binaries to `/usr/bin` (native host in `/usr/libexec`), the
-systemd unit to `/usr/lib/systemd/system`, browser-extension manifests for
-Firefox, Google Chrome and Chromium (Brave users copy the Chromium manifest
-per-user; see the [recovery guide](docs/RECOVERY.md)), the unpacked extension
-under `/usr/share/steadipie/extension/`, a desktop menu entry and icon under
-`/usr/share/applications` and `/usr/share/icons/hicolor/scalable/apps`, a
-logrotate snippet in `/etc/logrotate.d/steadipie`, and the docs under
-`/usr/share/doc/steadipie/`. No AppImage yet.
+RPM and Arch support is included in the tree and stage-tested; actual `.rpm`
+and Arch packages must be built on their target distro (`rpmbuild` / `makepkg`)
+and validated in a disposable VM. DEB packaging includes release hygiene and
+maintainer-script checks. Full commands and the clean-VM checklist are in
+[Install and acceptance test](docs/INSTALL_TEST.md).
+
+### What gets installed
+
+- Binaries in `/usr/bin`: `steadipie`, `steadipie-daemon`, `steadipiectl`,
+  `steadipie-run`, `steadipie-hotkey`; native host in `/usr/libexec`.
+- Systemd unit `/usr/lib/systemd/system/steadipie.service`.
+- Browser-extension files under `/usr/share/steadipie/extension/` and native
+  messaging manifests for Firefox, Google Chrome and Chromium.
+- Desktop entry and icon under `/usr/share/applications` and
+  `/usr/share/icons/hicolor/scalable/apps`; logrotate snippet under
+  `/etc/logrotate.d/`; documentation, `LICENSE` and CUI third-party notices
+  under `/usr/share/doc/steadipie/`.
+- No AppImage or Windows installer yet.
+
+### Service and configuration
 
 The package's post-install hook (Debian `postinst`, RPM `%post`, Arch
 `post_install`) adds the installing user (`SUDO_USER`, or `PKEXEC_UID` under
-pkexec; otherwise it prints the exact commands) to `/etc/steadipie/users.conf`
-as a root-owned file that is not group/world writable, then reloads systemd,
-enables the service and starts it. The daemon starts **disarmed** by default
-(TD4): a fresh install has no firewall rules loaded and does not exit for
-missing configuration. No socket group membership is needed: the socket is
-reachable by any local user and the uid allow-list is checked on every
-connection before parsing. After editing `users.conf` manually, restart the
-service — it is read once at startup.
+pkexec; if neither is usable it prints the exact commands) to
+`/etc/steadipie/users.conf` as a root-owned, non-group/world-writable file.
+Then it reloads systemd, enables the service and starts it. The daemon starts
+**disarmed** by default (TD4): a fresh install loads no firewall rules and does
+not exit for missing configuration.
 
-Open **SteadiPie** from the desktop menu: it connects with no flags and shows
-the **first-run screen** until you configure at least one IP-check endpoint
-(Settings -> Network; other tabs stay available). Add HTTPS endpoints or use
-the suggested list, and set your expected IP/pins in Settings -> Kill switch.
-Turn on **Arm the kill switch at startup** only when you want the service to
-arm and block at boot (a wrong expected IP leaves the machine offline until
-`steadipiectl disarm`). If you need extra static daemon flags, an optional
-root-owned `/etc/steadipie/daemon.conf` supplies `MW_DAEMON_ARGS`:
-
-```
-MW_DAEMON_ARGS=--endpoint https://your-ip-echo.example/
-```
-
-The UI never elevates privileges; if the service is not running the
-dashboard shows the exact start command (`systemctl start steadipie.service`)
-with a copy button. A clean `systemctl stop` removes the firewall rules
-unless "block on stop" is enabled (CLI `--block-on-stop`, or Settings ->
-Kill switch); `systemctl restart` and a crash keep them. The package's
-pre-remove hook (Debian `prerm`, RPM `%preun` on final removal, Arch
-`pre_remove`) stops the service, disarms, and restores DNS/timezone. Debian's
-`postrm` deletes state only on purge; RPM/Arch removal keeps state and logs.
-See [docs/SHUTDOWN.md](docs/SHUTDOWN.md) and
-[docs/INSTALL_TEST.md](docs/INSTALL_TEST.md).
+- The IPC socket is reachable by local users; every connection is checked
+  against the uid allow-list before parsing. After editing `users.conf`
+  manually, restart the service — it is read at startup.
+- Optional static daemon flags can go in a root-owned
+  `/etc/steadipie/daemon.conf` as `MW_DAEMON_ARGS=...`.
+- Turn on **Settings → Kill switch → Arm the kill switch at startup** only
+  when you want blocking at boot. A wrong expected IP can leave the machine
+  offline until `steadipiectl disarm`.
+- A clean `systemctl stop` disarms unless **Block traffic after a clean stop**
+  is enabled. `systemctl restart` and crashes keep the rules installed.
+  Package upgrades preserve a disabled or stopped unit.
+- On final removal, the pre-remove hook (Debian `prerm`, RPM `%preun`, Arch
+  `pre_remove`) stops the service, disarms, restores DNS and timezone, and
+  disables the unit. Debian `postrm` deletes state only on purge; RPM and Arch
+  removal keeps state, config and logs. See [Shutdown semantics](docs/SHUTDOWN.md).
 
 ---
 
-> ⚠️ **Safety first:** firewall work can lock you out of your own machine.
-> `steadipiectl fw dry-run` only prints the ruleset; `steadipiectl fw apply`
-> **requires** `--dev-revert-after=<seconds>` and undoes itself unless you
-> confirm; `steadipiectl disarm` removes the kill-switch rules locally at
-> any time (root). Windows equivalent: `steadipie-win-fw.exe disarm` (elevated).
-> If anything goes wrong, start with the [recovery guide](docs/RECOVERY.md).
+## Protection features
+
+| Area | What you get |
+|---|---|
+| **Identity monitoring** | Configurable HTTPS IP-check endpoints (user-chosen, no defaults), both kernel network events and polling, tunnel interface detection, optional online or offline geo lookup. |
+| **Kill switch** | Fail-closed state machine in nftables; persistent armed baseline; boot ordering before the network; expected-IP checks; VPN endpoint pinning; LAN and IPv6-in-tunnel options; auto-resume; pause/resume/panic; blocks traffic on IP change or connection loss. |
+| **DNS & IPv6** | Local DNS resolver/forwarder supporting plain DNS, DNS-over-TLS and DNS-over-HTTPS; system resolver takeover and restore with rollback; DNS leak firewall rules; IPv6 blocked outside the tunnel. |
+| **Profiles & rules** | Identity profiles bundle expected IP/region, timezone mode, locale, geolocation, fingerprint seed and resolver choice. Ordered rules map sites/apps to profiles or block/direct actions; rules are listable, editable, reorderable and importable/exportable. |
+| **Site memory** | Per-registrable-domain history of the IP a site was last visited with, encrypted at rest with libsodium (Argon2id + XChaCha20-Poly1305). A mismatch halts before the connection and offers descriptive Allow once / Remember / Block choices. |
+| **Browser protection** | Firefox and Chromium extension via the native messaging host: WebRTC IP handling policy, geolocation, timezone, locale and `Accept-Language` alignment, per-profile fingerprint consistency seed, hostname reporting and a mismatch interstitial that stays in sync with the desktop dialog. |
+| **Per-app launcher** | `steadipie-run <profile> -- <command>` launches an app with profile `TZ`/`LANG`, a dedicated cgroup for per-app firewall rules and an optional private network namespace. The Apps page launches and tracks configured apps. |
+| **Observability & control** | Append-only local event log with unsafe-moments timeline and export; `steadipiectl doctor` diagnostics and Health panel; `selftest` with leak checks and a safe kill-switch drill; global panic hotkey; one-command `panic`; local `disarm` recovery. |
+
+### Browser extension
+
+The extension files are generated into `extension/chromium/` and
+`extension/firefox/` during configure (and installed under
+`/usr/share/steadipie/extension/`). Load the **subfolder**, not the `extension/`
+root:
+
+- **Chromium / Brave / Chrome:** `chrome://extensions` → enable Developer mode
+  → **Load unpacked** → select `extension/chromium/`. Installed Chrome and
+  Chromium hosts are registered automatically; Brave users copy the Chromium
+  native manifest per-user (see the [recovery guide](docs/RECOVERY.md)).
+- **Firefox:** `about:debugging` → This Firefox → **Load Temporary Add-on** →
+  select `extension/firefox/manifest.json`.
+
+Choose extension mode, hardened browser-profile mode, or both in the Browser
+page. The extension talks to the daemon **only** through the native messaging
+host; it never opens network connections itself. See
+[extension/README.md](extension/README.md), [Browser modes](docs/BROWSER.md)
+and [Native messaging host](docs/NATIVE_HOST.md) for permissions, modes and
+honest limits.
 
 ---
 
-## 📚 Documentation
+## How it works
 
-### User guides
+SteadiPie is split so that privileged network changes never run inside the UI:
+
+```
+┌──────────────────────────────┐     ┌──────────────────────────────┐
+│  CUI desktop app (user)      │     │  steadipiectl / steadipie-run │
+│  Browser extension           │     │  Hotkey helper                │
+└──────────────┬───────────────┘     └──────────────┬───────────────┘
+               │  IPC / native messaging host     │
+               └───────────────┬──────────────────┘
+                               ▼
+              ┌──────────────────────────────────┐
+              │  steadipie-daemon (privileged)   │
+              │  IP monitor · kill switch/nft    │
+              │  DNS resolver · profiles/rules   │
+              │  encrypted history · timezone    │
+              └──────────────────────────────────┘
+```
+
+- **Tier 1 — Network (every app):** kill switch, IP monitoring, DNS enforcement, IPv6 handling and firewall rules.
+- **Tier 2 — Process (apps launched through `steadipie-run`):** profile `TZ`/`LANG`, cgroup firewall rules and optional private network namespace.
+- **Tier 3 — Browser (Firefox/Chromium):** WebRTC, geolocation, timezone/locale overrides, fingerprint consistency and site-mismatch interstitial.
+
+Native apps outside Tier 2 still receive Tier 1 protection. Tier 2 applies only
+to apps launched through the launcher; Tier 3 applies only to supported
+browsers. The daemon owns all state-changing operations, and the UI, CLI and
+extension can only request changes.
+
+---
+
+## Built with CUI
+
+SteadiPie's Linux window is built on **[CUI](https://github.com/yappologistic/CUI)** by
+**[yappologistic](https://github.com/yappologistic)** — a native immediate-mode
+UI library written for C. CUI gives SteadiPie a lightweight, software-rendered
+interface with no heavy toolkit dependency, and its block-based API fits the
+project's C99 codebase and small-binary goals.
+
+Thank you, yappologistic, for building CUI and sharing it with the community.
+CUI is MIT-licensed; its license, bundled font/icon/Unicode notices and
+third-party attributions are installed with SteadiPie's packages under
+`/usr/share/doc/steadipie/third-party/cui/`.
+
+---
+
+## Safety and recovery
+
+> [!WARNING]
+> Firewall work can lock you out of your own machine. Never run `nft flush
+> ruleset`, and never modify firewall tables SteadiPie did not create. The
+> product owns exactly one table: `inet steadipie`.
+
+```bash
+steadipiectl disarm          # remove SteadiPie's firewall table immediately (root)
+steadipiectl fw dry-run      # print the generated ruleset without applying it
+steadipiectl doctor          # diagnostics: daemon, firewall, DNS, files, logs
+steadipiectl dns-restore     # undo system DNS takeover (stop daemon if it holds the lock)
+steadipiectl tz-restore      # restore the original system timezone
+```
+
+- `steadipiectl fw apply` **requires** `--dev-revert-after=<seconds>` and
+  removes the rules automatically unless you confirm. Use it for manual
+  firewall testing, preferably in a network namespace or disposable VM.
+- If the kill switch fires and you need internet back, run `steadipiectl disarm`
+  from a root shell. Full troubleshooting — including stale VPN tables, DNS,
+  timezone, browser bridge and full removal — is in the
+  [Recovery guide](docs/RECOVERY.md).
+- The leak self-test and drill are safe on a live machine: `--drill` simulates
+  an interface loss with a throwaway mock backend and never touches your real
+  firewall. Run `steadipiectl selftest --drill`.
+
+---
+
+## CLI quick reference
+
+| Command | What it does |
+|---|---|
+| `steadipie` | Open the desktop window. |
+| `steadipie-daemon` | Run the daemon; `--help` lists endpoint, firewall, DNS, profile and mock-backend flags. |
+| `steadipiectl status` | Show current IP, kill-switch state and daemon status. |
+| `steadipiectl selftest [--drill]` | Run leak checks and safe drill; exits nonzero on failure. |
+| `steadipiectl doctor` | Read-only diagnostics; add root for firewall details. |
+| `steadipiectl disarm` | Emergency local removal of SteadiPie's kill-switch rules. |
+| `steadipiectl panic` | Block traffic and restore timezone through the daemon. |
+| `steadipiectl events-export [FILE]` | Export the append-only event log. |
+| `steadipiectl fw dry-run \| apply \| status` | Manual firewall inspection/testing; `apply` requires `--dev-revert-after`. |
+| `steadipiectl dns-restore` / `tz-restore` | Undo DNS takeover or timezone changes locally. |
+| `steadipie-run [--netns] <profile> -- <command>` | Launch an app under a profile (Tier 2). |
+
+---
+
+## Documentation
+
+### Start here
 
 | Guide | What it covers |
 |---|---|
-| [Recovery guide](docs/RECOVERY.md) | Undo everything: disarm, restore DNS/timezone, fix the browser bridge, full removal |
-| [Firewall](docs/FIREWALL.md) | nftables backend, manual commands, kill-switch behaviour |
-| [DNS](docs/DNS.md) | Local forwarder, system takeover, leak protection, DoT/DoH |
-| [Geo lookup](docs/GEO.md) | Turning your IP into country/city/timezone/locale |
-| [IP-check endpoints](docs/IP_ENDPOINTS.md) | Which endpoints the app may contact — you choose, nothing by default |
-| [Leak self-test](docs/LEAKCHECK.md) | `steadipiectl selftest`: IP, DNS, WebRTC, timezone, kill-switch checks |
-| [IP reputation](docs/REPUTATION.md) | Optional, off-by-default IP reputation check |
-| [Per-app launcher](docs/LAUNCHER.md) | Tier 2: run apps under a profile (`steadipie-run`) |
-| [Global panic shortcut](docs/HOTKEY.md) | Super+Shift+P panic helper |
-| [Performance](docs/PERFORMANCE.md) | C9 measurements: CPU, wake-ups, memory, startup, DNS/IPC latency, large history |
-| [UI tests](docs/UI_TESTS.md) | C7 click-through, daemon lifecycle, stress/resize/non-ASCII and screenshot baseline |
-| [Settings matrix](docs/SETTINGS_MATRIX.md) | Every setting: UI, IPC, config key, CLI flag, default, validation, restart/live |
-| [Install and acceptance test](docs/INSTALL_TEST.md) | Package build checks plus the clean-VM install/remove/purge checklist |
-| [Health and diagnostics](docs/DIAGNOSTICS.md) | `steadipiectl doctor`, Health panel and redacted diagnostics bundle |
-| [Changelog](CHANGELOG.md) | Version history and release notes |
+| [Install and acceptance test](docs/INSTALL_TEST.md) | Package build, RPM/Arch flows, clean-VM install/remove checklist |
+| [Recovery guide](docs/RECOVERY.md) | Undo kill switch, DNS, timezone, browser bridge or remove everything |
+| [Threat model](docs/THREAT_MODEL.md) | What SteadiPie protects against — and honestly what it does not |
+| [Settings matrix](docs/SETTINGS_MATRIX.md) | Every setting: UI, IPC, config key, CLI flag, default and validation |
+| [Changelog](CHANGELOG.md) | Release history and changes |
 
-### Browser
+### Protection and features
 
 | Guide | What it covers |
 |---|---|
-| [Browser modes](docs/BROWSER.md) | The three Tier 3 modes and how they combine |
-| [Native messaging host](docs/NATIVE_HOST.md) | The extension ↔ daemon bridge |
-| [Extension README](extension/README.md) | Permissions, overrides, fingerprint consistency |
-| [UI screenshots](docs/screenshots/README.md) | How the screenshot matrix is generated |
+| [Firewall](docs/FIREWALL.md) | nftables backend, ruleset, kill-switch behavior and boot ordering |
+| [DNS](docs/DNS.md) | Local forwarder, takeover/restore, leak rules, DoT/DoH and site memory |
+| [IP-check endpoints](docs/IP_ENDPOINTS.md) | Endpoint suggestions, own server and exact request behavior |
+| [Geo lookup](docs/GEO.md) | Online and offline IP-to-region/timezone/locale derivation |
+| [Leak self-test](docs/LEAKCHECK.md) | `selftest` checks, PASS/FAIL/WARN/SKIP semantics and safe drill |
+| [IP reputation](docs/REPUTATION.md) | Optional off-by-default reputation check and what it sends |
+| [Per-app launcher](docs/LAUNCHER.md) | Tier 2 launcher, cgroup rules and private network namespace |
+| [Browser modes](docs/BROWSER.md) | Extension, hardened-profile mode, both, conflicts and limits |
+| [Native messaging host](docs/NATIVE_HOST.md) | Browser ↔ daemon bridge and allowed commands |
+| [Extension README](extension/README.md) | Permissions, overrides, fingerprint consistency and known limits |
+| [Global panic hotkey](docs/HOTKEY.md) | X11 panic shortcut helper |
+| [Shutdown and crash semantics](docs/SHUTDOWN.md) | Stop, restart, crash, boot and package-removal behavior |
 
-### Platform & project
+### Reference and project
 
 | Guide | What it covers |
 |---|---|
-| [Windows build](docs/WINDOWS.md) | WFP backend, service, named-pipe IPC, timezone — and what's unverified |
-| [Threat model](docs/THREAT_MODEL.md) | What SteadiPie protects against, and honestly what it does not |
-| [Progress](docs/PROGRESS.md) | Milestone/task status |
-| [Screenshots](docs/screenshots/) | 200+ generated UI captures of every state |
+| [Diagnostics](docs/DIAGNOSTICS.md) | `doctor`, Health panel and redacted diagnostic bundles |
+| [Architecture and IPC protocol](docs/IPC_PROTOCOL.md) | Framing, version handshake and contract tests |
+| [Privileges](docs/PRIVILEGES.md) | Capability model and daemon privilege separation |
+| [Performance](docs/PERFORMANCE.md) | CPU, memory, startup, DNS/IPC latency and large-history measurements |
+| [UI tests](docs/UI_TESTS.md) | Click-through, lifecycle, stress and screenshot tests |
+| [UI screenshots](docs/screenshots/README.md) | How the 200+ state screenshot matrix is generated |
+| [Windows build](docs/WINDOWS.md) | WFP backend, service, named-pipe IPC, timezone and what is unverified |
+| [Progress](docs/PROGRESS.md) | Milestone and task status |
+| [Old-name cleanup](docs/LEFTOVER_CLEANUP.md) | Manual cleanup for leftovers from the previous project name |
+| [License](LICENSE) | GNU GPL v3.0 or later |
+
+---
+
+## Development checks
+
+```bash
+# Full test suite (includes unit, daemon, UI, packaging and screenshot checks)
+ctest --test-dir build --output-on-failure
+
+# GCC ASan + UBSan audit build and full suite
+scripts/audit/asan.sh gcc
+
+# CI-style configure/build/test
+scripts/ci.sh
+
+# Fuzzing targets
+scripts/fuzz.sh
+```
+
+Privileged firewall/DNS integration tests are intentionally opt-in
+(`MW_ALLOW_INTEGRATION=1`) and should run only inside a network namespace or a
+disposable VM. Never test firewall rules on your host without the revert timer
+and the safety guidance in the [install checklist](docs/INSTALL_TEST.md).
 
 ---
 
 ## Privacy
 
-No telemetry, no update checks, no phone-home. The only network requests
-are the ones you configure (IP-check endpoints, optional geo lookup,
-optional reputation check, and the DNS upstream when DNS forwarding/DoH/DoT
-is enabled). Logs and history store **hostnames only**, never full URLs; the
-site history is encrypted at rest.
+**No telemetry. No analytics. No crash reporting. No update checks. No phone-home.**
 
-## License
+The only network requests SteadiPie makes are the ones you configure:
 
-SteadiPie is licensed under the GNU General Public License v3.0 or later
-(`GPL-3.0-or-later`). See [LICENSE](LICENSE). Third-party components retain
-their own licenses; CUI's MIT and bundled font/icon/Unicode notices are
-installed under `/usr/share/doc/steadipie/third-party/cui/`.
+- IP-check endpoints you choose (none by default)
+- optional online geo lookup or optional IP reputation check
+- the DNS upstream you configure (plain DNS, DoT or DoH)
+- optional user-configured reconnect command (run as an explicit daemon action)
+
+Logs and site history store **hostnames only**, never full URLs, paths or query
+strings. Site history is encrypted at rest with libsodium. The app exposes every
+endpoint it can contact in the UI and documents the exact trade-offs in the
+[threat model](docs/THREAT_MODEL.md) and [IP-endpoint guide](docs/IP_ENDPOINTS.md).
+
+---
+
+## Credits and license
+
+- **SteadiPie** — by MB-PieSec and contributors.
+- **[CUI](https://github.com/yappologistic/CUI)** — native immediate-mode C UI library by **[yappologistic](https://github.com/yappologistic)**. Thank you for making this interface possible. CUI is MIT-licensed; its bundled fonts, icons and Unicode data retain their respective licenses (notices ship with packages).
+- Runtime libraries: **libcurl**, **OpenSSL 3**, **libsodium**, **libmaxminddb**, **libX11**, **nftables** and **systemd**.
+- Built with **CMake** and tested with CTest, ASan/UBSan and Node-based extension tests.
+
+SteadiPie is licensed under the **GNU General Public License v3.0 or later**
+(`GPL-3.0-or-later`). See [LICENSE](LICENSE).

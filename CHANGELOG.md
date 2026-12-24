@@ -12,6 +12,7 @@ All notable changes to SteadiPie are recorded here. Versions follow
   "Made by MB-PieSec" credit.
 - Version bumped from 0.2.0 to 0.2.5.
 - Project license set to GPL-3.0-or-later; `LICENSE` is included in packages.
+- Redesigned README with feature overview, screenshots, install guide and a tribute to CUI author yappologistic.
 
 ## [0.2.0] - 2026-12-23
 
