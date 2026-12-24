@@ -55,6 +55,44 @@ int main(void)
     char down[64];
     char del[64];
 
+    /* Require-profile target options come from the loaded profiles; a stored
+     * custom/dangling target is preserved, and zero/failed profiles fall back
+     * to the text input path. */
+    {
+        rules_state opt;
+        const char *items[MW_PROFILE_MAX + 1];
+        int count;
+
+        memset(&opt, 0, sizeof opt);
+        opt.profiles_ok = 1;
+        opt.profiles.set.count = 2;
+        (void)snprintf(opt.profiles.set.items[0].name,
+                       sizeof opt.profiles.set.items[0].name, "%s", "home");
+        (void)snprintf(opt.profiles.set.items[1].name,
+                       sizeof opt.profiles.set.items[1].name, "%s", "work");
+        count = rule_profile_options(&opt, "home", items, MW_PROFILE_MAX + 1);
+        CHECK(count == 2);
+        CHECK(rule_profile_index(items, count, "home") == 0);
+        CHECK(rule_profile_index(items, count, "work") == 1);
+        CHECK(rule_profile_index(items, count, "missing") == -1);
+
+        count = rule_profile_options(&opt, "custom-target", items,
+                                     MW_PROFILE_MAX + 1);
+        CHECK(count == 3);
+        CHECK(strcmp(items[2], "custom-target") == 0);
+        CHECK(rule_profile_index(items, count, "custom-target") == 2);
+
+        opt.profiles.set.count = 0;
+        CHECK(rule_profile_options(&opt, "home", items,
+                                   MW_PROFILE_MAX + 1) == 1);
+        CHECK(strcmp(items[0], "home") == 0);
+        CHECK(rule_profile_options(&opt, "", items,
+                                   MW_PROFILE_MAX + 1) == 0);
+        opt.profiles_ok = 0;
+        CHECK(rule_profile_options(&opt, "home", items,
+                                   MW_PROFILE_MAX + 1) == 0);
+    }
+
     memset(&d, 0, sizeof d);
     d.rules.ok = 1; /* pretend the daemon answered with an empty set */
     cui_set_viewport(ui, 480, 2400, 1);
@@ -149,6 +187,7 @@ int main(void)
     frames(ui, &d, 3); /* hint line renders */
     CHECK(ui_draw_nonempty(ui));
     CHECK(cui_get_rect(ui, cui_make_id(ui, "r0_pattern")).w > 0);
+    CHECK(cui_get_rect(ui, cui_make_id(ui, "r0_target")).w > 0);
 
     /* BUG-090: load the Rules and Profiles state from the shared fake daemon. */
     {
@@ -173,9 +212,21 @@ int main(void)
             }
             CHECK(ui_draw_nonempty(ui));
             CHECK(cui_get_rect(ui, cui_make_id(ui, "rule-0")).w > 0);
+            CHECK(cui_get_rect(ui, cui_make_id(ui, "r0_target")).w > 0);
             ui_fake_stop(&fd);
         }
     }
+
+    /* No profiles: Require profile shows no selectable target and a hint
+     * instead of a text field. */
+    d.rules.profiles_ok = 1;
+    d.rules.profiles.set.count = 0;
+    d.rules.set.count = 1;
+    d.rules.set.items[0].action = MW_RULE_REQUIRE_PROFILE;
+    d.rules.set.items[0].target[0] = '\0';
+    d.rules.row_id[0] = 0;
+    frames(ui, &d, 3);
+    CHECK(ui_draw_nonempty(ui));
 
     cui_destroy(ui);
     cui_sw_destroy(sw);

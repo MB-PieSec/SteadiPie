@@ -454,5 +454,7 @@ const ui_strings text = {
     "How the switch returns after an outage, which VPN endpoints stay reachable while blocked, and the global panic helper.",
     "Visits are recorded while the history is unlocked.",
     "No health checks yet",
-    "No locale override"
+    "No locale override",
+    "Select a profile",
+    "Create a profile on the Profiles page first."
 };

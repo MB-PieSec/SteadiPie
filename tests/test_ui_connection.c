@@ -51,6 +51,7 @@ typedef struct fake_opts {
     int delay_ms;     /* delay every reply (or only delay_cmd when set) */
     const char *delay_cmd;
     int fail_history; /* reply ok:0 to history-status */
+    int fail_profiles_after; /* first N profiles reads succeed, then fail */
     int kill_mid;     /* exit after receiving a request, before replying */
 } fake_opts;
 
@@ -60,6 +61,7 @@ static void fake_child(const char *path, const fake_opts *opts,
     mw_ipc_server *server = NULL;
     char ready = '1';
     static char reply[4096];
+    int profiles_reads = 0;
 
     if (mw_ipc_server_open(path, &server) != MW_OK)
         _exit(1);
@@ -144,6 +146,31 @@ static void fake_child(const char *path, const fake_opts *opts,
                          "\"endpoint_count\":1,"
                          "\"endpoint0\":\"https://ip.example/check\","
                          "\"interfaces\":\"\"}",
+                         (unsigned long long)id);
+        } else if (cmd && strcmp(cmd, "profiles") == 0) {
+            profiles_reads++;
+            if (opts->fail_profiles_after > 0 &&
+                profiles_reads > opts->fail_profiles_after)
+                n = snprintf(reply, sizeof reply,
+                             "{\"id\":%llu,\"ok\":0,"
+                             "\"code\":\"failed\","
+                             "\"error\":\"profiles failed\"}",
+                             (unsigned long long)id);
+            else
+                n = snprintf(reply, sizeof reply,
+                             "{\"id\":%llu,\"ok\":1,\"count\":1,"
+                             "\"profiles\":\"p||US|follow-ip||"
+                             "en_US.UTF-8\\n\"}",
+                             (unsigned long long)id);
+        } else if (cmd && strcmp(cmd, "rules") == 0) {
+            n = snprintf(reply, sizeof reply,
+                         "{\"id\":%llu,\"ok\":1,\"count\":1,"
+                         "\"rules\":\"site|example.com|block|\\n\"}",
+                         (unsigned long long)id);
+        } else if (cmd && strcmp(cmd, "browser-status") == 0) {
+            n = snprintf(reply, sizeof reply,
+                         "{\"id\":%llu,\"ok\":1,\"mode\":3,"
+                         "\"last_seen\":0,\"contexts\":0,\"visits\":0}",
                          (unsigned long long)id);
         } else if (cmd && strcmp(cmd, "history-status") == 0) {
             if (opts->fail_history)
@@ -569,6 +596,37 @@ int main(void)
           near(d.last_updated, 10.0));
     CHECK(d.history.ok == 0 &&
           mw_json_str(&d.status, MW_IPC_F_KILLSWITCH) == NULL);
+    stop_fake(&fake);
+
+    /* RD profile dropdown: a failed profiles read must clear the cached
+     * profiles_ok flags instead of leaving a stale select list/fallback. */
+    memset(&d, 0, sizeof d);
+    d.tab = MW_PAGE_RULES;
+    CHECK(start_fake(&fake, "ruleprofiles",
+                     &(fake_opts){ .pid_value = 1120, .ks = "armed-ok",
+                                   .events = "rules",
+                                   .fail_profiles_after = 1 }, NULL));
+    dashboard_refresh(fake.path, &d, 10.0);
+    CHECK(d.connected == 1 && d.rules.profiles_ok == 1);
+    dashboard_refresh(fake.path, &d, 11.0);
+    CHECK(d.rules.profiles_ok == 0);
+    stop_fake(&fake);
+
+    memset(&d, 0, sizeof d);
+    d.tab = MW_PAGE_BROWSER;
+    CHECK(start_fake(&fake, "browserprofiles",
+                     &(fake_opts){ .pid_value = 1121, .ks = "armed-ok",
+                                   .events = "browser",
+                                   .fail_profiles_after = 1 }, NULL));
+    dashboard_refresh(fake.path, &d, 10.0);
+    CHECK(d.connected == 1 && d.browser.profiles.ok == 1);
+    /* Leave and reopen the tab: a fresh read fails and must clear the flag
+     * instead of leaving the previous list marked usable. */
+    d.tab = MW_PAGE_DASHBOARD;
+    dashboard_refresh(fake.path, &d, 10.5);
+    d.tab = MW_PAGE_BROWSER;
+    dashboard_refresh(fake.path, &d, 11.0);
+    CHECK(d.browser.profiles.ok == 0);
     stop_fake(&fake);
 
     /* Slow-but-answering daemon: each reply is under the 250 ms per-call

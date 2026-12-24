@@ -349,6 +349,8 @@ int demo_apply(dashboard_state *d, const char *name)
     d->profiles.checked = 1;
     fill_settings(d);
     fill_profiles(d, 2);
+    d->rules.profiles = d->profiles;
+    d->rules.profiles_ok = 1;
     d->rules.checked = 1;
     fill_rules(d, 2);
     fill_apps(d, 2);

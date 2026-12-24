@@ -301,6 +301,8 @@ void dashboard_refresh(const char *socket_path, dashboard_state *d, double now)
                 d->browser.ok = 1;
             if (pok)
                 d->browser.profiles.ok = 1;
+            else
+                d->browser.profiles.ok = 0;
             if (!bok || !pok)
                 all_ok = 0;
             d->browser.loaded = bok && pok;
@@ -331,8 +333,10 @@ void dashboard_refresh(const char *socket_path, dashboard_state *d, double now)
         }
         if (read_profiles(socket_path, &d->rules.profiles))
             d->rules.profiles_ok = 1;
-        else
+        else {
+            d->rules.profiles_ok = 0;
             all_ok = 0;
+        }
     } else {
         d->rules.loaded = 0;
         d->rules.checked = 0;

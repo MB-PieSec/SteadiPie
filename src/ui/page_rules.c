@@ -120,6 +120,42 @@ static void rules_save_done(cui_ctx *ui, dashboard_state *dashboard, int rc,
     }
 }
 
+/* RD-style QoL: Require-profile targets pick from the profiles the daemon
+ * reported, without changing the rule format. A stored target that no longer
+ * matches a loaded profile stays selectable so the form never hides it. */
+static int rule_profile_options(const rules_state *rules, const char *current,
+                                const char **items, int cap)
+{
+    size_t i;
+    int count = 0;
+    int found = 0;
+
+    if (!rules || !items || cap <= 0 || !rules->profiles_ok)
+        return 0;
+    for (i = 0; i < rules->profiles.set.count && count < cap; i++) {
+        items[count] = rules->profiles.set.items[i].name;
+        if (current && strcmp(items[count], current) == 0)
+            found = 1;
+        count++;
+    }
+    if (!found && current && current[0] && count < cap)
+        items[count++] = current;
+    return count;
+}
+
+static int rule_profile_index(const char *const *items, int count,
+                              const char *current)
+{
+    int i;
+
+    if (!items || !current)
+        return -1;
+    for (i = 0; i < count; i++)
+        if (items[i] && strcmp(items[i], current) == 0)
+            return i;
+    return -1;
+}
+
 void draw_rules(cui_ctx *ui, const char *socket_path,
                 dashboard_state *dashboard)
 {
@@ -223,16 +259,59 @@ void draw_rules(cui_ctx *ui, const char *socket_path,
                         r->action = (mw_rule_action)action;
                         rules->dirty = 1;
                     }
-                    if (r->action == MW_RULE_REQUIRE_PROFILE ||
-                        r->action == MW_RULE_REQUIRE_IP) {
+                    if (r->action == MW_RULE_REQUIRE_PROFILE) {
                         (void)snprintf(id, sizeof id, "r%u_target", rid);
-                        if (cui_input(ui, id, r->target,
-                                      sizeof r->target,
+                        if (rules->profiles_ok) {
+                            const char *profile_items[MW_PROFILE_MAX + 1];
+                            int profile_count =
+                                rule_profile_options(rules, r->target,
+                                                     profile_items,
+                                                     MW_PROFILE_MAX + 1);
+                            if (profile_count > 0) {
+                                int selected =
+                                    rule_profile_index(profile_items,
+                                                       profile_count,
+                                                       r->target);
+
+                                if (cui_select(ui, id, profile_items,
+                                               profile_count, &selected,
+                                               .label = text.rule_target,
+                                               .placeholder =
+                                                   text.rule_target_profile_placeholder,
+                                               .width = CUI_FILL) &&
+                                    selected >= 0 &&
+                                    selected < profile_count) {
+                                    (void)snprintf(
+                                        r->target, sizeof r->target, "%s",
+                                        profile_items[selected]);
+                                    rules->dirty = 1;
+                                }
+                            } else {
+                                const char *none_items[1] = { NULL };
+                                int none = -1;
+
+                                (void)cui_select(
+                                    ui, id, none_items, 0, &none,
+                                    .label = text.rule_target,
+                                    .placeholder = text.profiles_empty,
+                                    .disabled = true,
+                                    .width = CUI_FILL);
+                                cui_secondary(ui, text.rule_no_profiles);
+                            }
+                        } else if (cui_input(ui, id, r->target,
+                                             sizeof r->target,
+                                             .label = text.rule_target,
+                                             .placeholder =
+                                                 text.rule_target_profile_hint) &
+                                   CUI_CHANGED) {
+                            rules->dirty = 1;
+                        }
+                    } else if (r->action == MW_RULE_REQUIRE_IP) {
+                        (void)snprintf(id, sizeof id, "r%u_target", rid);
+                        if (cui_input(ui, id, r->target, sizeof r->target,
                                       .label = text.rule_target,
                                       .placeholder =
-                                          r->action == MW_RULE_REQUIRE_PROFILE
-                                              ? text.rule_target_profile_hint
-                                              : text.rule_target_ip_hint) &
+                                          text.rule_target_ip_hint) &
                             CUI_CHANGED)
                             rules->dirty = 1;
                     }

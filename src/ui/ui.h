@@ -493,6 +493,8 @@ typedef struct ui_strings {
     const char *history_sites_empty_hint;
     const char *health_empty_title;
     const char *profile_locale_none;
+    const char *rule_target_profile_placeholder;
+    const char *rule_no_profiles;
 } ui_strings;
 
 extern const ui_strings text;
