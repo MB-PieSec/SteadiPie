@@ -25,13 +25,23 @@ static const char *settings_hotkey_binary(char *buf, size_t cap)
 #endif
 }
 
-/* A one-line plain-language note under an option (DESIGN 6.4). Options that
- * weaken protection use the warning tone, never a full alert. */
+/* A plain-language helper note under an option (DESIGN 6.4, RD2). Neutral
+ * explanations stay quiet secondary text; genuine weakening/risk notes add a
+ * warning icon and tone rather than becoming full alert boxes. */
 static void note(cui_ctx *ui, const char *line, int warn)
 {
-    cui_text(ui, line, .color = warn ? cui_color_of(ui, CUI_COLOR_WARNING)
-                                     : cui_color_of(ui,
-                                                    CUI_COLOR_TEXT_SECONDARY));
+    if (!warn) {
+        cui_text(ui, line, .color = cui_color_of(
+                                   ui, CUI_COLOR_TEXT_SECONDARY));
+        return;
+    }
+    cui_row(ui, .width = CUI_FILL, .gap = MW_UI_SPACE_2,
+            .align = CUI_ALIGN_START) {
+        cui_icon(ui, CUI_ICON_TRIANGLE_ALERT, 16,
+                 cui_color_of(ui, CUI_COLOR_WARNING));
+        cui_text(ui, line, .width = CUI_FILL,
+                 .color = cui_color_of(ui, CUI_COLOR_WARNING));
+    }
 }
 
 /* Bottom of a tab: that tab's one Apply, disabled until something changed.
@@ -608,7 +618,7 @@ static void kill_switch_tab(cui_ctx *ui, const char *socket_path,
                     kill_switch->arm_at_startup = arm_start ? 1 : 0;
                     kill_switch->dirty = 1;
                 }
-                note(ui, text.ks_arm_at_startup_hint, 1);
+                note(ui, text.ks_arm_at_startup_hint, 0);
                 if (cui_switch(ui, text.ks_block_on_stop, &block_on_stop,
                                .description = NULL)) {
                     kill_switch->block_on_stop = block_on_stop ? 1 : 0;

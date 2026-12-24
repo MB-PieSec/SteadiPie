@@ -103,7 +103,7 @@ Design authority is `DESIGN.md`; the RD roadmap is `redesign.md`. Same confirmat
 | R8    | Profiles restyle: name as card title, two-column field grid, timezone segmented control, stable per-profile widget ids, dirty-gated Apply, empty state | confirmed   |
 | R9    | Polish pass: loading/empty/error states, contrast in both themes, focus order, minimum size, reduced motion, software renderer; "as built" notes  | confirmed     |
 | RD1   | Kill switch card grouping and spacing (`redesign.md`)                                                                                           | confirmed   |
-| RD2   | Hint hierarchy and selective warning treatment (`redesign.md`)                                                                                  | pending     |
+| RD2   | Hint hierarchy and selective warning treatment (`redesign.md`)                                                                                  | confirmed   |
 | RD3   | Settings typography pass (`redesign.md`)                                                                                                        | pending     |
 | RD4   | Remaining Settings tabs consistency (`redesign.md`)                                                                                             | pending     |
 | RD5   | Sidebar footer treatment and 900x600 fit (`redesign.md`)                                                                                        | confirmed   |
