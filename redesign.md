@@ -16,7 +16,7 @@ Companion to `DESIGN.md` and `AGENTS.md`. `AGENTS.md` wins on process. `DESIGN.m
 
 ## Context and audit
 
-Reviewed the 200 demo-state renders in `FinalScreenshots/` and the 97 live captures in `FinalScreenshots/live/` (2026-12-24) against `DESIGN.md` and the unslop review method.
+Reviewed the 200 demo-state renders in `docs/screenshots/` (2026-12-24) against `DESIGN.md` and the unslop review method.
 
 SteadiPie is **light slop**, not heavy slop. It already uses a deliberate graphite palette, Lucide icons, sentence-case labels, a 4px spacing scale, quiet cards, loading/error states and accessibility tests. The problems are hierarchy and consistency, not a wholesale visual reset.
 
@@ -29,7 +29,7 @@ What the audit found:
 5. **Empty/loading/error treatments vary.** Profiles, Rules and Apps use `cui_empty_state`. Leak test uses a plain card because it auto-runs on open. Event log, Site history, Health and unsaved/error states follow different patterns and need a consistency audit.
 6. **A little generic decoration remains.** The dashboard's bright status hero and the gradient wordmark are deliberate brand/status signatures from `DESIGN.md` §4. Keep them; do not add more gradients, glows, colored shadows or decorative imagery to settings and chrome. Settings should stay quiet so status and truth readouts stay meaningful.
 
-The demo baseline lacks a Health state (covered by `FinalScreenshots/live/health-*` and `min-health.png`). Use both screenshot sets for review.
+The demo baseline lacks a Health state; verify Health from the running app during UI review.
 
 ---
 
@@ -56,7 +56,7 @@ Keep the existing `DESIGN.md` §4 brand wordmark and semantic status hero gradie
 - Do not add color gradients, gradient text, glows or colored shadows outside the existing `DESIGN.md` §4 brand/status moments.
 - Keep the single strings table and existing wording. If a task proposes copy changes, get owner approval first and preserve security/risk meaning.
 - Each task updates any affected UI tests and screenshots, runs `git diff --check` and the relevant tests, appends a completion report to `bugReports.md`, and waits for owner confirmation before commit.
-- Visual verification: screenshots at 1280x800 and 900x600 in dark and light, through `scripts/ui_shots.sh` / `FinalScreenshots/live/` as appropriate. Check contrast (`palette_ui`), keyboard/focus order (`shell_ui`), reduced motion and the software renderer (`DESIGN.md` §9). Update `docs/screenshots/` and `docs/screenshots/SHA256SUMS` before the screenshot test is expected to pass.
+- Visual verification: screenshots at 1280x800 and 900x600 in dark and light, through `scripts/ui_shots.sh` as appropriate. Check contrast (`palette_ui`), keyboard/focus order (`shell_ui`), reduced motion and the software renderer (`DESIGN.md` §9). Update `docs/screenshots/` and `docs/screenshots/SHA256SUMS` before the screenshot test is expected to pass.
 - Keep each task small and reviewable; split it if it grows beyond the one task scope.
 
 ---
@@ -126,7 +126,7 @@ Keep the existing `DESIGN.md` §4 brand wordmark and semantic status hero gradie
 - Use `cui_empty_state` consistently for true empty lists/states, with the same muted icon treatment, one-line helpful description and action-button pattern where an action is useful. Do not add duplicate actions if the header already offers the same action unless switching is explicitly justified; no behavior change.
 - Do not force Leak test's auto-run transient state into an empty illustration: it should show its result or an explicit loading/error state. Keep `cui_alert` for unreachable/error states and consistent inline feedback for unsaved/invalid forms.
 - Audit copy consistency for short state strings; wording changes require owner approval and the single strings table.
-- Run the final full screenshot pass (`scripts/ui_shots.sh`) and refresh `docs/screenshots/` + `SHA256SUMS`; verify `FinalScreenshots/live/` critical states if needed. Run full Debug CTest and GCC ASan after the last code change.
+- Run the final full screenshot pass (`scripts/ui_shots.sh`) and refresh `docs/screenshots/` + `SHA256SUMS`; verify Health and error states from the running app if needed. Run full Debug CTest and GCC ASan after the last code change.
 - **Acceptance:** all empty/loading/error/unsaved states are visually consistent; every page is reviewed at 1280x800 and 900x600 in dark/light; no clipped footer/text/controls; reduced motion and software renderer verified; contrast and focus tests pass; full tests pass; no behavior/security wording change without approval.
 
 ---
