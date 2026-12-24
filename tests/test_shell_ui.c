@@ -13,22 +13,28 @@ static int captured_badge_count;
 static void capture_badge(cui_ctx *ui, const char *label,
                           const cui_badge_opts *opts)
 {
-    (void)ui;
-    (void)opts;
     if (captured_badge_count < (int)(sizeof captured_badges /
                                      sizeof captured_badges[0]))
         (void)snprintf(captured_badges[captured_badge_count],
                        sizeof captured_badges[0], "%s", label ? label : "");
     captured_badge_count++;
+    /* Also draw through the real CUI component so layout tests measure the
+     * badge instead of a zero-height stub. */
+    cui_badge_ex(ui, label, opts);
 }
 static void capture_secondary(cui_ctx *ui, const char *label)
 {
-    (void)ui;
     if (captured_badge_count < (int)(sizeof captured_badges /
                                      sizeof captured_badges[0]))
         (void)snprintf(captured_badges[captured_badge_count],
                        sizeof captured_badges[0], "%s", label ? label : "");
     captured_badge_count++;
+    /* Same layout path as cui_secondary (RD5 footer-fit regression needs the
+     * real line height, not a capture-only stub). */
+    cui_text_ex(ui, label, &(cui_text_opts){
+        .font = CUI_FONT_BODY,
+        .color = CUI_COLOR_TEXT_SECONDARY
+    });
 }
 static int captured_badge_has(const char *needle)
 {
@@ -492,6 +498,42 @@ int main(void)
             }
             ui_fake_stop(&fd);
         }
+    }
+
+    /* RD5: the compact sidebar footer and full navigation fit at the 900x600
+     * minimum in the worst case (disconnected + retrying + stale timestamp). */
+    {
+        dashboard_state fit;
+        cui_rect footer, sidebar, connected_footer;
+
+        memset(&fit, 0, sizeof fit);
+        fit.tab = MW_PAGE_DASHBOARD;
+        fit.status_checked = 1;
+        fit.link_state = UI_LINK_CONNECTED;
+        fit.connected = 1;
+        fit.have_updated = 1;
+        fit.last_updated = cui_time(ui);
+        cui_set_viewport(ui, 900, 600, 1);
+        frames(ui, pages, count, &fit, 3);
+        sidebar = cui_get_rect(ui, cui_make_id(ui, "sidebar"));
+        footer = cui_get_rect(ui, cui_make_id(ui, "sidebar-footer"));
+        CHECK(sidebar.w > 0 && sidebar.h > 0);
+        CHECK(footer.w > 0 && footer.h > 0);
+        CHECK(footer.y >= 0 &&
+              footer.y + footer.h <= 600.0f - MW_UI_SPACE_2 + 0.01f);
+        connected_footer = footer;
+
+        fit.link_state = UI_LINK_UNRESPONSIVE;
+        fit.connected = 0;
+        fit.have_updated = 1;
+        fit.last_updated = cui_time(ui) - 100.0;
+        frames(ui, pages, count, &fit, 3);
+        footer = cui_get_rect(ui, cui_make_id(ui, "sidebar-footer"));
+        CHECK(footer.w > 0 && footer.h > 0);
+        CHECK(footer.h > connected_footer.h + 10.0f);
+        CHECK(footer.y < connected_footer.y);
+        CHECK(footer.y >= 0 &&
+              footer.y + footer.h <= 600.0f - MW_UI_SPACE_2 + 0.01f);
     }
 
     cui_destroy(ui);

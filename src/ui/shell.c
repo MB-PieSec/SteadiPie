@@ -108,14 +108,14 @@ static void draw_sidebar(cui_ctx *ui, const page *pages, int count,
     mw_ui_gradient brand =
         mw_ui_gradient_of(MW_UI_BRAND,
                           cui_get_theme_mode(ui) == CUI_THEME_LIGHT);
+    cui_theme *theme = cui_theme_get(ui);
     int i;
 
-    cui_column(ui, .width = CUI_PX(224), .height = CUI_FILL,
-               .pad_x = MW_UI_SPACE_2, .pad_y = MW_UI_SPACE_4,
-               .gap = MW_UI_SPACE_2) {
+    cui_column(ui, .id = "sidebar", .width = CUI_PX(224),
+               .height = CUI_FILL, .pad_x = MW_UI_SPACE_2,
+               .pad_y = MW_UI_SPACE_2, .gap = MW_UI_SPACE_1) {
         cui_gradient_text(ui, MW_PRODUCT_NAME, .font = CUI_FONT_MEDIUM,
                           .size = 18, .from = brand.from, .to = brand.to);
-        cui_spacer(ui);
         for (i = 0; i < count; i++) {
             if (i == 0 || strcmp(pages[i].section, pages[i - 1].section) != 0)
                 cui_nav_section(ui, pages[i].section);
@@ -126,24 +126,38 @@ static void draw_sidebar(cui_ctx *ui, const page *pages, int count,
                 d->tab = pages[i].id;
         }
         cui_spacer(ui);
-        cui_badge(ui, shell_link_label(d), .dot = true,
-                  .tone = shell_link_tone(d));
-        if (ui_link_state_of(d) != UI_LINK_CONNECTED &&
-            ui_link_state_of(d) != UI_LINK_CHECKING &&
-            ui_link_state_of(d) != UI_LINK_CONNECTING)
-            cui_secondary(ui, text.status_retrying);
-        {
-            char updated[96];
+        /* Compact footer card (RD5): keeps the status, version and metadata
+         * together with a clear boundary without stealing height from the
+         * navigation at the 600px minimum. */
+        cui_column(ui, .id = "sidebar-footer", .width = CUI_FILL,
+                   .pad_x = MW_UI_SPACE_2, .pad_y = MW_UI_SPACE_1,
+                   .gap = MW_UI_SPACE_1,
+                   .bg = cui_color_of(ui, CUI_COLOR_SURFACE),
+                   .border = 1, .radius = theme->radius_control) {
+            cui_row(ui, .width = CUI_FILL, .gap = MW_UI_SPACE_2,
+                    .align = CUI_ALIGN_CENTER) {
+                cui_badge(ui, shell_link_label(d), .dot = true,
+                          .tone = shell_link_tone(d));
+                cui_spacer(ui);
+                cui_muted(ui, mw_version());
+            }
+            if (ui_link_state_of(d) != UI_LINK_CONNECTED &&
+                ui_link_state_of(d) != UI_LINK_CHECKING &&
+                ui_link_state_of(d) != UI_LINK_CONNECTING)
+                cui_secondary(ui, text.status_retrying);
+            {
+                char updated[96];
 
-            if (shell_updated_line(d, cui_time(ui), updated,
-                                   sizeof updated)) {
-                if (ui_data_stale(d, cui_time(ui)))
-                    cui_badge(ui, updated, .tone = CUI_TONE_WARNING);
-                else
-                    cui_secondary(ui, updated);
+                if (shell_updated_line(d, cui_time(ui), updated,
+                                       sizeof updated)) {
+                    if (ui_data_stale(d, cui_time(ui)))
+                        cui_badge(ui, updated, .tone = CUI_TONE_WARNING,
+                                  .size = CUI_SIZE_SM);
+                    else
+                        cui_secondary(ui, updated);
+                }
             }
         }
-        cui_secondary(ui, mw_version());
     }
 }
 
