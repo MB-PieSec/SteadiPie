@@ -123,8 +123,10 @@ static void sidebar_assets(cui_ctx *ui, dashboard_state *d)
     if (d->brand_ui == ui)
         return;
     d->brand_ui = ui;
-    d->brand_logo = cui_image_create(ui, MW_UI_LOGO_PX, MW_UI_LOGO_PX,
-                                     mw_ui_logo_rgba());
+    d->brand_logo_light = cui_image_create(ui, MW_UI_LOGO_PX, MW_UI_LOGO_PX,
+                                           mw_ui_logo_light_rgba());
+    d->brand_logo_dark = cui_image_create(ui, MW_UI_LOGO_PX, MW_UI_LOGO_PX,
+                                          mw_ui_logo_dark_rgba());
     d->brand_github = cui_image_create(ui, MW_UI_GITHUB_PX,
                                        MW_UI_GITHUB_PX, mw_ui_github_rgba());
     d->brand_heart = cui_image_create(ui, MW_UI_HEART_PX,
@@ -243,22 +245,22 @@ static void sidebar_donate_link(cui_ctx *ui, dashboard_state *d)
 static void draw_sidebar(cui_ctx *ui, const page *pages, int count,
                          dashboard_state *d)
 {
-    mw_ui_gradient brand =
-        mw_ui_gradient_of(MW_UI_BRAND,
-                          cui_get_theme_mode(ui) == CUI_THEME_LIGHT);
+    int light_theme = cui_get_theme_mode(ui) == CUI_THEME_LIGHT;
+    mw_ui_gradient brand = mw_ui_gradient_of(MW_UI_BRAND, light_theme);
     cui_theme *theme = cui_theme_get(ui);
+    cui_texture logo;
     char version[64];
     int i;
 
     sidebar_assets(ui, d);
+    logo = light_theme ? d->brand_logo_dark : d->brand_logo_light;
     shell_version_text(version, sizeof version);
     cui_column(ui, .id = "sidebar", .width = CUI_PX(224),
                .height = CUI_FILL, .pad_x = MW_UI_SPACE_2,
                .pad_y = MW_UI_SPACE_2) {
         cui_row(ui, .id = "sidebar-brand", .width = CUI_FILL,
                 .gap = MW_UI_SPACE_2, .align = CUI_ALIGN_CENTER) {
-            cui_image(ui, d->brand_logo, .width = CUI_PX(28),
-                      .height = CUI_PX(28), .radius = 7.0f);
+            cui_image(ui, logo, .width = CUI_PX(30), .height = CUI_PX(30));
             cui_gradient_text(ui, MW_PRODUCT_NAME, .font = CUI_FONT_MEDIUM,
                               .size = 18, .from = brand.from,
                               .to = brand.to);

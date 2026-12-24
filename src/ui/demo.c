@@ -341,13 +341,15 @@ static void fill_leak(dashboard_state *d)
 int demo_apply(dashboard_state *d, const char *name)
 {
     /* Keep the lazily created sidebar textures across demo refreshes. */
-    cui_texture brand_logo = d->brand_logo;
+    cui_texture brand_logo_light = d->brand_logo_light;
+    cui_texture brand_logo_dark = d->brand_logo_dark;
     cui_texture brand_github = d->brand_github;
     cui_texture brand_heart = d->brand_heart;
     const cui_ctx *brand_ui = d->brand_ui;
 
     memset(d, 0, sizeof *d);
-    d->brand_logo = brand_logo;
+    d->brand_logo_light = brand_logo_light;
+    d->brand_logo_dark = brand_logo_dark;
     d->brand_github = brand_github;
     d->brand_heart = brand_heart;
     d->brand_ui = brand_ui;

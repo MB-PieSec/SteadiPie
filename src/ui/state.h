@@ -348,7 +348,8 @@ typedef struct dashboard_state {
     int hotkey_pid; /* panic hotkey helper child, 0 when not running */
     int refresh_now;
     /* Sidebar brand textures, created lazily for the active CUI context. */
-    cui_texture brand_logo;
+    cui_texture brand_logo_light; /* light-tone transparent mark on dark theme */
+    cui_texture brand_logo_dark;  /* dark-tone transparent mark on light theme */
     cui_texture brand_github;
     cui_texture brand_heart;
     const cui_ctx *brand_ui;

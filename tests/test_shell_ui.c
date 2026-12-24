@@ -566,8 +566,8 @@ int main(void)
         dr = cui_get_rect(ui, cui_make_id(ui, "donate-link"));
         CHECK(brand.w > 0 && brand.h > 0);
         CHECK(gr.w > 0 && gr.h > 0 && dr.w > 0 && dr.h > 0);
-        CHECK(links.brand_logo != 0 && links.brand_github != 0 &&
-              links.brand_heart != 0);
+        CHECK(links.brand_logo_light != 0 && links.brand_logo_dark != 0 &&
+              links.brand_github != 0 && links.brand_heart != 0);
         shell_version_text(vb, sizeof vb);
         CHECK(strstr(vb, mw_version()) != NULL);
         CHECK(strstr(vb, "0.2.5") != NULL);

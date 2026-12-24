@@ -26,12 +26,14 @@ int main(void)
     {
         int ctx = 0;
 
-        d.brand_logo = (cui_texture)11;
+        d.brand_logo_light = (cui_texture)11;
+        d.brand_logo_dark = (cui_texture)14;
         d.brand_github = (cui_texture)22;
         d.brand_heart = (cui_texture)33;
         d.brand_ui = (const cui_ctx *)&ctx;
         MW_CHECK(demo_apply(&d, "dashboard-protected") == 1);
-        MW_CHECK(d.brand_logo == (cui_texture)11);
+        MW_CHECK(d.brand_logo_light == (cui_texture)11);
+        MW_CHECK(d.brand_logo_dark == (cui_texture)14);
         MW_CHECK(d.brand_github == (cui_texture)22);
         MW_CHECK(d.brand_heart == (cui_texture)33);
         MW_CHECK(d.brand_ui == (const cui_ctx *)&ctx);
