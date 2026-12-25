@@ -1,21 +1,17 @@
 #!/usr/bin/env bash
-# Renders every page and state into docs/screenshots/ using MW_UI_DEMO_STATE.
+# Renders the curated documentation screenshots into docs/screenshots/ using
+# MW_UI_DEMO_STATE: ten 1280x800 captures, five dark and five light, covering
+# every top-level page once.
 #
 #   scripts/ui_shots.sh [build-dir]      (default: <repo>/build)
 #
-# Each state is captured four times (DESIGN.md §9.3): at 1280x800 and at the
-# 900x600 window minimum, in the dark and the light theme. File names:
-#   <state>.png           1280x800 dark
-#   <state>-light.png     1280x800 light
-#   <state>-min.png       900x600 dark
-#   <state>-min-light.png 900x600 light
-#
-# It needs an X display (CUI opens a real window for one frame count). When
-# the current display is smaller than 1280x800 and Xephyr is installed, a
-# nested 1600x1000 display is started for the run (MW_UI_SHOTS_NESTED=0 turns
-# that off). The states are the ones demo.c knows; add a new one in both
-# places. 180 frames lets the sidebar's gliding highlight settle; a shorter
-# run caught it mid-glide in the unreachable state.
+# Each entry is "<demo state>:<theme>:<output name>". The demo theme comes from
+# CUI_THEME, which only affects demo/screenshot runs. It needs an X display
+# (CUI opens a real window for one frame count). When the current display is
+# smaller than 1280x800 and Xephyr is installed, a nested 1600x1000 display is
+# started for the run (MW_UI_SHOTS_NESTED=0 turns that off). The states are the
+# ones demo.c knows; add a new one in both places. 180 frames lets the
+# sidebar's gliding highlight settle.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -77,88 +73,30 @@ if command -v xdpyinfo >/dev/null 2>&1; then
     fi
 fi
 
-states=(
-    dashboard-unreachable
-    dashboard-loading
-    dashboard-inactive
-    dashboard-protected
-    dashboard-reduced-motion
-    dashboard-paused
-    dashboard-blocked-ip
-    dashboard-blocked-no-connection
-    dashboard-reputation-flagged
-    eventlog
-    eventlog-empty
-    eventlog-loading
-    eventlog-unsafe
-    eventlog-unsafe-empty
-    settings
-    settings-dns
-    settings-loading
-    settings-unsaved
-    settings-network
-    settings-network-unsaved
-    settings-appearance
-    settings-timezone
-    settings-reconnect
-    settings-unreachable
-    profiles
-    profiles-empty
-    profiles-loading
-    profiles-unsaved
-    rules
-    rules-empty
-    rules-loading
-    rules-unsaved
-    apps
-    apps-empty
-    apps-loading
-    apps-unsaved
-    browser
-    browser-empty
-    browser-loading
-    browser-unsaved
-    leak
-    leak-pass
-    leak-empty
-    leak-loading
-    history
-    history-empty
-    history-loading
-    history-unlocked
-    history-unreachable
-    history-list
-    history-mismatch
-    health
-    health-pass
-    health-empty
-    health-loading
+shots=(
+    "dashboard-protected:dark:dashboard-protected-dark"
+    "rules:dark:rules-dark"
+    "settings-network:dark:settings-network-dark"
+    "eventlog:dark:eventlog-dark"
+    "history-mismatch:dark:history-mismatch-dark"
+    "leak-pass:light:leak-light"
+    "health:light:health-light"
+    "profiles:light:profiles-light"
+    "apps:light:apps-light"
+    "browser:light:browser-light"
 )
 
-sizes=("1280x800" "900x600")
-themes=(dark light)
-
-for state in "${states[@]}"; do
-    for size in "${sizes[@]}"; do
-        for theme in "${themes[@]}"; do
-            name=$state
-            if [ "$size" = "900x600" ]; then
-                name=$name-min
-            fi
-            if [ "$theme" = "light" ]; then
-                name=$name-light
-            fi
-            MW_UI_DEMO_STATE=$state \
-                MW_UI_WINDOW_SIZE=$size \
-                CUI_THEME=$theme \
-                CUI_SCREENSHOT=$out/$name.png \
-                CUI_SCREENSHOT_FRAMES=180 \
-                "$bin"
-            if [ ! -s "$out/$name.png" ]; then
-                echo "no screenshot produced for $name" >&2
-                exit 1
-            fi
-            echo "docs/screenshots/$name.png"
-        done
-    done
+for shot in "${shots[@]}"; do
+    IFS=: read -r state theme name <<<"$shot"
+    MW_UI_DEMO_STATE=$state \
+        MW_UI_WINDOW_SIZE=1280x800 \
+        CUI_THEME=$theme \
+        CUI_SCREENSHOT=$out/$name.png \
+        CUI_SCREENSHOT_FRAMES=180 \
+        "$bin"
+    if [ ! -s "$out/$name.png" ]; then
+        echo "no screenshot produced for $name" >&2
+        exit 1
+    fi
+    echo "docs/screenshots/$name.png"
 done

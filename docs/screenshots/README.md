@@ -1,40 +1,44 @@
 # UI screenshots
 
-Generated, never hand-edited:
+Ten curated documentation captures, generated from real CUI states and never
+hand-edited:
 
     scripts/ui_shots.sh
 
+Five are dark and five are light, all at 1280×800, with one view for every
+top-level page:
+
+| File | Page | State |
+|---|---|---|
+| `dashboard-protected-dark.png` | Dashboard | Protected, tunnel present, kill switch armed |
+| `leak-light.png` | Leak test | All six checks pass |
+| `rules-dark.png` | Rules | Two rules (profile requirement and cgroup block) |
+| `profiles-light.png` | Profiles | Two identity profiles |
+| `settings-network-dark.png` | Settings | Network endpoints and polling |
+| `apps-light.png` | Apps | Two launched-app profiles |
+| `eventlog-dark.png` | Event log | Recent daemon events |
+| `browser-light.png` | Browser | Extension and hardened-launch controls |
+| `history-mismatch-dark.png` | Site history | Site blocked after an IP change |
+| `health-light.png` | Health | Diagnostics with a failure and warning |
+
 Each image renders one fixed state from `src/ui/demo.c` selected by
-`MW_UI_DEMO_STATE`, and CUI writes it with `CUI_SCREENSHOT`. In that mode the UI
-opens no daemon socket, so the pictures do not need a running daemon.
+`MW_UI_DEMO_STATE`; `CUI_THEME=dark|light` selects the demo theme and CUI writes
+the PNG with `CUI_SCREENSHOT`. In that mode the UI opens no daemon socket, so
+the pictures do not need a running daemon. The data is invented: every address
+comes from the documentation ranges (RFC 5737/3849).
 
-The data is made up: every address comes from the documentation ranges
-(RFC 5737/3849) and the event lines are invented.
+`tests/test_screenshots.py` (CTest `screenshots`) parses the `shots` list from
+`scripts/ui_shots.sh`, requires those ten 1280×800 PNGs with no extra images,
+and verifies `SHA256SUMS`.
 
-Captures, since R9 (the full matrix of observability):
+To regenerate, build a Debug tree (demo states are compiled out of Release):
 
-- 55 demo states × {1280x800 dark, 1280x800 light, 900x600 dark, 900x600 light}
-  = 220 state images, plus the two `hero-c-*` images and `win-hello.png`
-  (223 PNGs total). Names: `<state>.png`, `<state>-light.png`,
-  `<state>-min.png`, `<state>-min-light.png`.
-- States: the nine dashboard states (`dashboard-unreachable`, `loading`,
-  `inactive`, `protected`, `reduced-motion`, `paused`, `blocked-ip`,
-  `blocked-no-connection`, `reputation-flagged`), event log
-  normal/empty/loading/unsafe/unsafe-empty, settings
-  normal/DNS/loading/unsaved/network/network-unsaved/appearance/timezone/
-  reconnect/unreachable, profiles normal/empty/loading/unsaved, rules
-  normal/empty/loading/unsaved, apps normal/empty/loading/unsaved, browser
-  normal/empty/loading/unsaved, leak normal/pass/empty/loading, health
-  attention/pass/empty/loading, and history
-  normal/empty/loading/unlocked/unreachable/list/mismatch.
+    cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
+    cmake --build build -j
+    scripts/ui_shots.sh build
+    (cd docs/screenshots && sha256sum *.png | LC_ALL=C sort -k2) > docs/screenshots/SHA256SUMS
 
-The shell default is 1100 x 720 (R4); the script sizes the window per capture
-via `MW_UI_WINDOW_SIZE`. On a display smaller than 1280x800 the script starts
-a nested Xephyr (1600x1000) for the run; set `MW_UI_SHOTS_NESTED=0` to use the
-current display as-is. Re-run the script after any UI change and look at the
-diff before committing.
-
-`hero-c-dark.png` and `hero-c-light.png` are the only hand-made ones: the option C
-hero surface (R3, the chosen gradient approach), rendered by a throwaway program in
-`/tmp`, not by the script above. They record the tuned alphas in
-`src/ui/palette.c`; R5 replaces them with real screenshots of the dashboard.
+On a display smaller than 1280×800 the script starts a nested Xephyr
+(1600×1000) when available. Re-run the script after any UI change, inspect the
+images, and update `SHA256SUMS`. The full set of demo states remains available
+in `src/ui/demo.c` for targeted local renders with `MW_UI_DEMO_STATE`.

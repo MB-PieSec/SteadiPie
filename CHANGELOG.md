@@ -3,6 +3,15 @@
 All notable changes to SteadiPie are recorded here. Versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- Replaced the 200+ image screenshot matrix with ten curated README captures:
+  five dark and five light at 1280×800, covering every top-level page. Demo
+  states now honor `CUI_THEME` for real light/dark rendering, and the
+  screenshot test checks the ten-image set, 1280×800 dimensions and hashes.
+
 ## [0.3.0] - 2026-12-25
 
 ### Changed

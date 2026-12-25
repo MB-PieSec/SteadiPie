@@ -1,7 +1,7 @@
 # UI tests (C7)
 
 C7 verifies the UI headlessly with the software renderer, against fake IPC
-daemons and a real namespace-lab UI run (C9), plus the full screenshot matrix.
+daemons and a real namespace-lab UI run (C9), plus the curated screenshot set.
 
 ## Click-through and lifecycle coverage
 
@@ -41,16 +41,14 @@ daemons and a real namespace-lab UI run (C9), plus the full screenshot matrix.
 
 ## Screenshot regression
 
-`scripts/ui_shots.sh build` rendered all 50 demo states in dark/light at
-1280x800 and 900x600 (200 PNGs) in 13m38s on the host display through nested
-Xephyr. Comparing the regenerated images with the committed A4 baseline:
-all 200 differed. The diff inventory showed sidebar layout/position changes
-and later confirmed page/feature additions (R4-R9, D2/D4/D6/D9, D7 first-run
-etc.) that the A4 baseline predates; no page failed to render (script exited
-0, every PNG non-empty). The refreshed 200 images and `SHA256SUMS` are the
-C7 baseline. `test_screenshots.py` (CTest `screenshots`) parses the 50-state
-list from `scripts/ui_shots.sh`, requires all 200 state PNGs plus the three
-static images, and verifies every SHA-256 hash.
+`scripts/ui_shots.sh build` renders the curated documentation set: ten
+1280×800 captures, five dark and five light, one for every top-level page.
+Earlier releases kept a 55-state × 4-variant matrix (220 images); that baseline
+was retired in 0.3.0 so the docs stay focused, while the full demo-state list
+remains in `src/ui/demo.c` for targeted renders. `test_screenshots.py` (CTest
+`screenshots`) parses the `shots` list from `scripts/ui_shots.sh`, requires the
+ten PNGs at 1280×800, rejects extra images, and verifies every SHA-256 hash in
+`SHA256SUMS`.
 
 ## Commands and results
 
@@ -76,8 +74,8 @@ shared host display.
 - Screenshot baseline refreshes were generated on the Xephyr 1600x1000 display
   on this host; pixel output can differ on another font/GL stack.
 - The visual diff against A4 was inventoried by changed region and spot-checked
-  against the current confirmed UI; no exhaustive human review of every one of
-  200 images was performed.
+  against the current confirmed UI; the curated 10 screenshots were inspected
+  after regeneration.
 - Windows native UI was not run; headless tests link the CUI software renderer
   on Linux.
 - Root-only network namespace integration tests remain skipped in normal CTest.

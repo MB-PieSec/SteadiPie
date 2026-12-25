@@ -118,6 +118,20 @@ static int window_size(const char *value, int *width, int *height)
 }
 #endif
 
+#ifndef NDEBUG
+/* Screenshot runs pick the theme explicitly; the demo state otherwise keeps
+ * its real Settings appearance value (dark). */
+static void demo_theme_from_env(dashboard_state *dashboard)
+{
+    const char *theme = getenv("CUI_THEME");
+
+    if (theme && strcmp(theme, "light") == 0)
+        dashboard->appearance.theme = 0;
+    else if (theme && strcmp(theme, "dark") == 0)
+        dashboard->appearance.theme = 1;
+}
+#endif
+
 static void usage(void)
 {
     fprintf(stderr,
@@ -182,6 +196,10 @@ int main(int argc, char **argv)
         fprintf(stderr, "unknown MW_UI_DEMO_STATE: %s\n", demo);
         return 1;
     }
+#ifndef NDEBUG
+    if (demo)
+        demo_theme_from_env(&dashboard);
+#endif
     if (!demo) {
         dashboard.appearance.theme = 1;
         daemon_client_begin_cycle(MW_UI_IPC_TIMEOUT_MS,
@@ -288,9 +306,12 @@ int main(int argc, char **argv)
             if (fetch_wait > 0) {
                 fetch_wait--;
             } else if (dashboard.refresh_now || now >= refresh_at) {
-                if (demo)
+                if (demo) {
                     (void)demo_apply(&dashboard, demo);
-                else
+#ifndef NDEBUG
+                    demo_theme_from_env(&dashboard);
+#endif
+                } else
                     dashboard_refresh(socket_path, &dashboard, now);
                 dashboard.refresh_now = 0;
                 refresh_at = now + 1.0;
