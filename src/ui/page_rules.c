@@ -59,12 +59,14 @@ static void rules_loading(cui_ctx *ui)
     cui_card(ui, .id = "rules-loading", .pad = MW_UI_SPACE_4,
              .gap = MW_UI_SPACE_3, .width = CUI_FILL) {
         cui_skeleton_group(ui, .dither = true) {
-            cui_skeleton(ui, CUI_PCT(30), 20);
+            cui_skeleton(ui, CUI_PCT(24), 20);
             cui_skeleton(ui, CUI_FILL, 12);
-            cui_skeleton(ui, CUI_FILL, 36);
-            cui_skeleton(ui, CUI_FILL, 36);
+            cui_skeleton(ui, CUI_PCT(55), 12);
         }
-        cui_secondary(ui, text.loading);
+        cui_row(ui, .gap = MW_UI_SPACE_2, .align = CUI_ALIGN_CENTER) {
+            cui_spinner(ui, 16, .style = CUI_SPINNER_COMET);
+            cui_secondary(ui, text.loading);
+        }
     }
 }
 
@@ -170,23 +172,34 @@ void draw_rules(cui_ctx *ui, const char *socket_path,
     size_t delete_at = SIZE_MAX;
     size_t move_at = SIZE_MAX;
     int move_delta = 0;
+    int save_clicked = 0;
     size_t i;
 
     cui_column(ui, .pad = MW_UI_SPACE_5, .gap = MW_UI_SPACE_3,
                .width = CUI_FILL) {
         cui_row(ui, .width = CUI_FILL, .gap = MW_UI_SPACE_3,
-                .align = CUI_ALIGN_CENTER) {
+                .align = CUI_ALIGN_CENTER, .wrap = true) {
             cui_heading(ui, text.rules, 2);
             if (rules->dirty)
                 cui_badge(ui, text.unsaved, .tone = CUI_TONE_WARNING);
             cui_spacer(ui);
-            /* The empty state carries its own Add button; show the header
-             * button only once the list has a row (matches Profiles/Apps). */
-            if (rules->ok && rules->set.count > 0) {
-                if (cui_button(ui, text.rules_add,
-                               .variant = CUI_BUTTON_SECONDARY,
-                               .disabled = rules->set.count >= MW_RULE_MAX))
-                    rules_add(rules);
+            if (rules->checked && rules->ok) {
+                /* The empty state carries its own Add button; show the header
+                 * button only once the list has a row (matches Profiles). */
+                if (rules->set.count > 0) {
+                    if (cui_button(ui, text.rules_add,
+                                   .variant = CUI_BUTTON_SECONDARY,
+                                   .disabled = rules->set.count >= MW_RULE_MAX))
+                        rules_add(rules);
+                }
+                /* Keep Apply reachable above a long rule list, including
+                 * after deleting the last rule (dirty with zero rows). */
+                if (rules->set.count > 0 || rules->dirty) {
+                    if (cui_button(ui, text.rules_save,
+                                   .variant = CUI_BUTTON_PRIMARY,
+                                   .disabled = !rules->dirty))
+                        save_clicked = 1;
+                }
             }
         }
         cui_secondary(ui, text.rules_description);
@@ -196,11 +209,18 @@ void draw_rules(cui_ctx *ui, const char *socket_path,
         } else if (!rules->ok) {
             cui_alert(ui, text.rules_unavailable, .tone = CUI_TONE_DANGER);
         } else {
-            if (rules->set.count == 0 &&
-                cui_empty_state(ui, text.rules_empty,
-                                .icon = CUI_ICON_FILTER,
-                                .action = text.rules_add))
-                rules_add(rules);
+            if (rules->notice)
+                cui_alert(ui, rules->notice, .tone = rules->notice_tone);
+
+            if (rules->set.count == 0) {
+                cui_card(ui, .id = "rules-empty", .pad = MW_UI_SPACE_4,
+                         .width = CUI_FILL) {
+                    if (cui_empty_state(ui, text.rules_empty,
+                                        .icon = CUI_ICON_FILTER,
+                                        .action = text.rules_add))
+                        rules_add(rules);
+                }
+            }
 
             for (i = 0; i < rules->set.count; i++) {
                 mw_rule *r = &rules->set.items[i];
@@ -252,6 +272,7 @@ void draw_rules(cui_ctx *ui, const char *socket_path,
                                   .placeholder = text.rule_pattern_hint) &
                         CUI_CHANGED)
                         rules->dirty = 1;
+                    cui_separator(ui);
                     cui_label(ui, text.rule_action);
                     (void)snprintf(id, sizeof id, "r%u_action", rid);
                     if (cui_segmented(ui, id, action_items, 4, &action,
@@ -345,26 +366,22 @@ void draw_rules(cui_ctx *ui, const char *socket_path,
                 }
             }
 
-            cui_secondary(ui, text.rules_enforced_hint);
-            if (rules->notice)
-                cui_alert(ui, rules->notice, .tone = rules->notice_tone);
-            if (rules->set.count > 0 || rules->dirty) {
-                cui_row(ui, .justify = CUI_JUSTIFY_END) {
-                    if (cui_button(ui, text.rules_save,
-                                   .variant = CUI_BUTTON_PRIMARY,
-                                   .disabled = !rules->dirty)) {
-                        mw_rule_set snapshot = rules->set;
-
-                        if (!ui_action_submit(ui, dashboard, socket_path,
-                                              rules_save_worker, &snapshot,
-                                              sizeof snapshot,
-                                              rules_save_done)) {
-                            rules->notice = text.rules_unavailable;
-                            rules->notice_tone = CUI_TONE_DANGER;
-                        }
-                    }
-                }
+            cui_card(ui, .id = "rules-enforcement", .pad = MW_UI_SPACE_4,
+                     .gap = MW_UI_SPACE_1, .width = CUI_FILL) {
+                cui_label(ui, text.rules_enforced_title);
+                cui_secondary(ui, text.rules_enforced_hint);
             }
+        }
+    }
+
+    if (save_clicked) {
+        mw_rule_set snapshot = rules->set;
+
+        rules->notice = NULL;
+        if (!ui_action_submit(ui, dashboard, socket_path, rules_save_worker,
+                              &snapshot, sizeof snapshot, rules_save_done)) {
+            rules->notice = text.rules_unavailable;
+            rules->notice_tone = CUI_TONE_DANGER;
         }
     }
 

@@ -100,6 +100,7 @@ int main(void)
     frames(ui, &d, 3); /* first fetch: the loading card, no crash */
     d.rules.checked = 1;
     frames(ui, &d, 3);
+    CHECK(cui_get_rect(ui, cui_make_id(ui, "rules-empty")).h > 0);
 
     click(ui, &d, text.rules_add, 0);
     CHECK(d.rules.set.count == 1);
@@ -107,6 +108,13 @@ int main(void)
     CHECK(d.rules.set.count == 2);
     CHECK(d.rules.dirty == 1);
     CHECK(d.rules.row_id[0] == 0 && d.rules.row_id[1] == 1);
+    frames(ui, &d, 3);
+    CHECK(cui_get_rect(ui, cui_make_id(ui, text.rules_add)).y <
+          cui_get_rect(ui, cui_make_id(ui, "rule-0")).y);
+    CHECK(cui_get_rect(ui, cui_make_id(ui, text.rules_save)).y <
+          cui_get_rect(ui, cui_make_id(ui, "rule-0")).y);
+    CHECK(cui_get_rect(ui, cui_make_id(ui, "rules-enforcement")).y >
+          cui_get_rect(ui, cui_make_id(ui, "rule-0")).y);
 
     /* Give the two rules a distinguishable order. */
     (void)snprintf(d.rules.set.items[0].pattern,

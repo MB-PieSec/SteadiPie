@@ -23,6 +23,10 @@ All notable changes to SteadiPie are recorded here. Versions follow
   list, profile cards gained a section divider and quieter timezone hint,
   empty state wrapped in a card, loading state gained a spinner, and the
   outdated "not enforced yet" description and save toast were corrected.
+- Tidied the Rules tab: Add rule and Apply moved to the header above the list,
+  notices moved under the header, empty state wrapped in a card, loading
+  spinner added, rule cards gained a divider between match and action
+  sections, and the enforcement note moved into its own info card.
 
 ## [0.2.8] - 2026-12-25
 

@@ -532,6 +532,7 @@ typedef struct ui_strings {
     const char *leak_passed_format;
     const char *leak_skipped_format;
     const char *leak_options_title;
+    const char *rules_enforced_title;
 } ui_strings;
 
 extern const ui_strings text;

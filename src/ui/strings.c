@@ -493,5 +493,6 @@ const ui_strings text = {
     "Fix",
     "Passed checks (%u)",
     "Skipped checks (%u)",
-    "Test options"
+    "Test options",
+    "How rules apply"
 };
