@@ -39,8 +39,8 @@ static cui_color over(cui_color fg, cui_color bg)
                         (uint8_t)(fg.b * a + bg.b * (1 - a) + 0.5f), 255 };
 }
 
-/* Composite at the alpha the visible hero fill actually carries: top edge
- * 20%/12% over the window background, bottom edge 3%/2%. */
+/* Contrast (R9) is checked over the real CUI surface the hero text and
+ * metric cards now sit on, not over a tinted fill. */
 static void check_theme(cui_ctx *ui, int light, const cui_token *bgs,
                         int nbgs)
 {
@@ -73,14 +73,14 @@ static void check_theme(cui_ctx *ui, int light, const cui_token *bgs,
                            t->colors[bgs[i]]) >= 4.5f);
     }
 
-    /* Role gradients over their own glow fill: the headline text must stay
+    /* Role gradients over the neutral surface: the headline text must stay
      * legible at both ends, and the gradient text (wordmark and headline)
      * must clear 3:1. */
     for (role = 0; role < MW_UI_ROLE_COUNT; role++) {
         g = mw_ui_gradient_of((mw_ui_role)role, light);
         glow = mw_ui_glow_of((mw_ui_role)role, light);
-        top = over(glow.top, t->colors[CUI_TOKEN_BACKGROUND]);
-        bot = over(glow.bottom, t->colors[CUI_TOKEN_BACKGROUND]);
+        top = over(glow.top, t->colors[CUI_TOKEN_SURFACE]);
+        bot = over(glow.bottom, t->colors[CUI_TOKEN_SURFACE]);
 
         MW_CHECK(ratio(t->colors[CUI_TOKEN_FOREGROUND], top) >= 4.5f);
         MW_CHECK(ratio(t->colors[CUI_TOKEN_FOREGROUND], bot) >= 4.5f);
@@ -128,17 +128,18 @@ int main(void)
         MW_CHECK(solid.a == 255);
         MW_CHECK(solid.r != 0 || solid.g != 0 || solid.b != 0);
 
-        /* One ladder per theme: the fill fades downward, and the light theme
-         * is never stronger than the dark one. */
+        /* One ladder per theme: the hero fill stays neutral, the edge carries
+         * the status color, and the glow is a faint halo. The light theme is
+         * never stronger than the dark one. */
         {
             mw_ui_glow dark = mw_ui_glow_of((mw_ui_role)role, 0);
             mw_ui_glow lit = mw_ui_glow_of((mw_ui_role)role, 1);
 
             MW_CHECK(dark.edge.a > 0 && dark.edge.a < 255);
-            MW_CHECK(dark.top.a >= dark.bottom.a);
-            MW_CHECK(dark.glow.a > 0);
-            MW_CHECK(lit.top.a <= dark.top.a);
-            MW_CHECK(lit.edge.a > 0);
+            MW_CHECK(dark.top.a == 0 && dark.bottom.a == 0);
+            MW_CHECK(dark.glow.a > 0 && dark.glow.a < dark.edge.a);
+            MW_CHECK(lit.edge.a > 0 && lit.edge.a <= dark.edge.a);
+            MW_CHECK(lit.glow.a <= dark.glow.a);
         }
     }
 

@@ -3,6 +3,18 @@
 All notable changes to SteadiPie are recorded here. Versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.2.7] - 2026-12-25
+
+### Changed
+
+- Redesigned the Dashboard: compact neutral hero with a status rail, a
+  one-click Arm kill switch action for the inactive state, a fixed 2x2 metric
+  grid, one verification truth strip, and an alert stack that shows the first
+  alert plus a `+N more` expander.
+- Hero status glow now keeps the card surface neutral and carries state color
+  in the edge, left rail, icon and gradient headline.
+- Version bumped from 0.2.6 to 0.2.7.
+
 ## [0.2.6] - 2026-12-25
 
 ### Added

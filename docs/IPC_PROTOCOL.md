@@ -55,7 +55,7 @@ Request:
 Compatible reply:
 
 ```json
-{"id":51,"ok":1,"protocol":1,"version":"0.2.6"}
+{"id":51,"ok":1,"protocol":1,"version":"0.2.7"}
 ```
 
 If the client's `protocol` is missing or differs, the daemon replies `ok:0`

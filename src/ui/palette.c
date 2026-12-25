@@ -52,14 +52,13 @@ cui_color mw_ui_solid(mw_ui_role role, int light)
     return cui_mix(g.from, g.to, 0.5f);
 }
 
-/* The ladder the hero card was tuned with (see docs/screenshots). Weak enough
- * that the gradient headline keeps its contrast on top of the fill. The light
- * theme needs a much fainter fill: the same alpha over white reads as a solid
- * pastel card. */
+/* The ladder the hero card uses: the fill stays neutral surface, so the
+ * edge carries the status color and the halo stays a faint glow behind it.
+ * Top/bottom remain reserved for a gradient fill and are zero here. */
 static const float ladder[2][4] = {
     /* edge, glow, top, bottom */
-    { 0.40f, 0.20f, 0.20f, 0.03f }, /* dark */
-    { 0.40f, 0.10f, 0.12f, 0.02f }, /* light */
+    { 0.40f, 0.08f, 0.00f, 0.00f }, /* dark */
+    { 0.30f, 0.06f, 0.00f, 0.00f }, /* light */
 };
 
 mw_ui_glow mw_ui_glow_of(mw_ui_role role, int light)

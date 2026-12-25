@@ -132,7 +132,7 @@ typedef struct ui_strings {
     const char *tunnel_present;
     const char *tunnel_explainer;
     const char *timezone;
-    const char *metric_since;
+    const char *metric_seen_format;
     const char *since_now;
     const char *since_min;
     const char *since_hour;
@@ -511,6 +511,11 @@ typedef struct ui_strings {
     const char *tray_settings;
     const char *tray_event_log;
     const char *tray_quit;
+    const char *hero_armed;
+    const char *alerts_more_format;
+    const char *alerts_less;
+    const char *firewall_truth_label;
+    const char *truth_badge_format;
 } ui_strings;
 
 extern const ui_strings text;

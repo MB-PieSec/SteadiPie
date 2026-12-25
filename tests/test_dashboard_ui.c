@@ -161,6 +161,31 @@ int main(void)
     CHECK(text.cgroup_dirs_truth_metric_label != NULL);
     CHECK(text.dns_rules_truth_metric_label != NULL);
 
+    /* Dashboard metric maps raw kill-switch state names to plain words. */
+    CHECK(strcmp(killswitch_word("armed-ok"), text.hero_armed) == 0);
+    CHECK(strcmp(killswitch_word("paused-by-user"), text.hero_paused) == 0);
+    CHECK(strcmp(killswitch_word("blocked-ip-changed"),
+                 text.hero_blocked) == 0);
+    CHECK(strcmp(killswitch_word("blocked-no-connection"),
+                 text.hero_blocked) == 0);
+    CHECK(strcmp(killswitch_word("init"), text.kill_switch_not_armed) == 0);
+    CHECK(strcmp(killswitch_word(""), text.kill_switch_not_armed) == 0);
+    CHECK(strcmp(killswitch_word(NULL), text.kill_switch_not_armed) == 0);
+    CHECK(strcmp(killswitch_word("unknown-future"),
+                 text.kill_switch_not_armed) == 0);
+
+    /* Firewall probe truth wording and warning gate. */
+    CHECK(fw_truth_label(NULL) == NULL);
+    CHECK(fw_truth_label("") == NULL);
+    CHECK(strcmp(fw_truth_label("armed"), text.hero_armed) == 0);
+    CHECK(strcmp(fw_truth_label("unarmed"),
+                 text.kill_switch_not_armed) == 0);
+    CHECK(strcmp(fw_truth_label("unknown"), text.tz_state_unknown) == 0);
+    CHECK(fw_truth_warning("armed") == 0);
+    CHECK(fw_truth_warning("unarmed") == 0);
+    CHECK(fw_truth_warning("unknown") == 1);
+    CHECK(fw_truth_warning(NULL) == 0);
+
     /* Animation gates (DESIGN 5.3): beam+drift only in Protected, pulse only
      * in Blocked, nothing in Paused/Inactive/Unreachable. */
     check_gates(HERO_PROTECTED, 1, 1, 0);
@@ -357,6 +382,121 @@ int main(void)
                 CHECK(cui_get_rect(ui, cui_make_id(ui, "hero")).h > 0);
                 ui_fake_stop(&fd);
             }
+        }
+        if (ui)
+            cui_destroy(ui);
+        if (sw)
+            cui_sw_destroy(sw);
+    }
+
+    /* Alert collection order: panic first, then notice, stale, locked history
+     * and flagged reputation; max caps the list. */
+    {
+        dashboard_state ad;
+        dash_alert alerts[6];
+        const char *status_json =
+            "{\"panic\":1,\"reputation\":\"flagged\","
+            "\"reputation_detail\":\"service said so\"}";
+        int n;
+
+        memset(&ad, 0, sizeof ad);
+        CHECK(mw_json_parse(status_json, strlen(status_json), &ad.status) ==
+              MW_OK);
+        ad.connected = 1;
+        ad.status_checked = 1;
+        ad.notice = "Notice";
+        ad.notice_tone = CUI_TONE_INFO;
+        ad.have_updated = 1;
+        ad.last_updated = 50.0;
+        ad.history.ok = 1;
+        ad.history.locked = 1;
+        n = dash_collect_alerts(&ad, alerts, 6, 100.0);
+        CHECK(n == 5);
+        CHECK(strcmp(alerts[0].title, text.panic_alert) == 0);
+        CHECK(alerts[0].tone == CUI_TONE_DANGER);
+        CHECK(strcmp(alerts[1].title, "Notice") == 0);
+        CHECK(strcmp(alerts[2].title, text.status_stale_banner) == 0);
+        CHECK(strcmp(alerts[3].title, text.history_locked_banner) == 0);
+        CHECK(strcmp(alerts[4].title, text.reputation_flagged) == 0);
+        CHECK(strcmp(alerts[4].description, "service said so") == 0);
+        n = dash_collect_alerts(&ad, alerts, 2, 100.0);
+        CHECK(n == 2);
+        CHECK(strcmp(alerts[0].title, text.panic_alert) == 0);
+        CHECK(strcmp(alerts[1].title, "Notice") == 0);
+    }
+
+    /* Inactive hero arm button jumps to Settings -> Kill switch. */
+    {
+        cui_sw_renderer *sw = cui_sw_create();
+        cui_ctx *ui = cui_create(&(cui_ctx_desc){
+            .renderer = cui_sw_iface(sw) });
+        dashboard_state inact;
+
+        CHECK(sw != NULL && ui != NULL);
+        if (ui) {
+            memset(&inact, 0, sizeof inact);
+            inact.connected = 1;
+            inact.status_checked = 1;
+            inact.tab = MW_PAGE_DASHBOARD;
+            inact.settings.section = 2;
+            cui_set_viewport(ui, 1100, 720, 1);
+            cui_set_reduced_motion(ui, true);
+            cui_begin_frame(ui, 1.0f / 60.0f);
+            draw_dashboard(ui, "/tmp/no-such-socket", &inact);
+            cui_end_frame(ui);
+            {
+                cui_rect r = cui_get_rect(ui, cui_make_id(ui, text.ks_arm));
+
+                CHECK(r.w > 0 && r.h > 0);
+                if (r.w > 0 && r.h > 0) {
+                    cui_input_mouse_move(ui, r.x + r.w / 2,
+                                         r.y + r.h / 2);
+                    cui_begin_frame(ui, 1.0f / 60.0f);
+                    draw_dashboard(ui, "/tmp/no-such-socket", &inact);
+                    cui_end_frame(ui);
+                    cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+                    cui_begin_frame(ui, 1.0f / 60.0f);
+                    draw_dashboard(ui, "/tmp/no-such-socket", &inact);
+                    cui_end_frame(ui);
+                    cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+                    cui_begin_frame(ui, 1.0f / 60.0f);
+                    draw_dashboard(ui, "/tmp/no-such-socket", &inact);
+                    cui_end_frame(ui);
+                    CHECK(inact.tab == MW_PAGE_SETTINGS);
+                    CHECK(inact.settings.section == 0);
+                    CHECK(inact.settings_checked == 0);
+                    CHECK(inact.settings.loaded == 0);
+                    CHECK(inact.kill_switch.loaded == 0);
+                    CHECK(inact.refresh_now == 1);
+                }
+            }
+        }
+        if (ui)
+            cui_destroy(ui);
+        if (sw)
+            cui_sw_destroy(sw);
+    }
+
+    /* Truth strip renders only when at least one truth field is present. */
+    {
+        cui_sw_renderer *sw = cui_sw_create();
+        cui_ctx *ui = cui_create(&(cui_ctx_desc){
+            .renderer = cui_sw_iface(sw) });
+
+        CHECK(sw != NULL && ui != NULL);
+        if (ui) {
+            cui_set_viewport(ui, 1100, 720, 1);
+            cui_set_reduced_motion(ui, true);
+            cui_begin_frame(ui, 1.0f / 60.0f);
+            draw_truth_strip(ui, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+            cui_end_frame(ui);
+            CHECK(cui_get_rect(ui, cui_make_id(ui, "truth-strip")).w == 0);
+            cui_begin_frame(ui, 1.0f / 60.0f);
+            draw_truth_strip(ui, "armed", "ok", "match", "match", "match",
+                             "match", "match");
+            cui_end_frame(ui);
+            CHECK(cui_get_rect(ui, cui_make_id(ui, "truth-strip")).w > 0);
+            CHECK(ui_draw_nonempty(ui));
         }
         if (ui)
             cui_destroy(ui);

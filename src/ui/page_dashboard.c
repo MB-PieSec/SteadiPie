@@ -117,11 +117,11 @@ static mw_ui_glow mix_glow(mw_ui_glow a, mw_ui_glow b, float t)
     return g;
 }
 
-/* The hero's surface: fill, glow and border from the palette, drawn under the
- * box that holds the content (its rectangle comes from the previous frame).
- * When the role changes, colors ease from the old role to the new one over
- * about 400 ms (cui_animate's default spring) and then stop asking for frames;
- * under reduced motion cui_animate snaps, so the fade is instant. */
+/* The hero's surface: neutral card, soft glow, status edge, a left status
+ * rail and a faint top tint. When the role changes, colors ease from the old
+ * role to the new one over about 400 ms (cui_animate's default spring) and
+ * then stop asking for frames; under reduced motion cui_animate snaps, so the
+ * fade is instant. */
 static void paint_hero(cui_ctx *ui, const char *id, const hero_look *look,
                        int light, hero_fade *fade)
 {
@@ -156,13 +156,27 @@ static void paint_hero(cui_ctx *ui, const char *id, const hero_look *look,
         return;
     cui_draw_shadow(ui, r, CUI_CORNERS(radius), 24, 1, (cui_vec2){ 0, 5 },
                     shown_fill.glow);
-    cui_draw_rect_gradient(ui, r, CUI_CORNERS(radius), shown_fill.top,
-                           shown_fill.bottom);
+    cui_draw_rect(ui, r, CUI_CORNERS(radius),
+                  cui_color_of(ui, CUI_COLOR_SURFACE));
+    {
+        mw_ui_gradient rail = mw_ui_gradient_of(look->fill, light);
+        float rail_h = r.h > radius * 2.0f ? r.h - radius * 2.0f : r.h;
+        float rail_y = r.h > radius * 2.0f ? r.y + radius : r.y;
+        cui_rect bar = { r.x, rail_y, 3.0f, rail_h };
+        cui_rect tint = { r.x + radius, r.y,
+                          r.w - radius * 2.0f, 2.0f };
+
+        cui_draw_rect_gradient(ui, bar, CUI_CORNERS(1.5f),
+                               rail.from, rail.to);
+        cui_draw_rect_gradient(ui, tint, CUI_CORNERS(0),
+                               shown_fill.edge,
+                               cui_alpha(shown_fill.edge, 0.0f));
+    }
     cui_draw_rect_border(ui, r, CUI_CORNERS(radius), (cui_color){ 0 },
                          shown_edge.edge, 1.0f);
     /* Travelling light (DESIGN 5.1, Protected only). CUI's spotlight beam
      * cannot be used here: its node paints an opaque surface background
-     * over this gradient. So the beam is drawn the same way CUI draws it
+     * over this surface. So the beam is drawn the same way CUI draws it
      * -- clipped border bands around a point moving along the perimeter --
      * and stops asking for frames centre when the state leaves Protected
      * or reduced motion is on. */
@@ -257,7 +271,7 @@ static void metric(cui_ctx *ui, const char *icon, const char *label,
             cui_label(ui, label);
         }
         if (value && value[0])
-            cui_code(ui, value);
+            cui_label(ui, value);
         if (detail && detail[0])
             cui_secondary(ui, detail);
     }
@@ -266,6 +280,38 @@ static void metric(cui_ctx *ui, const char *icon, const char *label,
 static int has(const char *s)
 {
     return s && s[0];
+}
+
+/* Dashboard kill-switch value: plain words, never the daemon's raw state. */
+static const char *killswitch_word(const char *killswitch)
+{
+    if (!has(killswitch) || strcmp(killswitch, "init") == 0)
+        return text.kill_switch_not_armed;
+    if (strcmp(killswitch, "armed-ok") == 0)
+        return text.hero_armed;
+    if (strcmp(killswitch, "paused-by-user") == 0)
+        return text.hero_paused;
+    if (strncmp(killswitch, "blocked-", 8) == 0)
+        return text.hero_blocked;
+    return text.kill_switch_not_armed;
+}
+
+/* Age of the current IP first seen timestamp, in the dashboard's short form. */
+static void since_text(uint64_t since, char *out, size_t cap)
+{
+    long long ago = (long long)time(NULL) - (long long)since;
+
+    if (ago < 60)
+        (void)snprintf(out, cap, "%s", text.since_now);
+    else if (ago < 3600)
+        (void)snprintf(out, cap, text.since_min,
+                       (unsigned long long)(ago / 60));
+    else if (ago < 86400)
+        (void)snprintf(out, cap, text.since_hour,
+                       (unsigned long long)(ago / 3600));
+    else
+        (void)snprintf(out, cap, text.since_day,
+                       (unsigned long long)(ago / 86400));
 }
 
 /* D2: pause/resume/panic run off the frame loop. */
@@ -439,6 +485,210 @@ static int ruleset_truth_warning(const char *ruleset_truth)
     return truth_state_warning(ruleset_truth);
 }
 
+/* Firewall probe truth: armed/unarmed are known states; anything else is
+ * unknown and warns like the other truth strips. */
+static const char *fw_truth_label(const char *fw_truth)
+{
+    if (!has(fw_truth))
+        return NULL;
+    if (strcmp(fw_truth, "armed") == 0)
+        return text.hero_armed;
+    if (strcmp(fw_truth, "unarmed") == 0)
+        return text.kill_switch_not_armed;
+    return text.tz_state_unknown;
+}
+
+static int fw_truth_warning(const char *fw_truth)
+{
+    return has(fw_truth) && strcmp(fw_truth, "armed") != 0 &&
+           strcmp(fw_truth, "unarmed") != 0;
+}
+
+typedef struct truth_item {
+    const char *label;
+    const char *value;
+    cui_tone tone;
+} truth_item;
+
+/* One compact bordered strip for all live verification fields. */
+static void draw_truth_strip(cui_ctx *ui, const char *fw_truth,
+                             const char *dns_truth, const char *tz_truth,
+                             const char *ruleset_truth,
+                             const char *app_rules_truth,
+                             const char *cgroup_dirs_truth,
+                             const char *dns_rules_truth)
+{
+    truth_item items[7];
+    int count = 0;
+    int i;
+
+    if (fw_truth_label(fw_truth)) {
+        items[count].label = text.firewall_truth_label;
+        items[count].value = fw_truth_label(fw_truth);
+        items[count].tone = fw_truth_warning(fw_truth)
+                                ? CUI_TONE_WARNING
+                            : strcmp(fw_truth, "armed") == 0
+                                ? CUI_TONE_SUCCESS
+                                : CUI_TONE_NEUTRAL;
+        count++;
+    }
+    if (dns_truth_label(dns_truth)) {
+        items[count].label = text.dns_truth_metric_label;
+        items[count].value = dns_truth_label(dns_truth);
+        items[count].tone = dns_truth_warning(dns_truth) ? CUI_TONE_WARNING
+                                                         : CUI_TONE_SUCCESS;
+        count++;
+    }
+    if (tz_truth_label(tz_truth)) {
+        items[count].label = text.tz_truth_metric_label;
+        items[count].value = tz_truth_label(tz_truth);
+        items[count].tone = tz_truth_warning(tz_truth) ? CUI_TONE_WARNING
+                                                       : CUI_TONE_SUCCESS;
+        count++;
+    }
+    if (ruleset_truth_label(ruleset_truth)) {
+        items[count].label = text.ruleset_truth_metric_label;
+        items[count].value = ruleset_truth_label(ruleset_truth);
+        items[count].tone = ruleset_truth_warning(ruleset_truth)
+                                ? CUI_TONE_WARNING
+                                : CUI_TONE_SUCCESS;
+        count++;
+    }
+    if (truth_state_label(app_rules_truth)) {
+        items[count].label = text.app_rules_truth_metric_label;
+        items[count].value = truth_state_label(app_rules_truth);
+        items[count].tone = truth_state_warning(app_rules_truth)
+                                ? CUI_TONE_WARNING
+                                : CUI_TONE_SUCCESS;
+        count++;
+    }
+    if (truth_state_label(cgroup_dirs_truth)) {
+        items[count].label = text.cgroup_dirs_truth_metric_label;
+        items[count].value = truth_state_label(cgroup_dirs_truth);
+        items[count].tone = truth_state_warning(cgroup_dirs_truth)
+                                ? CUI_TONE_WARNING
+                                : CUI_TONE_SUCCESS;
+        count++;
+    }
+    if (truth_state_label(dns_rules_truth)) {
+        items[count].label = text.dns_rules_truth_metric_label;
+        items[count].value = truth_state_label(dns_rules_truth);
+        items[count].tone = truth_state_warning(dns_rules_truth)
+                                ? CUI_TONE_WARNING
+                                : CUI_TONE_SUCCESS;
+        count++;
+    }
+    if (count == 0)
+        return;
+    cui_row(ui, .id = "truth-strip", .width = CUI_FILL, .wrap = true,
+            .align = CUI_ALIGN_CENTER, .gap = MW_UI_SPACE_2,
+            .pad = MW_UI_SPACE_2,
+            .bg = cui_color_of(ui, CUI_COLOR_SURFACE), .border = 1,
+            .radius = cui_theme_get(ui)->radius_control) {
+        for (i = 0; i < count; i++) {
+            char badge[192];
+
+            (void)snprintf(badge, sizeof badge, text.truth_badge_format,
+                           items[i].label, items[i].value);
+            cui_badge(ui, badge, .dot = true, .tone = items[i].tone,
+                      .size = CUI_SIZE_SM);
+        }
+    }
+}
+
+typedef struct dash_alert {
+    const char *title;
+    const char *description;
+    cui_tone tone;
+} dash_alert;
+
+#define DASH_ALERT_MAX 6
+
+static void alert_add(dash_alert *out, int *count, int max,
+                      const char *title, const char *description,
+                      cui_tone tone)
+{
+    if (*count >= max || !title)
+        return;
+    out[*count].title = title;
+    out[*count].description = description;
+    out[*count].tone = tone;
+    (*count)++;
+}
+
+/* Collects the dashboard alerts in severity order: panic first, then the
+ * last action notice, stale data, locked history and a flagged reputation. */
+static int dash_collect_alerts(const dashboard_state *dashboard,
+                               dash_alert *out, int max, double now)
+{
+    const char *rep;
+    const char *detail;
+    uint64_t panic = 0;
+    int count = 0;
+
+    if (!dashboard || !out || max <= 0)
+        return 0;
+    if (dashboard->connected &&
+        mw_json_uint(&dashboard->status, MW_IPC_F_PANIC, &panic) && panic)
+        alert_add(out, &count, max, text.panic_alert,
+                  text.panic_description, CUI_TONE_DANGER);
+    if (dashboard->notice && dashboard->notice[0])
+        alert_add(out, &count, max, dashboard->notice, NULL,
+                  dashboard->notice_tone);
+    if (ui_link_state_of(dashboard) == UI_LINK_CONNECTED &&
+        ui_data_stale(dashboard, now))
+        alert_add(out, &count, max, text.status_stale_banner, NULL,
+                  CUI_TONE_WARNING);
+    if (dashboard->connected && dashboard->history.ok &&
+        dashboard->history.locked)
+        alert_add(out, &count, max, text.history_locked_banner, NULL,
+                  CUI_TONE_WARNING);
+    rep = mw_json_str(&dashboard->status, MW_IPC_F_REPUTATION);
+    if (dashboard->connected && rep && strcmp(rep, "flagged") == 0) {
+        detail = mw_json_str(&dashboard->status,
+                             MW_IPC_F_REPUTATION_DETAIL);
+        alert_add(out, &count, max, text.reputation_flagged,
+                  has(detail) ? detail : text.reputation_flagged_hint,
+                  CUI_TONE_WARNING);
+    }
+    return count;
+}
+
+/* One visible alert with a "+N more" expander; panic is always first because
+ * the collector orders it first. */
+static void draw_alert_stack(cui_ctx *ui, const dash_alert *alerts, int count)
+{
+    int *expanded;
+    char label[64];
+    int i;
+
+    if (count <= 0)
+        return;
+    cui_alert(ui, alerts[0].title, .description = alerts[0].description,
+              .tone = alerts[0].tone);
+    if (count == 1)
+        return;
+    expanded = cui_state(ui, cui_make_id(ui, "dashboard-alerts-expanded"),
+                         sizeof *expanded);
+    if (!expanded)
+        return;
+    if (*expanded)
+        (void)snprintf(label, sizeof label, "%s", text.alerts_less);
+    else
+        (void)snprintf(label, sizeof label, text.alerts_more_format,
+                       count - 1);
+    if (cui_button(ui, label, .variant = CUI_BUTTON_GHOST,
+                   .size = CUI_SIZE_SM,
+                   .icon = *expanded ? CUI_ICON_CHEVRON_UP
+                                     : CUI_ICON_CHEVRON_DOWN))
+        *expanded = !*expanded;
+    if (!*expanded)
+        return;
+    for (i = 1; i < count; i++)
+        cui_alert(ui, alerts[i].title, .description = alerts[i].description,
+                  .tone = alerts[i].tone);
+}
+
 /* Maps a hero state to its colors, icon, word and animation gates. Kept
  * separate from draw_dashboard so the gating rules (DESIGN 5.3: only
  * Protected animates freely, only Blocked pulses) can be pinned by a test
@@ -481,19 +731,24 @@ static void hero_look_of(enum hero_state state, hero_look *look)
     look->pulse = state == HERO_BLOCKED_IP || state == HERO_BLOCKED_NET;
 }
 
-/* First fetch from the daemon (DESIGN 7): placeholders where the hero and the
- * metric cards will land, so the window never claims a state it has not read. */
+/* First fetch from the daemon (DESIGN 7): placeholders where the hero, the
+ * 2x2 metric grid and the truth strip will land, so the window never claims a
+ * state it has not read. */
 static void draw_loading(cui_ctx *ui)
 {
     cui_column(ui, .pad = MW_UI_SPACE_5, .gap = MW_UI_SPACE_3,
                .width = CUI_FILL) {
         cui_skeleton_group(ui, .dither = true, .gap = MW_UI_SPACE_3) {
-            cui_skeleton(ui, CUI_FILL, 150);
-            cui_row(ui, .gap = MW_UI_SPACE_3, .width = CUI_FILL) {
+            cui_skeleton(ui, CUI_FILL, 120);
+            cui_box(ui, .dir = CUI_GRID, .columns = 2,
+                    .min_column_width = 240, .gap = MW_UI_SPACE_3,
+                    .width = CUI_FILL) {
+                cui_skeleton(ui, CUI_FILL, 84);
                 cui_skeleton(ui, CUI_FILL, 84);
                 cui_skeleton(ui, CUI_FILL, 84);
                 cui_skeleton(ui, CUI_FILL, 84);
             }
+            cui_skeleton(ui, CUI_FILL, 32);
         }
         cui_secondary(ui, text.loading);
     }
@@ -533,7 +788,8 @@ void draw_dashboard(cui_ctx *ui, const char *socket_path,
                     dashboard_state *dashboard)
 {
     const mw_json_obj *status = &dashboard->status;
-    const char *ip, *country, *region, *city, *timezone, *killswitch;
+    const char *ip = NULL, *country = NULL, *region = NULL, *city = NULL;
+    const char *timezone = NULL, *killswitch = NULL, *expected = NULL;
     const char *fw_truth;
     const char *dns_truth;
     const char *tz_truth;
@@ -541,9 +797,8 @@ void draw_dashboard(cui_ctx *ui, const char *socket_path,
     const char *app_rules_truth;
     const char *cgroup_dirs_truth;
     const char *dns_rules_truth;
-    const char *expected;
     uint64_t tunnel = 0, pause_seconds = 0, panic = 0, since = 0;
-    int have_pause, can_resume;
+    int have_pause, can_resume, connected;
     int light = cui_get_theme_mode(ui) == CUI_THEME_LIGHT;
     int reduced = cui_theme_get(ui)->motion <= 0.0f;
     enum hero_state state;
@@ -552,9 +807,13 @@ void draw_dashboard(cui_ctx *ui, const char *socket_path,
      * painted, so a state change can ease from it instead of snapping. */
     hero_fade *fade = cui_state(ui, cui_make_id(ui, "hero-fade-state"),
                                 sizeof *fade);
+    dash_alert alerts[DASH_ALERT_MAX];
+    int alert_count;
     char why[256];
     char loc_line[128];
+    char loc_detail[128];
     char expected_line[96];
+    double now;
 
     if (!dashboard->status_checked) {
         draw_loading(ui);
@@ -570,163 +829,181 @@ void draw_dashboard(cui_ctx *ui, const char *socket_path,
      * state machine believes it is armed (see test_daemon_controls.c D5).
      * "unknown" means the probe itself failed, not that rules are absent. */
     fw_truth = mw_json_str(status, MW_IPC_F_FW_TRUTH);
-    /* D5b: present only when a DNS takeover was requested (main.c
-     * reply_status); its value is the same ok/degraded/partial/
-     * rollback_failed state dns-settings/dns-error already report. */
+    /* D5b: present only when a DNS takeover was requested. */
     dns_truth = mw_json_str(status, MW_IPC_F_DNS_TRUTH);
-    /* D5c: present only when this daemon has applied a timezone change
-     * (main.c reply_status); match/mismatch/unknown against an independent
-     * live read of the timezone backend. */
+    /* D5c: present only when this daemon has applied a timezone change. */
     tz_truth = mw_json_str(status, MW_IPC_F_TZ_TRUTH);
-    /* D5d-2: present only when a kill-switch ruleset (blocked or
-     * armed-baseline) is currently supposed to be installed (main.c
-     * reply_status, mw_ksctl_ruleset_truth); match/mismatch/unknown against
-     * an independent live read of the installed nft table. */
+    /* D5d-2: present only when a kill-switch ruleset is supposed to exist. */
     ruleset_truth = mw_json_str(status, MW_IPC_F_RULESET_TRUTH);
-    /* D5e-2: per-app cgroup rules, cgroup directories, and resolver DNS
-     * rules truth fields; absent when the corresponding plane is not in
-     * use. */
+    /* D5e-2: per-app cgroup rules, cgroup directories, DNS rules. */
     app_rules_truth = mw_json_str(status, MW_IPC_F_APP_RULES_TRUTH);
     cgroup_dirs_truth = mw_json_str(status, MW_IPC_F_CGROUP_DIRS_TRUTH);
     dns_rules_truth = mw_json_str(status, MW_IPC_F_DNS_RULES_TRUTH);
     state = hero_state_for_dashboard(dashboard, killswitch);
-    have_pause = mw_json_uint(status, MW_IPC_F_PAUSE_SECONDS, &pause_seconds) != 0;
+    have_pause = mw_json_uint(status, MW_IPC_F_PAUSE_SECONDS,
+                              &pause_seconds) != 0;
     explain(why, sizeof why, state, pause_seconds, have_pause);
-
     hero_look_of(state, &look);
+    now = cui_time(ui);
+    connected = dashboard->connected;
+
+    if (connected) {
+        (void)mw_json_uint(status, MW_IPC_F_TUNNEL, &tunnel);
+        (void)mw_json_uint(status, MW_IPC_F_SINCE, &since);
+        (void)mw_json_uint(status, MW_IPC_F_PANIC, &panic);
+        ip = mw_json_str(status, MW_IPC_F_IP);
+        country = mw_json_str(status, MW_IPC_F_COUNTRY);
+        region = mw_json_str(status, MW_IPC_F_REGION);
+        city = mw_json_str(status, MW_IPC_F_CITY);
+        timezone = mw_json_str(status, MW_IPC_F_TIMEZONE);
+        expected = mw_json_str(status, MW_IPC_F_EXPECTED);
+    }
+    loc_line[0] = '\0';
+    loc_detail[0] = '\0';
+    expected_line[0] = '\0';
+    if (connected) {
+        if (has(city) && has(country))
+            (void)snprintf(loc_line, sizeof loc_line, "%s, %s", city,
+                           country);
+        else if (has(city) && has(region))
+            (void)snprintf(loc_line, sizeof loc_line, "%s, %s", city,
+                           region);
+        else if (has(city))
+            (void)snprintf(loc_line, sizeof loc_line, "%s", city);
+        else if (has(region) && has(country))
+            (void)snprintf(loc_line, sizeof loc_line, "%s, %s", region,
+                           country);
+        else if (has(region))
+            (void)snprintf(loc_line, sizeof loc_line, "%s", region);
+        else if (has(country))
+            (void)snprintf(loc_line, sizeof loc_line, "%s", country);
+        else if (has(timezone))
+            (void)snprintf(loc_line, sizeof loc_line, "%s", timezone);
+        if (has(timezone) && strcmp(loc_line, timezone) != 0)
+            (void)snprintf(loc_detail, sizeof loc_detail, "%s", timezone);
+        if (has(expected))
+            (void)snprintf(expected_line, sizeof expected_line, "%s %s",
+                           text.ks_expected, expected);
+    }
+    alert_count = dash_collect_alerts(dashboard, alerts, DASH_ALERT_MAX, now);
+    can_resume = connected && has(killswitch) &&
+                 (strncmp(killswitch, "blocked-", 8) == 0 ||
+                  strcmp(killswitch, "paused-by-user") == 0);
 
     cui_column(ui, .pad = MW_UI_SPACE_5, .gap = MW_UI_SPACE_3,
                .width = CUI_FILL) {
         paint_hero(ui, "hero", &look, light, fade);
-        cui_box(ui, .id = "hero", .width = CUI_FILL, .pad = MW_UI_SPACE_5,
+        cui_box(ui, .id = "hero", .width = CUI_FILL, .pad = MW_UI_SPACE_4,
                 .gap = MW_UI_SPACE_3) {
-            cui_row(ui, .gap = MW_UI_SPACE_3, .align = CUI_ALIGN_CENTER) {
-                cui_color icon_color = mw_ui_solid(look.fill, light);
+            cui_row(ui, .width = CUI_FILL, .gap = MW_UI_SPACE_4,
+                    .align = CUI_ALIGN_START) {
+                cui_column(ui, .width = CUI_FILL, .gap = MW_UI_SPACE_2) {
+                    cui_row(ui, .gap = MW_UI_SPACE_3,
+                            .align = CUI_ALIGN_CENTER) {
+                        int accent_icon = state == HERO_PROTECTED ||
+                                          state == HERO_BLOCKED_IP ||
+                                          state == HERO_BLOCKED_NET;
+                        cui_color icon_color = accent_icon
+                            ? mw_ui_solid(look.fill, light)
+                            : cui_color_of(ui, CUI_COLOR_TEXT_SECONDARY);
 
-                if (look.pulse && !reduced) {
-                    /* Slow pulse on the icon only (DESIGN §5.1 Blocked):
-                     * alpha breathes between 55% and 100% over ~2.4 s. This
-                     * is the one place Blocked keeps the frame loop awake,
-                     * and it stops the moment the state leaves Blocked. */
-                    float ph = (float)cui_time(ui) * 2.618f;
-                    float a = 0.55f + 0.45f * (0.5f + 0.5f * sinf(ph));
+                        if (look.pulse && !reduced) {
+                            /* Slow pulse on the icon only (DESIGN §5.1
+                             * Blocked): alpha breathes between 55% and 100%
+                             * over ~2.4 s. This is the one place Blocked
+                             * keeps the frame loop awake. */
+                            float ph = (float)cui_time(ui) * 2.618f;
+                            float a = 0.55f + 0.45f *
+                                (0.5f + 0.5f * sinf(ph));
 
-                    icon_color = cui_alpha(icon_color, a);
-                    cui_request_redraw(ui);
+                            icon_color = cui_alpha(icon_color, a);
+                            cui_request_redraw(ui);
+                        }
+                        cui_icon(ui, look.icon, 30, icon_color);
+                        if (look.gradient) {
+                            mw_ui_gradient g =
+                                mw_ui_gradient_of(look.fill, light);
+
+                            cui_gradient_text(ui, look.word,
+                                              .font = CUI_FONT_DISPLAY,
+                                              .size = 28,
+                                              .from = g.from, .to = g.to,
+                                              .animate = look.drift);
+                        } else {
+                            cui_text(ui, look.word,
+                                     .font = CUI_FONT_DISPLAY, .size = 28,
+                                     .color = cui_color_of(
+                                         ui, CUI_COLOR_FOREGROUND));
+                        }
+                    }
+                    if (connected && has(expected_line))
+                        cui_badge(ui, expected_line,
+                                  .tone = CUI_TONE_NEUTRAL,
+                                  .size = CUI_SIZE_SM);
+                    cui_secondary(ui, why);
+                    if (state == HERO_NOT_RUNNING) {
+                        /* D7: exact start command, never elevated by UI. */
+                        cui_row(ui, .gap = MW_UI_SPACE_2,
+                                .align = CUI_ALIGN_CENTER) {
+                            cui_code(ui, text.service_start_command);
+                            cui_copy_button(ui, "copy-start-command",
+                                            text.service_start_command);
+                        }
+                    }
                 }
-                cui_icon(ui, look.icon, 30, icon_color);
-                if (look.gradient) {
-                    mw_ui_gradient g = mw_ui_gradient_of(look.fill, light);
-
-                    cui_gradient_text(ui, look.word,
-                                      .font = CUI_FONT_DISPLAY, .size = 34,
-                                      .from = g.from, .to = g.to,
-                                      .animate = look.drift);
-                } else {
-                    cui_heading(ui, look.word, 1);
-                }
-            }
-            cui_secondary(ui, why);
-            if (state == HERO_NOT_RUNNING) {
-                /* D7: exact start command, never elevated by the UI. */
-                cui_row(ui, .gap = MW_UI_SPACE_2,
-                        .align = CUI_ALIGN_CENTER) {
-                    cui_code(ui, text.service_start_command);
-                    cui_copy_button(ui, "copy-start-command",
-                                    text.service_start_command);
-                }
-            }
-
-            if (dashboard->connected && killswitch && killswitch[0]) {
-                can_resume = strncmp(killswitch, "blocked-", 8) == 0 ||
-                             strcmp(killswitch, "paused-by-user") == 0;
-                cui_row(ui, .gap = MW_UI_SPACE_2, .wrap = true) {
-                    if (cui_button(ui, text.pause_button,
-                                   .variant = CUI_BUTTON_DANGER,
-                                   .disabled = strcmp(killswitch,
-                                                      "init") == 0))
-                        dashboard->pause_dialog = 1;
-                    if (cui_button(ui, text.panic_button,
-                                   .variant = CUI_BUTTON_DANGER))
-                        dash_control_submit(ui, socket_path, dashboard,
-                                            DASH_PANIC);
-                    if (can_resume &&
-                        cui_button(ui, text.resume_button,
-                                   .variant = CUI_BUTTON_PRIMARY))
-                        dashboard->resume_dialog = 1;
+                if (connected) {
+                    cui_column(ui, .width = CUI_PX(180),
+                               .gap = MW_UI_SPACE_2) {
+                        if (state == HERO_INACTIVE &&
+                            cui_button(ui, text.ks_arm,
+                                       .variant = CUI_BUTTON_PRIMARY,
+                                       .full_width = true)) {
+                            dashboard->tab = MW_PAGE_SETTINGS;
+                            dashboard->settings.section = 0;
+                            dashboard->settings_checked = 0;
+                            dashboard->settings.loaded = 0;
+                            dashboard->kill_switch.loaded = 0;
+                            dashboard->refresh_now = 1;
+                        }
+                        if (has(killswitch) &&
+                            strcmp(killswitch, "init") != 0 &&
+                            cui_button(ui, text.pause_button,
+                                       .variant = CUI_BUTTON_SECONDARY,
+                                       .full_width = true))
+                            dashboard->pause_dialog = 1;
+                        if (cui_button(ui, text.panic_button,
+                                       .variant = CUI_BUTTON_SECONDARY,
+                                       .icon = CUI_ICON_TRIANGLE_ALERT,
+                                       .color = cui_color_of(
+                                           ui, CUI_COLOR_DANGER),
+                                       .full_width = true))
+                            dash_control_submit(ui, socket_path, dashboard,
+                                                DASH_PANIC);
+                        if (can_resume &&
+                            cui_button(ui, text.resume_button,
+                                       .variant = CUI_BUTTON_PRIMARY,
+                                       .full_width = true))
+                            dashboard->resume_dialog = 1;
+                    }
                 }
             }
         }
+        if (alert_count > 0)
+            draw_alert_stack(ui, alerts, alert_count);
 
-        /* A connected refresh may be showing retained data while the daemon
-         * is busy in a network/helper call. Never present it as freshly
-         * confirmed; the sidebar age badge and this banner agree. */
-        if (ui_link_state_of(dashboard) == UI_LINK_CONNECTED &&
-            ui_data_stale(dashboard, cui_time(ui)))
-            cui_alert(ui, text.status_stale_banner,
-                      .tone = CUI_TONE_WARNING);
-
-        /* F6: a locked site history means the resolver enforces no site
-         * policy. That must be visible without opening the history page. */
-        if (dashboard->connected && dashboard->history.ok &&
-            dashboard->history.locked)
-            cui_alert(ui, text.history_locked_banner,
-                      .tone = CUI_TONE_WARNING);
-
-        /* F19: a flagged reputation is shown where the user already looks,
-         * with the service's own words when it gave any. */
-        {
-            const char *rep = mw_json_str(status, MW_IPC_F_REPUTATION);
-
-            if (dashboard->connected && rep &&
-                strcmp(rep, "flagged") == 0) {
-                const char *detail = mw_json_str(status,
-                                                 MW_IPC_F_REPUTATION_DETAIL);
-
-                cui_alert(ui, text.reputation_flagged,
-                          .description = has(detail) ? detail
-                                                     : text.reputation_flagged_hint,
-                          .tone = CUI_TONE_WARNING);
-            }
-        }
-
-        if (dashboard->connected) {
-            (void)mw_json_uint(status, MW_IPC_F_TUNNEL, &tunnel);
-            (void)mw_json_uint(status, MW_IPC_F_SINCE, &since);
-            (void)mw_json_uint(status, MW_IPC_F_PANIC, &panic);
-            ip = mw_json_str(status, MW_IPC_F_IP);
-            country = mw_json_str(status, MW_IPC_F_COUNTRY);
-            region = mw_json_str(status, MW_IPC_F_REGION);
-            city = mw_json_str(status, MW_IPC_F_CITY);
-            timezone = mw_json_str(status, MW_IPC_F_TIMEZONE);
-            expected = mw_json_str(status, MW_IPC_F_EXPECTED);
-
-            loc_line[0] = '\0';
-            if (has(city) && has(region))
-                (void)snprintf(loc_line, sizeof loc_line, "%s, %s", city,
-                               region);
-            else if (has(city))
-                (void)snprintf(loc_line, sizeof loc_line, "%s", city);
-            else if (has(region))
-                (void)snprintf(loc_line, sizeof loc_line, "%s", region);
-            expected_line[0] = '\0';
-            if (has(expected))
-                (void)snprintf(expected_line, sizeof expected_line, "%s %s",
-                               text.ks_expected, expected);
-
-            /* Cards only for data the daemon reported (DESIGN 5.2). The IP
-             * card is always present when connected so "unknown" is a card,
-             * not a missing page; its value falls back to the unknown text.
-             * It carries its own copy button instead of using metric(). */
-            cui_box(ui, .dir = CUI_GRID, .columns = 3,
-                    .min_column_width = 180, .gap = MW_UI_SPACE_3,
+        if (connected) {
+            /* Cards only for data the daemon reported (DESIGN 5.2). Fixed
+             * 2x2 grid: IP, location (with timezone), tunnel, kill switch. */
+            cui_box(ui, .dir = CUI_GRID, .columns = 2,
+                    .min_column_width = 240, .gap = MW_UI_SPACE_3,
                     .width = CUI_FILL) {
                 cui_card(ui, .pad = MW_UI_SPACE_3, .gap = MW_UI_SPACE_1,
                          .width = CUI_FILL) {
                     cui_row(ui, .gap = MW_UI_SPACE_2,
                             .align = CUI_ALIGN_CENTER) {
                         cui_icon(ui, CUI_ICON_GLOBE, 16,
-                                 cui_color_of(ui, CUI_COLOR_TEXT_SECONDARY));
+                                 cui_color_of(ui,
+                                              CUI_COLOR_TEXT_SECONDARY));
                         cui_label(ui, text.current_ip);
                         if (has(ip))
                             cui_copy_button(ui, "copy-ip", ip);
@@ -735,155 +1012,45 @@ void draw_dashboard(cui_ctx *ui, const char *socket_path,
                         cui_code(ui, ip);
                     else
                         cui_secondary(ui, text.ip_unknown);
+                    if (since) {
+                        char since_value[48];
+                        char seen_line[80];
+
+                        since_text(since, since_value, sizeof since_value);
+                        (void)snprintf(seen_line, sizeof seen_line,
+                                       text.metric_seen_format, since_value);
+                        cui_secondary(ui, seen_line);
+                    }
                 }
-                if (has(loc_line) || has(country))
-                    metric(ui, CUI_ICON_MAP_PIN, text.location,
-                           has(loc_line) ? loc_line : country,
-                           has(loc_line) && has(country) ? country : "",
+                if (has(loc_line))
+                    metric(ui, CUI_ICON_MAP_PIN, text.location, loc_line,
+                           loc_detail,
                            cui_color_of(ui, CUI_COLOR_TEXT_SECONDARY));
-                if (has(timezone))
-                    metric(ui, CUI_ICON_CLOCK, text.timezone, timezone, "",
-                           cui_color_of(ui, CUI_COLOR_TEXT_SECONDARY));
-                /* Tunnel card wording is exact per DESIGN 5.2: it does
-                 * not mean traffic is routed through the tunnel. */
+                /* Tunnel card wording is exact per DESIGN 5.2: it does not
+                 * mean traffic is routed through the tunnel. */
                 metric(ui, CUI_ICON_LINK, text.tunnel,
                        tunnel ? text.tunnel_present : text.tunnel_no,
                        tunnel ? text.tunnel_explainer : "",
                        tunnel ? cui_color_of(ui, CUI_COLOR_SUCCESS)
-                              : cui_color_of(ui, CUI_COLOR_TEXT_SECONDARY));
+                              : cui_color_of(ui,
+                                            CUI_COLOR_TEXT_SECONDARY));
                 {
                     int unverified = kill_switch_unverified(killswitch,
                                                             fw_truth);
 
-                    /* Raw state string is kept as-is (DESIGN 5.2) even when
-                     * unverified -- we don't fake a different state, we add
-                     * a warning color and swap the detail line to the
-                     * probe-failure notice, which takes priority over the
-                     * expected-IP line since it is the more important thing
-                     * for the user to see here. */
                     metric(ui, CUI_ICON_SHIELD, text.kill_switch,
-                           has(killswitch) ? killswitch
-                                           : text.kill_switch_not_armed,
-                           unverified ? text.kill_switch_unverified
-                                      : expected_line,
+                           killswitch_word(killswitch),
+                           unverified ? text.kill_switch_unverified : "",
                            unverified
                                ? cui_color_of(ui, CUI_COLOR_WARNING)
-                               : cui_color_of(ui, CUI_COLOR_TEXT_SECONDARY));
-                }
-                {
-                    /* D5b: shown only when the daemon reported dns_truth,
-                     * i.e. only when a DNS takeover was requested (DESIGN
-                     * 5.2). Degraded/partial/rollback_failed all warn; the
-                     * wording matches the Settings -> DNS tab exactly. */
-                    const char *dns_label = dns_truth_label(dns_truth);
-
-                    if (dns_label)
-                        metric(ui, CUI_ICON_GLOBE, text.dns_truth_metric_label,
-                               dns_label, "",
-                               dns_truth_warning(dns_truth)
-                                   ? cui_color_of(ui, CUI_COLOR_WARNING)
-                                   : cui_color_of(ui,
-                                                 CUI_COLOR_TEXT_SECONDARY));
-                }
-                {
-                    /* D5c: shown only when the daemon reported tz_truth,
-                     * i.e. only when this daemon has applied a timezone
-                     * change (DESIGN 5.2). Mismatch and unknown both warn --
-                     * an independent live read either disagrees with what
-                     * was applied or could not be taken at all. */
-                    const char *tz_label = tz_truth_label(tz_truth);
-
-                    if (tz_label)
-                        metric(ui, CUI_ICON_CLOCK, text.tz_truth_metric_label,
-                               tz_label, "",
-                               tz_truth_warning(tz_truth)
-                                   ? cui_color_of(ui, CUI_COLOR_WARNING)
-                                   : cui_color_of(ui,
-                                                 CUI_COLOR_TEXT_SECONDARY));
-                }
-                {
-                    /* D5d-2: shown only when the daemon reported
-                     * ruleset_truth, i.e. only when a kill-switch ruleset is
-                     * currently supposed to be installed (DESIGN 5.2).
-                     * Mismatch and unknown both warn, same as the fw/dns/tz
-                     * truth cards above. */
-                    const char *ruleset_label =
-                        ruleset_truth_label(ruleset_truth);
-
-                    if (ruleset_label)
-                        metric(ui, CUI_ICON_SHIELD,
-                               text.ruleset_truth_metric_label,
-                               ruleset_label, "",
-                               ruleset_truth_warning(ruleset_truth)
-                                   ? cui_color_of(ui, CUI_COLOR_WARNING)
-                                   : cui_color_of(ui,
-                                                 CUI_COLOR_TEXT_SECONDARY));
-                }
-                {
-                    const char *label = truth_state_label(app_rules_truth);
-
-                    if (label)
-                        metric(ui, CUI_ICON_SHIELD,
-                               text.app_rules_truth_metric_label, label, "",
-                               truth_state_warning(app_rules_truth)
-                                   ? cui_color_of(ui, CUI_COLOR_WARNING)
-                                   : cui_color_of(ui,
-                                                 CUI_COLOR_TEXT_SECONDARY));
-                }
-                {
-                    const char *label = truth_state_label(cgroup_dirs_truth);
-
-                    if (label)
-                        metric(ui, CUI_ICON_LINK,
-                               text.cgroup_dirs_truth_metric_label, label, "",
-                               truth_state_warning(cgroup_dirs_truth)
-                                   ? cui_color_of(ui, CUI_COLOR_WARNING)
-                                   : cui_color_of(ui,
-                                                 CUI_COLOR_TEXT_SECONDARY));
-                }
-                {
-                    const char *label = truth_state_label(dns_rules_truth);
-
-                    if (label)
-                        metric(ui, CUI_ICON_GLOBE,
-                               text.dns_rules_truth_metric_label, label, "",
-                               truth_state_warning(dns_rules_truth)
-                                   ? cui_color_of(ui, CUI_COLOR_WARNING)
-                                   : cui_color_of(ui,
-                                                 CUI_COLOR_TEXT_SECONDARY));
-                }
-                if (since) {
-                    char since_value[48];
-                    long long ago = (long long)time(NULL) - (long long)since;
-
-                    if (ago < 60)
-                        (void)snprintf(since_value, sizeof since_value, "%s",
-                                       text.since_now);
-                    else if (ago < 3600)
-                        (void)snprintf(since_value, sizeof since_value,
-                                       text.since_min,
-                                       (unsigned long long)(ago / 60));
-                    else if (ago < 86400)
-                        (void)snprintf(since_value, sizeof since_value,
-                                       text.since_hour,
-                                       (unsigned long long)(ago / 3600));
-                    else
-                        (void)snprintf(since_value, sizeof since_value,
-                                       text.since_day,
-                                       (unsigned long long)(ago / 86400));
-                    metric(ui, CUI_ICON_COMPASS, text.metric_since,
-                           since_value, "",
-                           cui_color_of(ui, CUI_COLOR_TEXT_SECONDARY));
+                               : cui_color_of(ui,
+                                             CUI_COLOR_TEXT_SECONDARY));
                 }
             }
-            if (panic)
-                cui_alert(ui, text.panic_alert,
-                          .description = text.panic_description,
-                          .tone = CUI_TONE_DANGER);
+            draw_truth_strip(ui, fw_truth, dns_truth, tz_truth,
+                             ruleset_truth, app_rules_truth,
+                             cgroup_dirs_truth, dns_rules_truth);
         }
-        if (dashboard->notice)
-            cui_alert(ui, dashboard->notice,
-                      .tone = dashboard->notice_tone);
     }
 
     cui_dialog(ui, text.pause_title, &dashboard->pause_dialog,
