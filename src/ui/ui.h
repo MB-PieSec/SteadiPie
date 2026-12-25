@@ -539,6 +539,25 @@ typedef struct ui_strings {
     const char *history_locked_detail;
     const char *history_create_title;
     const char *history_create_detail;
+    const char *service_title;
+    const char *service_running;
+    const char *service_stopped;
+    const char *service_stopping;
+    const char *service_unavailable;
+    const char *service_running_description;
+    const char *service_stopped_description;
+    const char *service_stopping_description;
+    const char *service_unavailable_description;
+    const char *service_stop;
+    const char *service_start;
+    const char *service_stop_title;
+    const char *service_stop_description;
+    const char *service_stopped_toast;
+    const char *service_started_toast;
+    const char *service_start_failed;
+    const char *service_start_failed_help;
+    const char *service_stop_failed;
+    const char *service_stop_confirm;
 } ui_strings;
 
 extern const ui_strings text;
@@ -593,5 +612,10 @@ int demo_apply(dashboard_state *d, const char *name);
 /* Resolves a helper installed beside this executable, so release binaries
  * carry no build-tree path. */
 const char *ui_sibling_binary(const char *name, char *out, size_t cap);
+/* Starts the background service via pkexec/systemctl. Exec form is exposed
+ * for tests (fake binaries); production uses the installed absolute paths. */
+int ui_service_start_exec(const char *pkexec, const char *systemctl,
+                          const char *unit);
+int ui_service_start(void);
 
 #endif /* MW_UI_H */

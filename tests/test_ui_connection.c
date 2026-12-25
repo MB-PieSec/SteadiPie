@@ -186,6 +186,10 @@ static void fake_child(const char *path, const fake_opts *opts,
                              "\"exists\":1,\"count\":0}",
                              (unsigned long long)id,
                              opts->mismatch_seq ? 0 : 1);
+        } else if (cmd && strcmp(cmd, "service-stop") == 0) {
+            n = snprintf(reply, sizeof reply,
+                         "{\"id\":%llu,\"ok\":1}",
+                         (unsigned long long)id);
         } else if (cmd && strcmp(cmd, "site-mismatches") == 0) {
             if (opts->mismatch_empty)
                 n = snprintf(reply, sizeof reply,

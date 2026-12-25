@@ -1,3 +1,4 @@
+#define _POSIX_C_SOURCE 200809L
 /* The dashboard hero picks its state from the status reply alone (DESIGN.md
  * §5.1), and its animation is gated by state (§5.3): only Protected gets the
  * travelling beam and the drifting headline, only Blocked pulses its icon,
@@ -15,6 +16,8 @@
 #include "ui_fake_daemon.h"
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 static int failed;
 
@@ -497,6 +500,154 @@ int main(void)
             cui_end_frame(ui);
             CHECK(cui_get_rect(ui, cui_make_id(ui, "truth-strip")).w > 0);
             CHECK(ui_draw_nonempty(ui));
+        }
+        if (ui)
+            cui_destroy(ui);
+        if (sw)
+            cui_sw_destroy(sw);
+    }
+
+    /* Service start helper: fixed argv through pkexec, failure paths closed. */
+    {
+        char dir[] = MW_TEST_TMP_DIR "/dash-svc-XXXXXX";
+        char helper[sizeof dir + 24];
+        char logp[sizeof dir + 24];
+        char buf[512];
+        FILE *fp;
+        size_t got;
+
+        CHECK(mkdtemp(dir) != NULL);
+        CHECK(snprintf(helper, sizeof helper, "%s/fake-pkexec", dir) > 0);
+        CHECK(snprintf(logp, sizeof logp, "%s/args", dir) > 0);
+        fp = fopen(helper, "w");
+        CHECK(fp != NULL);
+        if (fp) {
+            (void)fprintf(fp,
+                          "#!/bin/sh\nprintf '%%s\\n' \"$@\" > '%s'\nexit 0\n",
+                          logp);
+            (void)fclose(fp);
+            CHECK(chmod(helper, 0700) == 0);
+        }
+        CHECK(ui_service_start_exec(helper, "/bin/true",
+                                    MW_PRODUCT_SLUG ".service") == 1);
+        fp = fopen(logp, "r");
+        got = fp ? fread(buf, 1, sizeof buf - 1, fp) : 0;
+        if (fp)
+            (void)fclose(fp);
+        buf[got] = '\0';
+        CHECK(strcmp(buf, "--disable-internal-agent\n/bin/true\nstart\n"
+                          MW_PRODUCT_SLUG ".service\n") == 0);
+        CHECK(ui_service_start_exec("/no/such/pkexec", "/bin/true",
+                                    MW_PRODUCT_SLUG ".service") == 0);
+        CHECK(ui_service_start_exec(helper, "/no/such/systemctl",
+                                    MW_PRODUCT_SLUG ".service") == 0);
+        fp = fopen(helper, "w");
+        if (fp) {
+            (void)fprintf(fp, "#!/bin/sh\nexit 7\n");
+            (void)fclose(fp);
+        }
+        CHECK(chmod(helper, 0700) == 0);
+        CHECK(ui_service_start_exec(helper, "/bin/true",
+                                    MW_PRODUCT_SLUG ".service") == 0);
+        (void)unlink(logp);
+        (void)unlink(helper);
+        (void)rmdir(dir);
+        CHECK(text.service_start_failed_help != NULL &&
+              strstr(text.service_start_failed_help,
+                     "systemctl start " MW_PRODUCT_SLUG ".service") != NULL);
+    }
+
+    /* Background service card: Stop asks first and then requests a daemon
+     * stop; Start invokes the approved helper; Stopping hides actions. */
+    {
+        cui_sw_renderer *sw = cui_sw_create();
+        cui_ctx *ui = cui_create(&(cui_ctx_desc){
+            .renderer = cui_sw_iface(sw) });
+        ui_fake_daemon fd;
+        dashboard_state svc, off;
+        cui_rect r;
+
+        CHECK(sw != NULL && ui != NULL);
+        if (ui) {
+            memset(&svc, 0, sizeof svc);
+            cui_set_viewport(ui, 1100, 720, 1);
+            cui_set_reduced_motion(ui, true);
+            CHECK(ui_fake_start(&fd, "service-card"));
+            if (fd.pid > 0) {
+                CHECK(ui_fake_load_all(&svc, fd.path));
+                svc.tab = MW_PAGE_DASHBOARD;
+                cui_begin_frame(ui, 1.0f / 60.0f);
+                draw_dashboard(ui, fd.path, &svc);
+                cui_end_frame(ui);
+                CHECK(cui_get_rect(ui, cui_make_id(
+                                       ui, "background-service")).w > 0);
+                r = cui_get_rect(ui, cui_make_id(ui, text.service_stop));
+                CHECK(r.w > 0 && r.h > 0);
+                CHECK(cui_get_rect(ui, cui_make_id(
+                                       ui, text.service_start)).w == 0);
+                cui_input_mouse_move(ui, r.x + r.w / 2, r.y + r.h / 2);
+                cui_begin_frame(ui, 1.0f / 60.0f);
+                draw_dashboard(ui, fd.path, &svc);
+                cui_end_frame(ui);
+                cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+                cui_begin_frame(ui, 1.0f / 60.0f);
+                draw_dashboard(ui, fd.path, &svc);
+                cui_end_frame(ui);
+                cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+                cui_begin_frame(ui, 1.0f / 60.0f);
+                draw_dashboard(ui, fd.path, &svc);
+                cui_end_frame(ui);
+                CHECK(svc.service_stop_dialog);
+                CHECK(svc.connected);
+
+                /* Dialog content is namespaced under the modal id, so drive
+                 * the confirmed action directly after checking it opened. */
+                cui_begin_frame(ui, 1.0f / 60.0f);
+                draw_dashboard(ui, fd.path, &svc);
+                cui_end_frame(ui);
+                CHECK(ui_draw_nonempty(ui));
+                dash_control_submit(ui, fd.path, &svc, DASH_STOP_SERVICE);
+                CHECK(!svc.service_stop_dialog);
+                CHECK(svc.service_stopping);
+                CHECK(!svc.connected);
+                CHECK(svc.refresh_now);
+                /* Stopping shows no stale Stop/Start action. */
+                cui_begin_frame(ui, 1.0f / 60.0f);
+                draw_dashboard(ui, fd.path, &svc);
+                cui_end_frame(ui);
+                CHECK(cui_get_rect(ui, cui_make_id(
+                                       ui, text.service_start)).w == 0);
+                ui_fake_stop(&fd);
+            }
+
+            memset(&off, 0, sizeof off);
+            off.tab = MW_PAGE_DASHBOARD;
+            off.status_checked = 1;
+            off.link_state = UI_LINK_NOT_RUNNING;
+            off.service_start_failed = 1;
+            cui_begin_frame(ui, 1.0f / 60.0f);
+            draw_dashboard(ui, "/tmp/no-such-socket", &off);
+            cui_end_frame(ui);
+            CHECK(cui_get_rect(ui,
+                               cui_make_id(ui, "background-service")).w > 0);
+            r = cui_get_rect(ui, cui_make_id(ui, text.service_start));
+            CHECK(r.w > 0 && r.h > 0);
+            if (r.w > 0 && r.h > 0) {
+                cui_input_mouse_move(ui, r.x + r.w / 2, r.y + r.h / 2);
+                cui_begin_frame(ui, 1.0f / 60.0f);
+                draw_dashboard(ui, "/tmp/no-such-socket", &off);
+                cui_end_frame(ui);
+                cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+                cui_begin_frame(ui, 1.0f / 60.0f);
+                draw_dashboard(ui, "/tmp/no-such-socket", &off);
+                cui_end_frame(ui);
+                cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+                cui_begin_frame(ui, 1.0f / 60.0f);
+                draw_dashboard(ui, "/tmp/no-such-socket", &off);
+                cui_end_frame(ui);
+            }
+            CHECK(off.service_start_failed == 0);
+            CHECK(off.refresh_now == 1);
         }
         if (ui)
             cui_destroy(ui);

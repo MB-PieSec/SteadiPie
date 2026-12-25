@@ -511,8 +511,13 @@ target_link_libraries(test_rules_ui PRIVATE mw_common mw_hardening cui::cui)
 add_test(NAME rules_ui COMMAND test_rules_ui)
 
 add_executable(test_dashboard_ui test_dashboard_ui.c
+    ${CMAKE_SOURCE_DIR}/src/ui/helper.c
     ${CMAKE_SOURCE_DIR}/src/ui/palette.c)
 target_link_libraries(test_dashboard_ui PRIVATE mw_common mw_hardening cui::cui)
+target_compile_definitions(test_dashboard_ui PRIVATE
+    MW_UI_PKEXEC_PATH="/bin/true"
+    MW_UI_SYSTEMCTL_PATH="/bin/true"
+    MW_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}")
 add_test(NAME dashboard_ui COMMAND test_dashboard_ui)
 
 add_executable(test_settings_ui test_settings_ui.c
@@ -545,6 +550,9 @@ add_executable(test_shell_ui test_shell_ui.c
     ${CMAKE_SOURCE_DIR}/src/ui/brand_assets.c
     ${CMAKE_SOURCE_DIR}/src/ui/desktop.c)
 target_link_libraries(test_shell_ui PRIVATE mw_common mw_hardening cui::cui)
+target_compile_definitions(test_shell_ui PRIVATE
+    MW_UI_PKEXEC_PATH="/bin/true"
+    MW_UI_SYSTEMCTL_PATH="/bin/true")
 add_test(NAME shell_ui COMMAND test_shell_ui)
 
 add_executable(test_palette_ui test_palette_ui.c

@@ -315,7 +315,12 @@ static void since_text(uint64_t since, char *out, size_t cap)
 }
 
 /* D2: pause/resume/panic run off the frame loop. */
-enum dash_control { DASH_PAUSE = 0, DASH_RESUME = 1, DASH_PANIC = 2 };
+enum dash_control {
+    DASH_PAUSE = 0,
+    DASH_RESUME = 1,
+    DASH_PANIC = 2,
+    DASH_STOP_SERVICE = 3
+};
 static const char dash_pause_request[] =
     "{\"" MW_IPC_F_ID "\":2,\"" MW_IPC_F_CMD "\":\"" MW_IPC_CMD_PAUSE "\",\"" MW_IPC_F_SECONDS "\":300}";
 static const char dash_resume_request[] =
@@ -331,6 +336,8 @@ static int dash_control_worker(const char *socket_path, void *arg)
         return send_control(socket_path, dash_pause_request, 2);
     if (kind == DASH_RESUME)
         return send_control(socket_path, dash_resume_request, 31);
+    if (kind == DASH_STOP_SERVICE)
+        return stop_background_service(socket_path);
     return send_control(socket_path, dash_panic_request, 38);
 }
 
@@ -355,6 +362,26 @@ static void dash_control_done(cui_ctx *ui, dashboard_state *dashboard,
                                        text.action_failed);
         dashboard->notice_tone = rc > 0 ? CUI_TONE_INFO : CUI_TONE_DANGER;
         dashboard->resume_dialog = 0;
+    } else if (kind == DASH_STOP_SERVICE) {
+        dashboard->service_stop_dialog = 0;
+        if (rc > 0) {
+            dashboard->connected = 0;
+            dashboard->service_stopping = 1;
+            dashboard->service_start_failed = 0;
+            dashboard->link_state = UI_LINK_CONNECTING;
+            dashboard->link_backoff_ms = 0;
+            dashboard->link_retry_at = 0.0;
+            dashboard->notice = NULL;
+            if (ui)
+                cui_toast(ui, text.service_stopped_toast,
+                          .tone = CUI_TONE_SUCCESS);
+        } else {
+            dashboard->notice = text.service_stop_failed;
+            dashboard->notice_tone = CUI_TONE_DANGER;
+            if (ui)
+                cui_toast(ui, text.service_stop_failed,
+                          .tone = CUI_TONE_DANGER);
+        }
     } else {
         dashboard->notice = rc > 0 ? NULL
             : daemon_client_error_into(dashboard->error_notice,
@@ -372,6 +399,119 @@ static void dash_control_submit(cui_ctx *ui, const char *socket_path,
                           &kind, sizeof kind, dash_control_done)) {
         dashboard->notice = text.action_failed;
         dashboard->notice_tone = CUI_TONE_DANGER;
+    }
+}
+
+static int service_start_worker(const char *socket_path, void *arg)
+{
+    (void)socket_path;
+    (void)arg;
+    return ui_service_start();
+}
+
+static void service_start_done(cui_ctx *ui, dashboard_state *dashboard,
+                               int rc, void *arg, const char *socket_path)
+{
+    (void)arg;
+    (void)socket_path;
+    if (rc > 0) {
+        dashboard->service_start_failed = 0;
+        dashboard->service_stopping = 0;
+        dashboard->notice = NULL;
+        dashboard->link_backoff_ms = 0;
+        dashboard->link_retry_at = 0.0;
+        dashboard->refresh_now = 1;
+        if (ui)
+            cui_toast(ui, text.service_started_toast,
+                      .tone = CUI_TONE_SUCCESS);
+    } else {
+        dashboard->service_start_failed = 1;
+        dashboard->notice = text.service_start_failed;
+        dashboard->notice_tone = CUI_TONE_DANGER;
+        if (ui)
+            cui_toast(ui, text.service_start_failed, .tone = CUI_TONE_DANGER);
+    }
+}
+
+static void service_start_submit(cui_ctx *ui, const char *socket_path,
+                                 dashboard_state *dashboard)
+{
+    dashboard->service_start_failed = 0;
+    dashboard->notice = NULL;
+    if (!ui_action_submit(ui, dashboard, socket_path, service_start_worker,
+                          NULL, 0, service_start_done)) {
+        dashboard->service_start_failed = 1;
+        dashboard->notice = text.service_start_failed;
+        dashboard->notice_tone = CUI_TONE_DANGER;
+        if (ui)
+            cui_toast(ui, text.service_start_failed, .tone = CUI_TONE_DANGER);
+    }
+}
+
+/* Background service card: state comes only from the connection state
+ * (Running) or the absent socket (Stopped); other link failures remain
+ * explicitly Unavailable rather than pretending the service is off. */
+static void draw_service_card(cui_ctx *ui, const char *socket_path,
+                              dashboard_state *dashboard)
+{
+    ui_link_state link = ui_link_state_of(dashboard);
+    int running = dashboard->connected;
+    int stopping = dashboard->service_stopping;
+    int stopped = !running && !stopping && link == UI_LINK_NOT_RUNNING;
+    const char *badge;
+    const char *desc;
+    cui_tone tone;
+
+    if (stopping) {
+        badge = text.service_stopping;
+        desc = text.service_stopping_description;
+        tone = CUI_TONE_NEUTRAL;
+    } else if (running) {
+        badge = text.service_running;
+        desc = text.service_running_description;
+        tone = CUI_TONE_SUCCESS;
+    } else if (stopped) {
+        badge = text.service_stopped;
+        desc = text.service_stopped_description;
+        tone = CUI_TONE_WARNING;
+    } else {
+        badge = text.service_unavailable;
+        desc = text.service_unavailable_description;
+        tone = CUI_TONE_WARNING;
+    }
+    cui_card(ui, .id = "background-service", .pad = MW_UI_SPACE_4,
+             .gap = MW_UI_SPACE_3, .width = CUI_FILL) {
+        cui_row(ui, .width = CUI_FILL, .gap = MW_UI_SPACE_4,
+                .align = CUI_ALIGN_START) {
+            cui_column(ui, .width = CUI_FILL, .gap = MW_UI_SPACE_2) {
+                cui_row(ui, .gap = MW_UI_SPACE_2,
+                        .align = CUI_ALIGN_CENTER) {
+                    cui_icon(ui, CUI_ICON_SERVER, 16,
+                             cui_color_of(ui, CUI_COLOR_TEXT_SECONDARY));
+                    cui_heading(ui, text.service_title, 4);
+                    cui_badge(ui, badge, .dot = true, .tone = tone,
+                              .size = CUI_SIZE_SM);
+                }
+                cui_secondary(ui, desc);
+            }
+            if (stopping) {
+                /* No action while the daemon is shutting down. */
+            } else if (running) {
+                if (cui_button(ui, text.service_stop,
+                               .variant = CUI_BUTTON_OUTLINE,
+                               .disabled = ui_action_busy()))
+                    dashboard->service_stop_dialog = true;
+            } else if (stopped) {
+                if (cui_button(ui, text.service_start,
+                               .variant = CUI_BUTTON_PRIMARY,
+                               .icon = CUI_ICON_PLAY,
+                               .disabled = ui_action_busy()))
+                    service_start_submit(ui, socket_path, dashboard);
+            }
+        }
+        if (stopped && dashboard->service_start_failed)
+            cui_alert(ui, text.service_start_failed_help,
+                      .tone = CUI_TONE_DANGER);
     }
 }
 
@@ -1051,6 +1191,7 @@ void draw_dashboard(cui_ctx *ui, const char *socket_path,
                              ruleset_truth, app_rules_truth,
                              cgroup_dirs_truth, dns_rules_truth);
         }
+        draw_service_card(ui, socket_path, dashboard);
     }
 
     cui_dialog(ui, text.pause_title, &dashboard->pause_dialog,
@@ -1073,6 +1214,19 @@ void draw_dashboard(cui_ctx *ui, const char *socket_path,
                            .variant = CUI_BUTTON_PRIMARY))
                 dash_control_submit(ui, socket_path, dashboard,
                                     DASH_RESUME);
+        }
+    }
+
+    cui_dialog(ui, text.service_stop_title,
+               &dashboard->service_stop_dialog,
+               .description = text.service_stop_description) {
+        cui_dialog_footer(ui) {
+            if (cui_button(ui, text.cancel, .variant = CUI_BUTTON_SECONDARY))
+                dashboard->service_stop_dialog = false;
+            if (cui_button(ui, text.service_stop_confirm,
+                           .variant = CUI_BUTTON_DANGER))
+                dash_control_submit(ui, socket_path, dashboard,
+                                    DASH_STOP_SERVICE);
         }
     }
 }

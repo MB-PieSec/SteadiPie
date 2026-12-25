@@ -140,6 +140,7 @@
 #define MW_IPC_CMD_PAUSE                     "pause"
 #define MW_IPC_CMD_RESUME                    "resume"
 #define MW_IPC_CMD_PANIC                     "panic"
+#define MW_IPC_CMD_SERVICE_STOP              "service-stop"
 
 #define MW_IPC_COMMAND_LIST(X) \
     X(MW_IPC_CMD_HELLO) \
@@ -191,7 +192,8 @@
     X(MW_IPC_CMD_SUBSCRIBE) \
     X(MW_IPC_CMD_PAUSE) \
     X(MW_IPC_CMD_RESUME) \
-    X(MW_IPC_CMD_PANIC)
+    X(MW_IPC_CMD_PANIC) \
+    X(MW_IPC_CMD_SERVICE_STOP)
 
 /* JSON field names. Indexed fields are "<prefix><index>" from 0. */
 #define MW_IPC_F_ACCENT                      "accent"

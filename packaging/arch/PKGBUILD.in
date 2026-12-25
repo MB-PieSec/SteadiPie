@@ -10,6 +10,7 @@ depends=('curl' 'openssl' 'libsodium' 'libmaxminddb' 'libx11' 'nftables' 'system
 makedepends=('cmake' 'git')
 install=@MW_PRODUCT_SLUG@.install
 options=('!debug')
+optdepends=('polkit: start the background service from the app (pkexec)')
 backup=('etc/@MW_PRODUCT_SLUG@/users.conf.example' 'etc/logrotate.d/@MW_PRODUCT_SLUG@' 'etc/opt/chrome/native-messaging-hosts/@MW_PRODUCT_SLUG@_native_host.json' 'etc/chromium/native-messaging-hosts/@MW_PRODUCT_SLUG@_native_host.json')
 source=("$pkgname-$pkgver.tar.gz")
 sha256sums=('SKIP')

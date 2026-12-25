@@ -91,6 +91,7 @@ static void clear_remote_data(dashboard_state *d, int offline_checked)
     d->leak.checked = offline_checked;
     d->pause_dialog = false;
     d->resume_dialog = false;
+    d->service_stop_dialog = false;
     d->notice = NULL;
     d->notice_tone = CUI_TONE_NEUTRAL;
 }
@@ -119,6 +120,8 @@ static ui_link_state hello_error_state(void)
 static void fail_refresh(dashboard_state *d, double now, ui_link_state state)
 {
     clear_remote_data(d, 1);
+    if (state == UI_LINK_NOT_RUNNING)
+        d->service_stopping = 0;
     d->link_state = state;
     d->version_mismatch = state == UI_LINK_VERSION_MISMATCH;
     if (d->link_backoff_ms < MW_UI_BACKOFF_MIN_MS)
@@ -394,6 +397,8 @@ void dashboard_refresh(const char *socket_path, dashboard_state *d, double now)
     d->link_backoff_ms = 0;
     d->link_retry_at = 0.0;
     d->link_transient_since = 0.0;
+    d->service_start_failed = 0;
+    d->service_stopping = 0;
     d->last_updated = now;
     d->have_updated = 1;
 out:

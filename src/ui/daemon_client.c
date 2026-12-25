@@ -110,6 +110,9 @@ static const msg_fix message_fixes[] = {
       "A local disarm was detected while applying the change.",
       "The kill switch was disabled locally; check the event log and re-arm"
       " it when ready." },
+    { "service stop already requested",
+      "The background service is already stopping.",
+      "Wait for it to finish, then use Start service if needed." },
     { "cannot set timezone",
       "The timezone change failed.",
       "Check that the timezone service is available and retry." },
@@ -1148,6 +1151,14 @@ int send_control(const char *socket_path, const char *request,
     mw_json_obj reply;
 
     return call_daemon(socket_path, request, expected_id, &reply);
+}
+
+int stop_background_service(const char *socket_path)
+{
+    static const char request[] = "{\"" MW_IPC_F_ID "\":50,\"" MW_IPC_F_CMD
+                                  "\":\"" MW_IPC_CMD_SERVICE_STOP "\"}";
+
+    return send_control(socket_path, request, 50);
 }
 
 /* load_form copies the editable settings; without it only the interface list

@@ -101,6 +101,8 @@ static const contract_case cases[] = {
     { "panic", "", 1, NULL },
     { "resume", "", 1, NULL },
     { "pause", ",\"seconds\":1", 1, NULL },
+    /* Terminal: stops the daemon cleanly after its ok reply is flushed. */
+    { "service-stop", "", 1, NULL },
 };
 
 static void wait_ms(long ms)
@@ -284,6 +286,8 @@ int main(int argc, char **argv)
         MW_CHECK(n > 0 && (size_t)n < sizeof body);
         if (n <= 0 || (size_t)n >= sizeof body)
             continue;
+        if (strcmp(c->cmd, "service-stop") == 0)
+            continue; /* terminal command exercised after error cases */
         if (!send_raw(sock, body, &reply)) {
             fprintf(stderr, "contract: %s got no reply\n", c->cmd);
             MW_CHECK(0);
@@ -385,9 +389,36 @@ int main(int argc, char **argv)
     else
         MW_CHECK(0);
 
-    (void)kill(pid, SIGTERM);
-    (void)waitpid(pid, &wst, 0);
-    MW_CHECK(WIFEXITED(wst) && WEXITSTATUS(wst) == 0);
+    /* Dashboard service switch: ok reply arrives, then clean exit status 0. */
+    if (send_raw(sock, "{\"id\":500,\"cmd\":\"service-stop\"}", &reply)) {
+        uint64_t id = 0, ok = 0;
+
+        MW_CHECK(mw_json_uint(&reply, "id", &id) && id == 500);
+        MW_CHECK(mw_json_uint(&reply, "ok", &ok) && ok == 1);
+    } else {
+        MW_CHECK(!"service-stop got no reply");
+    }
+    {
+        int exited = 0;
+
+        for (i = 0; i < 300; i++) {
+            pid_t r = waitpid(pid, &wst, WNOHANG);
+
+            if (r == pid) {
+                exited = 1;
+                break;
+            }
+            if (r < 0 && errno != EINTR)
+                break;
+            wait_ms(10);
+        }
+        MW_CHECK(exited);
+        if (!exited) {
+            (void)kill(pid, SIGTERM);
+            (void)waitpid(pid, &wst, 0);
+        }
+        MW_CHECK(WIFEXITED(wst) && WEXITSTATUS(wst) == 0);
+    }
     if (mw_test_failures)
         return 1;
     printf("ipc contract: %zu commands checked\n",

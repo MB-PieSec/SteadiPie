@@ -801,7 +801,8 @@ def main():
         "gawk", "libcurl", "openssl-libs", "libsodium", "libmaxminddb",
         "libX11", "nftables", "systemd")))
     default_rpm_recommends = (
-        "ca-certificates, logrotate, (systemd-resolved or NetworkManager)")
+        "ca-certificates, logrotate, (systemd-resolved or NetworkManager), "
+        "polkit")
     configured_requires = cache_var(build, "MW_RPM_PACKAGE_REQUIRES")
     if configured_requires is None:
         configured_requires = default_rpm_requires
@@ -836,6 +837,9 @@ def main():
         check("(systemd-resolved or NetworkManager)" in rpm_recommends,
               "CPACK_RPM_PACKAGE_RECOMMENDS must offer systemd-resolved or "
               "NetworkManager")
+        check("polkit" in rpm_recommends,
+              "CPACK_RPM_PACKAGE_RECOMMENDS must offer polkit for the "
+              "Dashboard service start")
 
     rpm_filelist = cpack_var(cpack, "CPACK_RPM_USER_FILELIST") or ""
     rpm_filelist_rt = cpack_var(cpack, "CPACK_RPM_RUNTIME_USER_FILELIST") or ""
@@ -1047,6 +1051,7 @@ def main():
                  "makedepends=('cmake' 'git')",
                  f"install={product_slug}.install",
                  "options=('!debug')",
+                 "optdepends=('polkit: start the background service from the app (pkexec)')",
                  'source=("$pkgname-$pkgver.tar.gz")',
                  "sha256sums=('SKIP')"):
         check(re.search(rf"^{re.escape(line)}$", pkg_text, re.M) is not None,

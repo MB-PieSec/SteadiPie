@@ -355,6 +355,9 @@ typedef struct dashboard_state {
     int eventlog_section; /* event log page: 0 log, 1 unsafe moments */
     bool pause_dialog;
     bool resume_dialog;
+    bool service_stop_dialog;
+    int service_start_failed; /* last Start service attempt failed */
+    int service_stopping;     /* Stop acknowledged; waiting for disconnect */
     int hotkey_pid; /* panic hotkey helper child, 0 when not running */
     int refresh_now;
     /* Sidebar brand textures, created lazily for the active CUI context. */

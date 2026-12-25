@@ -10,7 +10,7 @@ top-level page:
 
 | File | Page | State |
 |---|---|---|
-| `dashboard-protected-dark.png` | Dashboard | Protected, tunnel present, kill switch armed |
+| `dashboard-protected-dark.png` | Dashboard | Protected, tunnel present, kill switch armed, background service running |
 | `leak-light.png` | Leak test | All six checks pass |
 | `rules-dark.png` | Rules | Two rules (profile requirement and cgroup block) |
 | `profiles-light.png` | Profiles | Two identity profiles |

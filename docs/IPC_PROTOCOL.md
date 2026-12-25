@@ -76,13 +76,27 @@ currently overriding persisted settings at startup (for example
 Settings controls; see `docs/SETTINGS_MATRIX.md` for precedence and the full
 settings table.
 
+## Background service stop
+
+`{"id":50,"cmd":"service-stop"}` asks the daemon to stop. Accepted only from
+an authorized peer uid (the same check as every command) and not exposed by
+the browser native host's allow-list. The daemon queues `{"id":50,"ok":1}`,
+flushes it (bounded by a 500 ms reply deadline), then exits through the normal
+clean-stop cleanup: DNS/timezone takeover is restored and the kill-switch
+rules are cleared unless `ks_block_on_stop` is enabled, exactly like
+`systemctl stop` (`docs/SHUTDOWN.md`). `systemd` `Restart=on-failure` does not
+restart a clean exit. A second request before exit is rejected with
+`"service stop already requested"`.
+
 ## Contract test
 
 `tests/test_ipc_contract.c` (CTest `ipc_contract`) starts a real daemon with
 mock firewall/timezone backends and temporary state, then:
 
 1. checks that the test table covers every command in
-   `MW_IPC_COMMAND_LIST` exactly once, with no duplicate names;
+   `MW_IPC_COMMAND_LIST` exactly once, with no duplicate names; the terminal
+   `service-stop` command is sent after the error-reply cases and must return
+   `ok:1` before the daemon exits cleanly;
 2. sends a request for every command and verifies the echoed `id`, `ok`, the
    expected reply field, and `hello` protocol/version values;
 3. verifies error replies (missing/malformed command, unknown command,

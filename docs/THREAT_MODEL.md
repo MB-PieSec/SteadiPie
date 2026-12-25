@@ -439,6 +439,15 @@ public IP. It does not change the IP; it aligns everything around it.
   reply queued on its connection, or is explicitly logged as dropped if
   delivery fails; partially processed requests are not retained.
 
+- The Dashboard **Background service** card lets an authorized local user
+  request a clean daemon stop (`service-stop`), which removes active firewall
+  rules unless **Block traffic after a clean stop** is on and restores DNS and
+  timezone takeover. A clean IPC stop under systemd still checks the job list:
+  an active restart job keeps the rules, while a successful job query with no
+  job for this unit is treated as an ordinary clean stop. The browser native
+  host allow-list excludes `service-stop`. Starting from the UI runs
+  `pkexec --disable-internal-agent /usr/bin/systemctl start steadipie.service`
+  with a fixed argv; the UI remains unprivileged and no shell is involved.
 - The site history file (M7.1) is one XChaCha20-Poly1305 secretstream
   message. Its key comes from the user's passphrase with Argon2id; the salt and
   cost parameters are stored in the file, the passphrase never is. A stolen

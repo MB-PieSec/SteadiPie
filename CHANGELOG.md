@@ -3,6 +3,28 @@
 All notable changes to SteadiPie are recorded here. Versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Dashboard **Background service** card with a Running/Stopped/Stopping/
+  Unavailable state, a confirmed **Stop service** action that asks the daemon
+  to exit cleanly, and a **Start service** action that runs
+  `pkexec --disable-internal-agent /usr/bin/systemctl start steadipie.service`
+  without blocking the UI. Stopping follows the clean-stop policy (disarms
+  unless block-on-stop is enabled and restores DNS/timezone), and a failed
+  start shows the manual command.
+- New IPC command `service-stop`: authorized clients get an ok reply, then the
+  daemon flushes it and exits through the clean-stop cleanup path. The browser
+  native-host allow-list does not expose it.
+
+### Changed
+
+- Tray **Quit** is now `Quit desktop app` and the startup hint explains that
+  quitting the UI leaves the background service running.
+- Debian recommends `pkexec`; RPM recommends `polkit`; Arch lists `polkit` as
+  an optional dependency for starting the service from the app.
+
 ## [0.3.1] - 2026-12-25
 
 ### Changed

@@ -716,7 +716,7 @@ list(APPEND MW_DEB_RUNTIME_PACKAGES nftables systemd)
 string(REPLACE ";" ", " MW_DEB_DEPENDS "${MW_DEB_RUNTIME_PACKAGES}")
 set(CPACK_DEBIAN_PACKAGE_DEPENDS "${MW_DEB_DEPENDS}")
 set(CPACK_DEBIAN_PACKAGE_RECOMMENDS
-    "ca-certificates, logrotate, systemd-resolved | network-manager")
+    "ca-certificates, logrotate, pkexec, systemd-resolved | network-manager")
 set(CPACK_DEBIAN_PACKAGE_SECTION "net")
 set(CPACK_DEBIAN_PACKAGE_CONTROL_EXTRA
     "${CMAKE_BINARY_DIR}/postinst;${CMAKE_BINARY_DIR}/prerm;${CMAKE_BINARY_DIR}/postrm;${CMAKE_BINARY_DIR}/conffiles")
@@ -778,7 +778,7 @@ string(REPLACE ";" ", " MW_RPM_REQUIRES_DEFAULT "${MW_RPM_RUNTIME_REQUIRES}")
 set(MW_RPM_PACKAGE_REQUIRES "${MW_RPM_REQUIRES_DEFAULT}" CACHE STRING
     "RPM Requires (comma-separated Fedora/RHEL capability names; override for other RPM distros)")
 set(MW_RPM_PACKAGE_RECOMMENDS
-    "ca-certificates, logrotate, (systemd-resolved or NetworkManager)"
+    "ca-certificates, logrotate, (systemd-resolved or NetworkManager), polkit"
     CACHE STRING
     "RPM Recommends (comma-separated RPM capability expressions; override for other RPM distros)")
 

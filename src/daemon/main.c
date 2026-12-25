@@ -392,6 +392,11 @@ struct daemon {
     unsigned rep_gen;         /* bumped when reputation settings change */
     int geo_pending;          /* deferred geo worker request */
     int rep_pending;          /* deferred reputation worker request */
+    /* IPC-requested clean service stop (Dashboard service switch). The
+     * handler queues the reply first; the loop exits once it has flushed (or
+     * a short deadline passes) and runs the normal clean-stop cleanup. */
+    int service_stop_requested;
+    int64_t service_stop_deadline;
     int64_t ks_retry_at;      /* retry failed pause-expiry firewall sync */
     int64_t ks_resync_retry_at; /* retry pending ksctl firewall resync */
     int ks_resync_retry_logged; /* suppress repeated pending retry failures */
@@ -1987,6 +1992,23 @@ static void handle_reconnect_settings(struct daemon *d, mw_ipc_conn *conn,
              (unsigned long long)enabled, (unsigned long long)count);
     if (!persist_config_reply(d, conn, id))
         return;
+    reply_ok(d, conn, id);
+}
+
+/* UI-requested clean service stop: reply ok first, then let the event loop
+ * flush the reply and run the normal clean-stop cleanup (SIGTERM path). */
+static void handle_service_stop(struct daemon *d, mw_ipc_conn *conn,
+                                uint64_t id)
+{
+    if (d->service_stop_requested) {
+        reply_error(d, conn, id, "service stop already requested");
+        return;
+    }
+    d->service_stop_requested = 1;
+    d->service_stop_deadline = mono_ms() + 500;
+    log_line(d, MW_LOG_WARN,
+             "background service stop requested over ipc by pid %ld",
+             (long)mw_ipc_conn_peer(conn)->pid);
     reply_ok(d, conn, id);
 }
 
@@ -4373,6 +4395,10 @@ static int handle_conn(struct daemon *d, mw_ipc_conn *conn,
                 return 0;
         }
         log_line(d, MW_LOG_INFO, "ipc: subscriber pid %ld", peer);
+        return 0;
+    }
+    if (strcmp(cmd, MW_IPC_CMD_SERVICE_STOP) == 0) {
+        handle_service_stop(d, conn, id);
         return 0;
     }
     if (strcmp(cmd, MW_IPC_CMD_PAUSE) == 0 || strcmp(cmd, MW_IPC_CMD_RESUME) == 0 ||
@@ -7101,7 +7127,7 @@ enum stop_job_kind {
     STOP_JOB_UNKNOWN
 };
 
-static enum stop_job_kind systemd_stop_job_kind(void)
+static enum stop_job_kind systemd_stop_job_kind(int allow_absent)
 {
     char buf[8192];
     char unit[128];
@@ -7215,7 +7241,11 @@ static enum stop_job_kind systemd_stop_job_kind(void)
             break;
         line = eol + 1;
     }
-    return STOP_JOB_UNKNOWN;
+    /* A successful, complete job list with no row for this unit means no
+     * systemd job owns this exit: an explicit IPC service-stop is an ordinary
+     * clean stop. Signal exits keep the fail-closed UNKNOWN result because a
+     * missing/unclear systemd job must not silently disarm. */
+    return allow_absent ? STOP_JOB_STOP : STOP_JOB_UNKNOWN;
 }
 
 /* Called only on the SIGTERM/SIGINT stop path. Removes the firewall table on
@@ -7240,7 +7270,7 @@ static int stop_firewall(struct daemon *d)
                  " (run '%sctl disarm' to remove)", MW_PRODUCT_SLUG);
         return 1;
     }
-    kind = systemd_stop_job_kind();
+    kind = systemd_stop_job_kind(d->service_stop_requested);
     if (kind == STOP_JOB_RESTART) {
         log_line(d, MW_LOG_INFO,
                  "kill switch: rules stay in place for systemd restart");
@@ -8650,6 +8680,21 @@ int main(int argc, char **argv)
         if (check_index >= 0 &&
             (fds[check_index].revents & (POLLIN | POLLHUP | POLLERR))) {
             net_job_finish(&d, 0);
+        }
+
+        if (d.service_stop_requested) {
+            int reply_pending = 0;
+
+            for (pi = 0; pi < MW_IPC_PENDING; pi++)
+                if (d.pending[pi].conn &&
+                    mw_ipc_conn_has_pending_output(d.pending[pi].conn)) {
+                    reply_pending = 1;
+                    break;
+                }
+            if (!reply_pending || mono_ms() >= d.service_stop_deadline) {
+                stop_requested = 1;
+                break;
+            }
         }
     }
 

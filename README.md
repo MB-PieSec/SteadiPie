@@ -132,11 +132,17 @@ not exit for missing configuration.
   when you want blocking at boot. A wrong expected IP can leave the machine
   offline until `steadipiectl disarm`.
 - Closing the app window keeps it in the system tray. The tray menu can open
-  the window, jump to Settings or Event log, or quit the desktop app; the
-  daemon service keeps running. Enable **Settings → Appearance → Window and
-  startup → Start at login** to open SteadiPie minimized to the tray when you
-  log in. Tray support uses the desktop's Ayatana AppIndicator library when
-  installed.
+  the window, jump to Settings or Event log, or **Quit desktop app**; quitting
+  the UI leaves the background daemon running. Enable **Settings → Appearance
+  → Window and startup → Start at login** to open SteadiPie minimized to the
+  tray when you log in. Tray support uses the desktop's Ayatana AppIndicator
+  library when installed.
+- The Dashboard **Background service** card shows whether the daemon is
+  running. **Stop service** asks first, then triggers a clean service stop
+  (disarms unless **Block traffic after a clean stop** is on, restores DNS and
+  timezone). **Start service** asks for administrator approval through
+  `pkexec`, or shows the exact `sudo systemctl start steadipie.service` command
+  if that prompt is unavailable.
 - A clean `systemctl stop` disarms unless **Block traffic after a clean stop**
   is enabled. `systemctl restart` and crashes keep the rules installed.
   Package upgrades preserve a disabled or stopped unit.
@@ -237,9 +243,10 @@ run — SteadiPie contacts nothing by default. See
 own endpoint.
 
 The desktop window connects with no flags when the packaged service is running.
-If the service is not running, the dashboard shows the exact start command with
-a copy button. The UI never runs as root; all privileged work belongs to the
-daemon.
+If the service is not running, the dashboard shows a **Start service** button
+(administrator prompt through `pkexec`) plus the exact start command with a
+copy button. The UI never runs as root; all privileged work belongs to the
+daemon or systemd.
 
 ---
 

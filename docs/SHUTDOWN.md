@@ -9,12 +9,17 @@ setting are delivered by D7 (`TestPhase.md` §7 D7).
 | Daemon crash (`kill -9`) | **stay** (fail closed) | left as is; restored on the next start or by recovery |
 | `systemctl restart` (also `try-restart` / `reload-or-restart`) | **stay** (no gap) | restored on the stop half, then re-applied on the next start |
 | `systemctl stop` (clean SIGTERM/SIGINT) | **disarmed** by default; stays if "block on stop" is enabled | restored |
+| Dashboard **Stop service** (`service-stop` IPC) | same clean stop as `systemctl stop` | restored |
 | Boot | rules installed before `READY=1` when `ks_arm_at_startup=1` (or explicit `--kill-switch`); otherwise disarmed with no product table | nothing restored unless a previous run left DNS/timezone state; then the normal startup recovery applies |
 | Package removal | disarmed by the pre-remove hook (Debian `prerm`, RPM `%preun`, Arch `pre_remove`) | restored by the same pre-remove hook |
 | Package purge (Debian only) | disarmed by `prerm`; `postrm purge` deletes state | restored by `prerm` |
 
 ## Runtime behavior
 
+- **Dashboard Stop service:** `service-stop` is handled in the main loop. The
+  ok reply is queued and flushed first (or the 500 ms reply deadline expires);
+  then the loop sets `stop_requested` and runs the same cleanup below as
+  SIGTERM. `Restart=on-failure` does not restart a clean exit.
 - **Clean stop:** after the main loop exits, the daemon restores DNS takeover
   and the original timezone if revert-on-exit is on, then removes the product
   firewall table through the active backend unless `block_on_stop` is set.

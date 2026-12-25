@@ -135,6 +135,7 @@ Every literal `reply_error()` message in `src/daemon/main.c` is mapped here. `sr
 | `rule names an unknown profile` | The request names a profile that does not exist. | Choose an existing profile in the rule or app. |
 | `rules reply too large` | The rules reply was too large. | Update app and daemon to matching versions. |
 | `self-test reply too large` | The self-test reply was too large. | Update app and daemon to matching versions. |
+| `service stop already requested` | The background service is already stopping. | Wait for it to finish, then use Start service if needed. |
 | `settings reply too large` | The settings reply was too large. | Update app and daemon to matching versions. |
 | `site visit reply too large` | The site-visit reply was too large. | Update app and daemon to matching versions. |
 | `sites reply too large` | The history sites reply was too large. | Update app and daemon to matching versions. |

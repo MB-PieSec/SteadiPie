@@ -72,6 +72,8 @@ int read_unsafe_periods(const char *socket_path, char *periods,
 int export_events(const char *socket_path, const char *out_path);
 int send_control(const char *socket_path, const char *request,
                   uint64_t expected_id);
+/* Asks the daemon to stop cleanly after replying (Dashboard service switch). */
+int stop_background_service(const char *socket_path);
 int read_settings(const char *socket_path, settings_state *settings, int load_form);
 int save_settings(const char *socket_path, const settings_state *settings);
 int exempted(const kill_switch_settings_state *settings, const char *name);

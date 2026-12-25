@@ -90,6 +90,7 @@ static const ui_fake_reply ui_fake_defaults[] = {
     { "site-mismatches",
       "\"ok\":1,\"seq\":0,\"site\":\"\",\"seen_ip\":\"\",\"seen_where\":\"\","
       "\"now_ip\":\"\",\"now_where\":\"\"" },
+    { "service-stop", "\"ok\":1" },
     { "selftest",
       "\"ok\":1,\"index\":0,\"count\":1,\"name\":\"public-ip\","
       "\"status\":\"pass\",\"title\":\"Public IP\",\"detail\":\"ok\","

@@ -347,6 +347,92 @@ int main(int argc, char **argv)
     MW_CHECK(set_fake_systemctl(&p, "restart"));
     (void)unsetenv("INVOCATION_ID");
 
+    /* 2d. IPC service-stop (Dashboard switch) is a clean stop: ok reply,
+     * exit 0, firewall disarmed and timezone restored. */
+    clean_files(&p);
+    MW_CHECK(write_file(p.tz, "Asia/Tehran", 0600) != 0);
+    pid = start_daemon(&p, 1, 0);
+    MW_CHECK(pid > 0);
+    if (pid > 0) {
+        int exited = 0, wst = 0, i;
+
+        MW_CHECK(wait_listen(p.socket));
+        MW_CHECK(wait_nonempty(p.state));
+        MW_CHECK(send_json(p.socket,
+                           "{\"id\":50,\"cmd\":\"service-stop\"}",
+                           50, &reply) == 1);
+        for (i = 0; i < 300; i++) {
+            pid_t r = waitpid(pid, &wst, WNOHANG);
+
+            if (r == pid) {
+                exited = 1;
+                break;
+            }
+            if (r < 0 && errno != EINTR)
+                break;
+            wait_ms(10);
+        }
+        MW_CHECK(exited);
+        if (!exited) {
+            (void)kill(pid, SIGTERM);
+            (void)waitpid(pid, &wst, 0);
+        }
+        MW_CHECK(WIFEXITED(wst) && WEXITSTATUS(wst) == 0);
+        len = read_file(p.state, buf, sizeof buf);
+        MW_CHECK(len == 0);
+        len = read_file(p.tz, buf, sizeof buf);
+        MW_CHECK(len > 0 && strcmp(buf, "Asia/Tehran") == 0);
+        len = read_file(p.log, buf, sizeof buf);
+        MW_CHECK(len > 0 &&
+                 strstr(buf, "background service stop requested over ipc") !=
+                     NULL &&
+                 strstr(buf, "disarmed on clean stop") != NULL);
+    }
+
+    /* 2e. Under systemd an IPC service-stop with a successful empty job list
+     * (no queued job for the unit) is still an ordinary clean stop. */
+    clean_files(&p);
+    MW_CHECK(write_file(p.tz, "Asia/Tehran", 0600) != 0);
+    MW_CHECK(write_file(p.fake_systemctl, "#!/bin/sh\nexit 0\n", 0700) != 0);
+    MW_CHECK(setenv("INVOCATION_ID", "d8-test-invocation", 1) == 0);
+    pid = start_daemon(&p, 1, 0);
+    MW_CHECK(pid > 0);
+    if (pid > 0) {
+        int exited = 0, wst = 0, i;
+
+        MW_CHECK(wait_listen(p.socket));
+        MW_CHECK(wait_nonempty(p.state));
+        MW_CHECK(send_json(p.socket,
+                           "{\"id\":50,\"cmd\":\"service-stop\"}",
+                           50, &reply) == 1);
+        for (i = 0; i < 300; i++) {
+            pid_t r = waitpid(pid, &wst, WNOHANG);
+
+            if (r == pid) {
+                exited = 1;
+                break;
+            }
+            if (r < 0 && errno != EINTR)
+                break;
+            wait_ms(10);
+        }
+        MW_CHECK(exited);
+        if (!exited) {
+            (void)kill(pid, SIGTERM);
+            (void)waitpid(pid, &wst, 0);
+        }
+        MW_CHECK(WIFEXITED(wst) && WEXITSTATUS(wst) == 0);
+        len = read_file(p.state, buf, sizeof buf);
+        MW_CHECK(len == 0);
+        len = read_file(p.tz, buf, sizeof buf);
+        MW_CHECK(len > 0 && strcmp(buf, "Asia/Tehran") == 0);
+        len = read_file(p.log, buf, sizeof buf);
+        MW_CHECK(len > 0 &&
+                 strstr(buf, "disarmed on clean stop") != NULL);
+    }
+    MW_CHECK(set_fake_systemctl(&p, "restart"));
+    (void)unsetenv("INVOCATION_ID");
+
     /* 3. --block-on-stop keeps the rules on a clean stop. */
     clean_files(&p);
     MW_CHECK(write_file(p.tz, "Asia/Tehran", 0600) != 0);

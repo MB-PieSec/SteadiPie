@@ -77,6 +77,34 @@ The sidebar also says `Retrying automatically` while disconnected.
   line. It becomes a warning badge when data is at least 3 s old
   (`MW_UI_STALE_AFTER_SEC`).
 
+## Background service card
+
+The Dashboard always shows a **Background service** card:
+
+- **Running** (`connected`): the daemon answered; shows **Stop service**. The
+  button opens a confirmation dialog explaining that traffic protection ends
+  and that a clean stop disarms unless **Block traffic after a clean stop** is
+  on. Confirming sends `service-stop` in an off-frame worker.
+- **Stopping**: after `service-stop` returns ok the UI marks itself
+  disconnected locally, shows **Stopping…** with no action, and waits for the
+  reconnect poll to see the socket gone. The normal refresh clears daemon data
+  and the card settles on **Stopped**.
+- **Stopped** (`UI_LINK_NOT_RUNNING`): shows **Start service**. The click runs
+  an off-frame worker that execs
+  `/usr/bin/pkexec --disable-internal-agent /usr/bin/systemctl start <slug>.service`
+  with a fixed argv (no shell). A successful start refreshes immediately; a
+  failure shows the manual fallback
+  `sudo systemctl start <slug>.service` in the card and as a danger toast.
+  `pkexec`/`systemctl` must be executable; otherwise the fallback appears
+  without forking.
+- **Unavailable** (permission denied, unresponsive, version mismatch,
+  connection failure): the card reports that the service may still be running
+  but cannot be confirmed and offers no Stop/Start action.
+
+The tray menu item is **Quit desktop app**; quitting leaves the daemon running
+so the kill switch does not depend on the UI. Settings → Appearance explains
+this, and the Dashboard card is the explicit place to stop or start the service.
+
 ## First-run screen (D7)
 
 Until at least one IP-check endpoint is configured, the Dashboard tab shows a

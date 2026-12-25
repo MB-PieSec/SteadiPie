@@ -16,7 +16,7 @@ dpkg-deb -c build-pkg/steadipie_*.deb | sed -n '1,120p'
 ```
 
 Check that `Depends:` includes the linked libraries plus `nftables` and
-`systemd`, `Recommends:` includes `ca-certificates`/`logrotate`, control
+`systemd`, `Recommends:` includes `ca-certificates`/`logrotate`/`pkexec`, control
 archive scripts `postinst`/`prerm`/`postrm` are executable, and `conffiles`
 lists `/etc/steadipie/users.conf.example`, `/etc/logrotate.d/steadipie`, and
 the Chrome/Chromium native manifests. The `packaging` test also checks release
@@ -80,11 +80,11 @@ sudo dnf remove steadipie
   runtime tools: `libcurl`, `openssl-libs`, `libsodium`, `libmaxminddb`,
   `libX11`, `gawk` (the post-install script parses `users.conf` with awk),
   `nftables`, `systemd`. Recommends: `ca-certificates`, `logrotate`,
-  `(systemd-resolved or NetworkManager)` (valid RPM rich dependency; needs
-  CMake >= 4.1 for `CPACK_RPM_PACKAGE_RECOMMENDS`, supported by the local
-  CMake 4.5.1; on older CMake such as Fedora 42's 3.31 the same value is emitted
+  `(systemd-resolved or NetworkManager)`, `polkit` (for pkexec service start).
+  CMake >= 4.1 natively supports `CPACK_RPM_PACKAGE_RECOMMENDS` (local CMake
+  is 4.5.1); on older CMake such as Fedora 42's 3.31 the same value is emitted
   through `CPACK_RPM_SPEC_MORE_DEFINE`, so `rpm -qp --recommends` still lists
-  it; an older `rpmbuild` without `Recommends` warns and ignores it).
+  it. An older `rpmbuild` without `Recommends` warns and ignores it.
   For openSUSE and other RPM distros with different package names, override
   at configure time; include an awk provider such as `gawk` in the Requires
   override:
@@ -136,7 +136,8 @@ steadipiectl status
   `depends=('curl' 'openssl' 'libsodium' 'libmaxminddb' 'libx11' 'nftables'
   'systemd' 'ca-certificates' 'logrotate' 'gawk')`, `makedepends=('cmake'
   'git')`, `install=steadipie.install`, `options=('!debug')` (one package, no
-  debug split), `sha256sums=('SKIP')`, and `backup` listing the same four
+  debug split), `optdepends=('polkit: start the background service from the
+  app (pkexec)')`, `sha256sums=('SKIP')`, and `backup` listing the same four
   config files without a leading slash (so pacman preserves edits and writes
   `.pacnew`). `build()` configures CMake with
   `-DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr` and builds;
