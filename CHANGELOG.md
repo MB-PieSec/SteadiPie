@@ -11,6 +11,8 @@ All notable changes to SteadiPie are recorded here. Versions follow
   five dark and five light at 1280×800, covering every top-level page. Demo
   states now honor `CUI_THEME` for real light/dark rendering, and the
   screenshot test checks the ten-image set, 1280×800 dimensions and hashes.
+- Updated the sidebar wordmark gradient to the logo's cyan-to-green palette so
+  the product name matches the mark beside it.
 
 ## [0.3.0] - 2026-12-25
 

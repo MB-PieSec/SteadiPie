@@ -10,7 +10,7 @@ typedef struct mw_ui_oklch {
 
 static const mw_ui_oklch pairs[MW_UI_ROLE_COUNT][2] = {
     /* from                       to */
-    { { 0.66f, 0.20f, 285.0f }, { 0.68f, 0.16f, 235.0f } }, /* BRAND */
+    { { 0.72f, 0.124f, 214.0f }, { 0.787f, 0.168f, 157.5f } }, /* BRAND (cyan -> green, logo match) */
     { { 0.78f, 0.18f, 155.0f }, { 0.74f, 0.13f, 200.0f } }, /* ACTIVE */
     { { 0.80f, 0.16f, 85.0f }, { 0.75f, 0.16f, 55.0f } },   /* PAUSED */
     { { 0.70f, 0.20f, 28.0f }, { 0.64f, 0.22f, 5.0f } },    /* BLOCKED */
