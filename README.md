@@ -6,15 +6,15 @@
 
 **Keep your network identity consistent and leak-free around the connection you already have.**
 
-`0.3.1 Beta` · **Linux** · C99 + CUI · `GPL-3.0-or-later`
+`0.3.2 Beta` · **Linux** · C99 + CUI · `GPL-3.0-or-later`
 
 <p align="center">
   <a href="https://github.com/MB-PieSec/SteadiPie/actions/workflows/ci.yml"><img src="https://github.com/MB-PieSec/SteadiPie/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/MB-PieSec/SteadiPie/releases/download/v0.3.1/steadipie_0.3.1_amd64.deb"><strong>Download 0.3.1 Beta (.deb — Debian/Ubuntu amd64)</strong></a><br>
-  <sub><a href="https://github.com/MB-PieSec/SteadiPie/releases/tag/v0.3.1">Release notes &amp; known limitations</a> · <a href="#install">Install</a> · <a href="#build-from-source">Build from source</a></sub>
+  <a href="https://github.com/MB-PieSec/SteadiPie/releases/download/v0.3.2/steadipie_0.3.2_amd64.deb"><strong>Download 0.3.2 Beta (.deb — Debian/Ubuntu amd64)</strong></a><br>
+  <sub><a href="https://github.com/MB-PieSec/SteadiPie/releases/tag/v0.3.2">Release notes &amp; known limitations</a> · <a href="#install">Install</a> · <a href="#build-from-source">Build from source</a></sub>
 </p>
 
 <p align="center">
@@ -63,17 +63,17 @@ SteadiPie works **with** the connection you already use — a VPN tunnel or your
 ### Debian / Ubuntu — prebuilt beta
 
 <p>
-  <a href="https://github.com/MB-PieSec/SteadiPie/releases/download/v0.3.1/steadipie_0.3.1_amd64.deb"><strong>Download 0.3.1 Beta (.deb — amd64)</strong></a>
-  · <a href="https://github.com/MB-PieSec/SteadiPie/releases/tag/v0.3.1">Release notes, known limitations &amp; SHA256SUMS</a>
+  <a href="https://github.com/MB-PieSec/SteadiPie/releases/download/v0.3.2/steadipie_0.3.2_amd64.deb"><strong>Download 0.3.2 Beta (.deb — amd64)</strong></a>
+  · <a href="https://github.com/MB-PieSec/SteadiPie/releases/tag/v0.3.2">Release notes, known limitations &amp; SHA256SUMS</a>
 </p>
 
 ```bash
-sudo apt install ./steadipie_0.3.1_amd64.deb
+sudo apt install ./steadipie_0.3.2_amd64.deb
 ```
 
 > [!NOTE]
 > This is a Beta release. The acceptance gates and other known limitations
-> are listed on the [release page](https://github.com/MB-PieSec/SteadiPie/releases/tag/v0.3.1).
+> are listed on the [release page](https://github.com/MB-PieSec/SteadiPie/releases/tag/v0.3.2).
 
 ### Build packages yourself
 
@@ -85,7 +85,7 @@ cmake --build build-pkg -j
 
 # Debian / Ubuntu
 (cd build-pkg && cpack -G DEB)
-sudo apt install ./build-pkg/steadipie_0.3.1_amd64.deb
+sudo apt install ./build-pkg/steadipie_0.3.2_amd64.deb
 
 # RPM (Fedora/RHEL with rpmbuild installed)
 (cd build-pkg && cpack -G RPM)
@@ -96,8 +96,8 @@ sudo apt install ./build-pkg/steadipie_0.3.1_amd64.deb
 
 RPM and Arch package generation is verified on Fedora 42 and current Arch
 Linux. Actual `.rpm` and Arch install/remove/upgrade runs still need a
-disposable VM. RPM output is `steadipie-0.3.1-1.x86_64.rpm`; Arch output is
-`steadipie-0.3.1-1-x86_64.pkg.tar.zst`. Full commands and the clean-VM
+disposable VM. RPM output is `steadipie-0.3.2-1.x86_64.rpm`; Arch output is
+`steadipie-0.3.2-1-x86_64.pkg.tar.zst`. Full commands and the clean-VM
 checklist are in [Install and acceptance test](docs/INSTALL_TEST.md).
 
 ### What gets installed

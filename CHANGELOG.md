@@ -3,7 +3,7 @@
 All notable changes to SteadiPie are recorded here. Versions follow
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.3.2] - 2026-12-25
 
 ### Added
 
@@ -24,6 +24,7 @@ All notable changes to SteadiPie are recorded here. Versions follow
   quitting the UI leaves the background service running.
 - Debian recommends `pkexec`; RPM recommends `polkit`; Arch lists `polkit` as
   an optional dependency for starting the service from the app.
+- Version bumped from 0.3.1 to 0.3.2.
 
 ## [0.3.1] - 2026-12-25
 
