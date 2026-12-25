@@ -471,8 +471,13 @@ static mw_err dot_exchange(const mw_dns *dns, const char *address,
             result = MW_ERR_IO;
             goto done;
         }
+#if OPENSSL_VERSION_NUMBER >= 0x40000000L
+    } else if (SSL_set_tlsext_host_name(ssl, dns->dot_host) != 1 ||
+               SSL_set1_dnsname(ssl, dns->dot_host) != 1) {
+#else
     } else if (SSL_set_tlsext_host_name(ssl, dns->dot_host) != 1 ||
                SSL_set1_host(ssl, dns->dot_host) != 1) {
+#endif
         result = MW_ERR_IO;
         goto done;
     }

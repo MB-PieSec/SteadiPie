@@ -87,18 +87,18 @@ cmake --build build-pkg -j
 (cd build-pkg && cpack -G DEB)
 sudo apt install ./build-pkg/steadipie_0.3.0_amd64.deb
 
-# RPM (run on Fedora/RHEL/openSUSE with rpmbuild installed)
+# RPM (Fedora/RHEL with rpmbuild installed)
 (cd build-pkg && cpack -G RPM)
 
 # Arch Linux: generated build-pkg/PKGBUILD + build-pkg/steadipie.install
 # See docs/INSTALL_TEST.md for the source tarball + makepkg flow.
 ```
 
-RPM and Arch support is included in the tree and stage-tested; actual `.rpm`
-and Arch packages must be built on their target distro (`rpmbuild` / `makepkg`)
-and validated in a disposable VM. DEB packaging includes release hygiene and
-maintainer-script checks. Full commands and the clean-VM checklist are in
-[Install and acceptance test](docs/INSTALL_TEST.md).
+RPM and Arch package generation is verified on Fedora 42 and current Arch
+Linux. Actual `.rpm` and Arch install/remove/upgrade runs still need a
+disposable VM. RPM output is `steadipie-0.3.0-1.x86_64.rpm`; Arch output is
+`steadipie-0.3.0-1-x86_64.pkg.tar.zst`. Full commands and the clean-VM
+checklist are in [Install and acceptance test](docs/INSTALL_TEST.md).
 
 ### What gets installed
 

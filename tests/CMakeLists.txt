@@ -28,7 +28,7 @@ set_target_properties(mw_test_durability_preload PROPERTIES
 target_compile_options(mw_test_durability_preload PRIVATE
     -Wall -Wextra -Wpedantic -Werror
     -Wformat=2 -Wno-format-nonliteral -Wundef -Wstrict-prototypes
-    -fPIC -fstack-protector-strong -D_FORTIFY_SOURCE=2)
+    -fPIC -fstack-protector-strong ${MW_FORTIFY_SOURCE_FLAG})
 target_link_options(mw_test_durability_preload PRIVATE -Wl,-z,relro -Wl,-z,now)
 target_link_libraries(mw_test_durability_preload PRIVATE ${CMAKE_DL_LIBS})
 
@@ -207,7 +207,7 @@ set_target_properties(mw_test_fail_dir_fsync PROPERTIES
 target_compile_options(mw_test_fail_dir_fsync PRIVATE
     -Wall -Wextra -Wpedantic -Werror
     -Wformat=2 -Wno-format-nonliteral -Wundef -Wstrict-prototypes
-    -fPIC -fstack-protector-strong -D_FORTIFY_SOURCE=2)
+    -fPIC -fstack-protector-strong ${MW_FORTIFY_SOURCE_FLAG})
 target_link_options(mw_test_fail_dir_fsync PRIVATE -Wl,-z,relro -Wl,-z,now)
 target_link_libraries(mw_test_fail_dir_fsync PRIVATE ${CMAKE_DL_LIBS})
 

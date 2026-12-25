@@ -14,6 +14,17 @@ All notable changes to SteadiPie are recorded here. Versions follow
 - Updated the sidebar wordmark gradient to the logo's cyan-to-green palette so
   the product name matches the mark beside it.
 
+### Fixed
+
+- RPM and Arch package builds now work on current distros: CUI is compiled
+  position-independent for PIE links, `_FORTIFY_SOURCE` is not redefined when
+  the toolchain already supplies a hardened value, and DoT hostname
+  verification uses `SSL_set1_dnsname` on OpenSSL 4.
+- RPM packages are non-relocatable (no partial-relocation warning) and still
+  emit Recommends on CMake < 4.1 via `CPACK_RPM_SPEC_MORE_DEFINE`.
+- Arch PKGBUILD declares its `gawk` runtime dependency and disables the
+  automatic debug split package.
+
 ## [0.3.0] - 2026-12-25
 
 ### Changed

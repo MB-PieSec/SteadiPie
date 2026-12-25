@@ -54,10 +54,10 @@ host firewall, DNS/timezone and systemd state.
 The same `build-pkg` configure (`-DCMAKE_INSTALL_PREFIX=/usr`) generates the
 CPack RPM metadata and the POSIX-sh scriptlets `postinstall`, `preuninstall`
 and `postuninstall` in `build-pkg/`. Building the `.rpm` needs `rpmbuild`
-(Fedora/RHEL: `sudo dnf install rpm-build`; openSUSE package names differ) and
-was **not run on this Debian host**: `rpmbuild`/`rpm` are absent here, so the
-packaging test statically checks the metadata, conffile list and scriptlets
-and skips the actual RPM build. On an RPM-distro VM:
+(Fedora/RHEL: `sudo dnf install rpm-build`; openSUSE package names differ).
+This Debian host lacks `rpmbuild`, so its packaging test statically checks the
+metadata, conffile list and scriptlets and skips the actual RPM build. On an
+RPM-distro VM:
 
 ```bash
 (cd build-pkg && cpack -G RPM)
@@ -82,7 +82,9 @@ sudo dnf remove steadipie
   `nftables`, `systemd`. Recommends: `ca-certificates`, `logrotate`,
   `(systemd-resolved or NetworkManager)` (valid RPM rich dependency; needs
   CMake >= 4.1 for `CPACK_RPM_PACKAGE_RECOMMENDS`, supported by the local
-  CMake 4.5.1; older `rpmbuild` without `Recommends` warns and ignores it).
+  CMake 4.5.1; on older CMake such as Fedora 42's 3.31 the same value is emitted
+  through `CPACK_RPM_SPEC_MORE_DEFINE`, so `rpm -qp --recommends` still lists
+  it; an older `rpmbuild` without `Recommends` warns and ignores it).
   For openSUSE and other RPM distros with different package names, override
   at configure time; include an awk provider such as `gawk` in the Requires
   override:
@@ -91,6 +93,10 @@ sudo dnf remove steadipie
   Chrome/Chromium native messaging manifests) are marked
   `%config(noreplace)` via `CPACK_RPM_USER_FILELIST` /
   `CPACK_RPM_RUNTIME_USER_FILELIST`.
+- Verified package generation: the tree was built in a clean Fedora 42
+  x86_64 container with `rpm-build` (`steadipie-0.3.0-1.x86_64.rpm`), and
+  `rpm -qpi`, `--requires`, `--recommends`, `--scripts` and `--configfiles`
+  matched the metadata above. The package is non-relocatable (fixed `/usr`).
 - Scriptlets: `%post` ensures `/etc/steadipie` is a real root-owned 0755
   directory, safely adds `SUDO_USER`/`PKEXEC_UID` to `users.conf`, and on
   fresh install (`$1 = 1`) runs `systemctl daemon-reload`, enable and start;
@@ -108,9 +114,8 @@ The build directory also contains configured `PKGBUILD` and
 only). It expects a source tarball `steadipie-<pkgver>.tar.gz` with top-level
 directory `steadipie-<pkgver>`, and needs an Arch machine with `base-devel`,
 `cmake`, `git` and network access for CUI's FetchContent (runtime deps are in
-`depends`). This was **not run on this Debian host** (`makepkg` is absent;
-the packaging test only checks the generated files and shell syntax). On an
-Arch VM, from the repo root:
+`depends`). This host's packaging test only checks the generated files and
+shell syntax because `makepkg` is absent. On an Arch VM, from the repo root:
 
 ```bash
 mkdir -p /tmp/archbuild
@@ -129,22 +134,26 @@ steadipiectl status
   version, `pkgrel=1`, `arch=('x86_64' 'aarch64')`, GitHub URL, license from
   `MW_PACKAGE_LICENSE` (default `GPL-3.0-or-later`),
   `depends=('curl' 'openssl' 'libsodium' 'libmaxminddb' 'libx11' 'nftables'
-  'systemd' 'ca-certificates' 'logrotate')`, `makedepends=('cmake' 'git')`,
-  `install=steadipie.install`, `sha256sums=('SKIP')`, and `backup` listing the
-  same four config files without a leading slash (so pacman preserves edits
-  and writes `.pacnew`). `build()` configures CMake with
+  'systemd' 'ca-certificates' 'logrotate' 'gawk')`, `makedepends=('cmake'
+  'git')`, `install=steadipie.install`, `options=('!debug')` (one package, no
+  debug split), `sha256sums=('SKIP')`, and `backup` listing the same four
+  config files without a leading slash (so pacman preserves edits and writes
+  `.pacnew`). `build()` configures CMake with
   `-DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr` and builds;
   `package()` runs `DESTDIR="$pkgdir" cmake --install build --prefix /usr
   --component Runtime` so CUI's build-only install rules stay out of the
   package.
+- Verified package generation on current Arch Linux x86_64 (`makepkg` 7.1.0):
+  it produced `steadipie-0.3.0-1-x86_64.pkg.tar.zst`; `pacman -Qip`, `.PKGINFO`
+  and the archive listing matched the dependencies, backup files, install
+  script and Runtime files above.
 - `steadipie.install` provides `post_install` (safe users.conf setup,
   daemon-reload, enable/start), `post_upgrade` (safe setup, reload +
   try-restart active only), `pre_remove` (stop, disarm, dns-restore,
   tz-restore, disable) and `post_remove` (daemon-reload only; `/var/lib`,
   `/etc` and logs kept).
 - Actual RPM and Arch package installs/removals/upgrades still need a
-  disposable Fedora/RHEL and Arch VM run; they were not performed on this
-  Debian host.
+  disposable Fedora/RHEL and Arch VM run; they were not installed here.
 
 ## Clean-VM acceptance checklist (D10)
 

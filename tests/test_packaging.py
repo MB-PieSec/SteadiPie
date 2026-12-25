@@ -735,6 +735,20 @@ def main():
         r'set\(MW_PACKAGE_LICENSE\s+"GPL-3\.0-or-later"\s+CACHE\s+STRING',
         cmake_text) is not None,
           "CMakeLists.txt must default MW_PACKAGE_LICENSE to GPL-3.0-or-later")
+    check("POSITION_INDEPENDENT_CODE ON" in cmake_text,
+          "CUI static library must be position-independent for PIE links "
+          "on Fedora/Arch toolchains")
+    tests_cmake = (repo / "tests" / "CMakeLists.txt").read_text()
+    check("MW_FORTIFY_SOURCE_FLAG" in cmake_text and
+          "MW_FORTIFY_SOURCE_FLAG" in tests_cmake and
+          "check_c_source_compiles" in cmake_text and
+          "MW_FORTIFY_SOURCE_2_COMPILES" in cmake_text,
+          "CMake must detect existing _FORTIFY_SOURCE instead of redefining it")
+    dns_src = (repo / "src" / "net" / "dns.c").read_text()
+    check("SSL_set1_dnsname" in dns_src and "0x40000000L" in dns_src and
+          "SSL_set1_host" in dns_src,
+          "DoT hostname verification must support OpenSSL 4 while retaining "
+          "the OpenSSL 3 API")
     license_path = repo / "LICENSE"
     check(license_path.exists(), "LICENSE file missing")
     if license_path.exists():
@@ -772,6 +786,16 @@ def main():
     check(cpack_var(cpack, "CPACK_RPM_COMPONENT_INSTALL") == "ON" and
           cpack_var(cpack, "CPACK_RPM_MAIN_COMPONENT") == "Runtime",
           "CPack RPM must package only the Runtime component unsuffixed")
+    check((cpack_var(cpack, "CPACK_PACKAGE_RELOCATABLE") or "").upper() in
+          ("OFF", "FALSE", "0") and
+          (cpack_var(cpack, "CPACK_RPM_PACKAGE_RELOCATABLE") or "").upper() in
+          ("OFF", "FALSE", "0"),
+          "CPack RPM package must not be relocatable (fixed /usr prefix)")
+    check("CPACK_RPM_PACKAGE_RECOMMENDS" in cmake_text and
+          "if(CMAKE_VERSION VERSION_LESS 4.1)" in cmake_text and
+          "CPACK_RPM_SPEC_MORE_DEFINE" in cmake_text,
+          "CMakeLists.txt must fall back to CPACK_RPM_SPEC_MORE_DEFINE for "
+          "Recommends on CMake < 4.1")
 
     default_rpm_requires = ", ".join(sorted((
         "gawk", "libcurl", "openssl-libs", "libsodium", "libmaxminddb",
@@ -1022,6 +1046,7 @@ def main():
                  f"license=('{license_value}')",
                  "makedepends=('cmake' 'git')",
                  f"install={product_slug}.install",
+                 "options=('!debug')",
                  'source=("$pkgname-$pkgver.tar.gz")',
                  "sha256sums=('SKIP')"):
         check(re.search(rf"^{re.escape(line)}$", pkg_text, re.M) is not None,
@@ -1031,7 +1056,8 @@ def main():
     dep_m = re.search(r"^depends=\((.*)\)$", pkg_text, re.M)
     depends = dep_m.group(1) if dep_m else ""
     for dep in ("curl", "openssl", "libsodium", "libmaxminddb", "libx11",
-                "nftables", "systemd", "ca-certificates", "logrotate"):
+                "nftables", "systemd", "ca-certificates", "logrotate",
+                "gawk"):
         check(f"'{dep}'" in depends,
               f"PKGBUILD depends must include {dep}")
     backup_m = re.search(r"^backup=\((.*)\)$", pkg_text, re.M)

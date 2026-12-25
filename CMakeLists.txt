@@ -61,12 +61,27 @@ set_property(CACHE MW_SANITIZER PROPERTY STRINGS address thread none)
 # E3 evaluated -Wshadow (87 hits, many pre-existing/UI) and -Wconversion
 # (widespread including sign-conversion) as not yet practical; the listed
 # extra warnings are clean across our targets and tests.
+include(CheckCSourceCompiles)
+set(_mw_saved_required_flags "${CMAKE_REQUIRED_FLAGS}")
+set(CMAKE_REQUIRED_FLAGS
+    "${CMAKE_REQUIRED_FLAGS} -O2 -Werror -D_FORTIFY_SOURCE=2")
+check_c_source_compiles("int main(void) { return 0; }"
+                        MW_FORTIFY_SOURCE_2_COMPILES)
+set(CMAKE_REQUIRED_FLAGS "${_mw_saved_required_flags}")
+if(MW_FORTIFY_SOURCE_2_COMPILES)
+    set(MW_FORTIFY_SOURCE_FLAG "-D_FORTIFY_SOURCE=2")
+else()
+    # The toolchain/build flags already define _FORTIFY_SOURCE (Arch GCC
+    # with -Wp,-D_FORTIFY_SOURCE=3); do not downgrade or redefine it.
+    set(MW_FORTIFY_SOURCE_FLAG "")
+endif()
+
 add_library(mw_hardening INTERFACE)
 target_compile_options(mw_hardening INTERFACE
     -Wall -Wextra -Wpedantic -Werror
     -Wformat=2 -Wno-format-nonliteral -Wundef -Wstrict-prototypes
     -fstack-protector-strong
-    -D_FORTIFY_SOURCE=2
+    ${MW_FORTIFY_SOURCE_FLAG}
     -fPIE
 )
 target_link_options(mw_hardening INTERFACE -pie -Wl,-z,relro -Wl,-z,now)
@@ -168,7 +183,8 @@ FetchContent_Declare(cui
     GIT_TAG v1.5.0
 )
 FetchContent_MakeAvailable(cui)
-set_target_properties(cui PROPERTIES C_EXTENSIONS ON)
+set_target_properties(cui PROPERTIES C_EXTENSIONS ON
+                                      POSITION_INDEPENDENT_CODE ON)
 
 # Windows (M12.1-M12.3): the CUI window, the WFP firewall backend plus its
 # safety tool, and the service with named-pipe IPC and the timezone backend.
@@ -784,7 +800,15 @@ set(CPACK_RPM_PACKAGE_GROUP "Applications/System")
 set(CPACK_RPM_PACKAGE_LICENSE "${MW_PACKAGE_LICENSE}")
 set(CPACK_RPM_PACKAGE_REQUIRES "${MW_RPM_PACKAGE_REQUIRES}")
 set(CPACK_RPM_PACKAGE_RECOMMENDS "${MW_RPM_PACKAGE_RECOMMENDS}")
+# CMake < 4.1 ignores CPACK_RPM_PACKAGE_RECOMMENDS; emit the tag via the
+# generic spec hook so Fedora 42's CMake 3.31 still carries Recommends.
+if(CMAKE_VERSION VERSION_LESS 4.1)
+    set(CPACK_RPM_SPEC_MORE_DEFINE
+        "Recommends: ${CPACK_RPM_PACKAGE_RECOMMENDS}")
+endif()
 set(CPACK_RPM_FILE_NAME "RPM-DEFAULT")
+set(CPACK_PACKAGE_RELOCATABLE OFF)
+set(CPACK_RPM_PACKAGE_RELOCATABLE OFF)
 set(CPACK_RPM_POST_INSTALL_SCRIPT_FILE "${CMAKE_BINARY_DIR}/postinstall")
 set(CPACK_RPM_PRE_UNINSTALL_SCRIPT_FILE "${CMAKE_BINARY_DIR}/preuninstall")
 set(CPACK_RPM_POST_UNINSTALL_SCRIPT_FILE "${CMAKE_BINARY_DIR}/postuninstall")
