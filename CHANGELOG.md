@@ -19,6 +19,10 @@ All notable changes to SteadiPie are recorded here. Versions follow
   compact passed/skipped lists, its own Test options strip for the kill-switch
   drill, and a cleaner empty/error/loading state.
 - Added the `leak-pass` demo/screenshot state and extended the Leak UI test.
+- Tidied the Profiles tab: Add profile and Apply moved to the header above the
+  list, profile cards gained a section divider and quieter timezone hint,
+  empty state wrapped in a card, loading state gained a spinner, and the
+  outdated "not enforced yet" description and save toast were corrected.
 
 ## [0.2.8] - 2026-12-25
 

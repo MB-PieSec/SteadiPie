@@ -153,12 +153,20 @@ int main(void)
     frames(ui, &d, 3); /* first fetch: the loading card, no crash */
     d.profiles.checked = 1;
     frames(ui, &d, 3);
+    CHECK(cui_get_rect(ui, cui_make_id(ui, "profiles-empty")).h > 0);
 
     click(ui, &d, text.profiles_add, 0);
     CHECK(d.profiles.set.count == 1);
     click(ui, &d, text.profiles_add, 0);
     CHECK(d.profiles.set.count == 2);
     CHECK(strcmp(d.profiles.set.items[1].name, "profile2") == 0);
+
+    /* Header actions stay above a long profile list. */
+    frames(ui, &d, 3);
+    CHECK(cui_get_rect(ui, cui_make_id(ui, text.profiles_save)).y <
+          cui_get_rect(ui, cui_make_id(ui, "profile-0")).y);
+    CHECK(cui_get_rect(ui, cui_make_id(ui, text.profiles_add)).y <
+          cui_get_rect(ui, cui_make_id(ui, "profile-0")).y);
 
     /* Adding marks the form dirty and gives each card its own stable id. */
     CHECK(d.profiles.dirty == 1);

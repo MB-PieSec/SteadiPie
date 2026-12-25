@@ -279,12 +279,14 @@ static void profiles_loading(cui_ctx *ui)
     cui_card(ui, .id = "profiles-loading", .pad = MW_UI_SPACE_4,
              .gap = MW_UI_SPACE_3, .width = CUI_FILL) {
         cui_skeleton_group(ui, .dither = true) {
-            cui_skeleton(ui, CUI_PCT(30), 20);
+            cui_skeleton(ui, CUI_PCT(24), 20);
             cui_skeleton(ui, CUI_FILL, 12);
-            cui_skeleton(ui, CUI_FILL, 36);
-            cui_skeleton(ui, CUI_FILL, 36);
+            cui_skeleton(ui, CUI_PCT(55), 12);
         }
-        cui_secondary(ui, text.loading);
+        cui_row(ui, .gap = MW_UI_SPACE_2, .align = CUI_ALIGN_CENTER) {
+            cui_spinner(ui, 16, .style = CUI_SPINNER_COMET);
+            cui_secondary(ui, text.loading);
+        }
     }
 }
 
@@ -352,24 +354,35 @@ void draw_profiles(cui_ctx *ui, const char *socket_path,
     const char *tz_items[] = { text.tz_follow_ip, text.tz_system,
                                text.tz_custom };
     size_t delete_at = SIZE_MAX; /* SIZE_MAX means "none" */
+    int save_clicked = 0;
     size_t i;
 
     locale_choices_load();
     cui_column(ui, .pad = MW_UI_SPACE_5, .gap = MW_UI_SPACE_3,
                .width = CUI_FILL) {
         cui_row(ui, .width = CUI_FILL, .gap = MW_UI_SPACE_3,
-                .align = CUI_ALIGN_CENTER) {
+                .align = CUI_ALIGN_CENTER, .wrap = true) {
             cui_heading(ui, text.profiles, 2);
             if (profiles->dirty)
                 cui_badge(ui, text.unsaved, .tone = CUI_TONE_WARNING);
             cui_spacer(ui);
-            if (profiles->ok && profiles->set.count > 0) {
-                bool can_add = profiles->set.count < MW_PROFILE_MAX;
+            if (profiles->checked && profiles->ok) {
+                if (profiles->set.count > 0) {
+                    bool can_add = profiles->set.count < MW_PROFILE_MAX;
 
-                if (cui_button(ui, text.profiles_add,
-                               .variant = CUI_BUTTON_SECONDARY,
-                               .disabled = !can_add))
-                    profiles_add(profiles);
+                    if (cui_button(ui, text.profiles_add,
+                                   .variant = CUI_BUTTON_SECONDARY,
+                                   .disabled = !can_add))
+                        profiles_add(profiles);
+                }
+                /* Keep Apply reachable above a long profile list, including
+                 * after deleting the last profile (dirty with zero rows). */
+                if (profiles->set.count > 0 || profiles->dirty) {
+                    if (cui_button(ui, text.profiles_save,
+                                   .variant = CUI_BUTTON_PRIMARY,
+                                   .disabled = !profiles->dirty))
+                        save_clicked = 1;
+                }
             }
         }
         cui_secondary(ui, text.profiles_description);
@@ -380,11 +393,19 @@ void draw_profiles(cui_ctx *ui, const char *socket_path,
             cui_alert(ui, text.profiles_unavailable,
                       .tone = CUI_TONE_DANGER);
         } else {
-            if (profiles->set.count == 0 &&
-                cui_empty_state(ui, text.profiles_empty,
-                                .icon = CUI_ICON_USERS,
-                                .action = text.profiles_add))
-                profiles_add(profiles);
+            if (profiles->notice)
+                cui_alert(ui, profiles->notice,
+                          .tone = profiles->notice_tone);
+
+            if (profiles->set.count == 0) {
+                cui_card(ui, .id = "profiles-empty",
+                         .pad = MW_UI_SPACE_4, .width = CUI_FILL) {
+                    if (cui_empty_state(ui, text.profiles_empty,
+                                        .icon = CUI_ICON_USERS,
+                                        .action = text.profiles_add))
+                        profiles_add(profiles);
+                }
+            }
 
             for (i = 0; i < profiles->set.count; i++) {
                 mw_profile *p = &profiles->set.items[i];
@@ -450,6 +471,7 @@ void draw_profiles(cui_ctx *ui, const char *socket_path,
                             }
                         }
                     }
+                    cui_separator(ui);
                     cui_label(ui, text.profile_tz_mode);
                     (void)snprintf(id, sizeof id, "p%u_mode", rid);
                     if (cui_segmented(ui, id, tz_items, 3, &mode,
@@ -457,7 +479,7 @@ void draw_profiles(cui_ctx *ui, const char *socket_path,
                         p->tz_mode = (mw_tz_mode)mode;
                         profiles->dirty = 1;
                     }
-                    cui_secondary(ui, text.profile_tz_hint);
+                    cui_muted(ui, text.profile_tz_hint);
                     if (p->tz_mode == MW_TZ_CUSTOM) {
                         (void)snprintf(id, sizeof id, "p%u_tz", rid);
                         if (cui_input(ui, id, p->tz, sizeof p->tz,
@@ -468,29 +490,18 @@ void draw_profiles(cui_ctx *ui, const char *socket_path,
                     }
                 }
             }
+        }
+    }
 
-            if (profiles->notice)
-                cui_alert(ui, profiles->notice,
-                          .tone = profiles->notice_tone);
-            /* No Apply on an empty page, but keep it after deleting the last
-             * profile: that change still needs saving. */
-            if (profiles->set.count > 0 || profiles->dirty) {
-                cui_row(ui, .justify = CUI_JUSTIFY_END) {
-                    if (cui_button(ui, text.profiles_save,
-                                   .variant = CUI_BUTTON_PRIMARY,
-                                   .disabled = !profiles->dirty)) {
-                        mw_profile_set snapshot = profiles->set;
+    if (save_clicked) {
+        mw_profile_set snapshot = profiles->set;
 
-                        if (!ui_action_submit(ui, dashboard, socket_path,
-                                              profiles_save_worker,
-                                              &snapshot, sizeof snapshot,
-                                              profiles_save_done)) {
-                            profiles->notice = text.profiles_unavailable;
-                            profiles->notice_tone = CUI_TONE_DANGER;
-                        }
-                    }
-                }
-            }
+        profiles->notice = NULL;
+        if (!ui_action_submit(ui, dashboard, socket_path, profiles_save_worker,
+                              &snapshot, sizeof snapshot,
+                              profiles_save_done)) {
+            profiles->notice = text.profiles_unavailable;
+            profiles->notice_tone = CUI_TONE_DANGER;
         }
     }
 
