@@ -20,12 +20,15 @@ directions. The host:
 - forwards valid messages byte for byte to the daemon over the usual IPC
   (one connection per message, like the launcher), checks the reply carries
   the same `id`, and frames the daemon's reply back unchanged;
-- refuses any `cmd` other than the five the extension sends
+- refuses any `cmd` other than the six the extension sends
   (`browser-context`, `site-visit`, `site-action`, `browser-status`,
-  `site-mismatches`) with a framed `command not allowed` error
+  `site-mismatches`, `rules`) with a framed `command not allowed` error
   (`code:"command_not_allowed"`), without opening a daemon connection.
   `site-mismatches` is a read-only state poll; it lets the interstitial page
   notice a resolution made in the desktop app through the same host.
+  `browser-status` feeds the extension's toolbar popup and badge; `rules` is
+  the read-only rule list shown on its Sites tab. Write commands stay off the
+  allow-list.
 - answers `daemon unreachable` / `daemon did not answer` /
   `bad daemon reply` with `code:"daemon_unreachable"` /
   `"daemon_no_answer"` / `"bad_reply"` as framed errors instead of hanging
@@ -35,7 +38,7 @@ directions. The host:
 The daemon re-validates everything it receives and authenticates the
 peer uid against its allow-list (`--users`, default
 `/etc/<slug>/users.conf`; root always allowed) before parsing, so this
-relay grants a hostile or confused extension only those five commands,
+relay grants a hostile or confused extension only those six commands,
 only from an authorized uid. Diagnostics go to stderr only — stdout is the
 protocol channel.
 
@@ -92,7 +95,8 @@ talking to the wrong host.
   profile/timezone/locale/coordinates), since M10.4 `site-visit` reports,
   `site-action` interstitial buttons and the read-only `site-mismatches`
   state poll that keeps an open interstitial tab in sync with desktop
-  actions.
+  actions, and since the toolbar popup for `browser-status` identity/status
+  and the read-only `rules` list.
 - Messages are limited to the daemon parser's flat shape (≤18 members,
   string/uint values); nested payloads need a different encoding.
 - The extension (M10.2+) is the host's only client; the browser-protection

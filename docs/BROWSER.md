@@ -12,6 +12,17 @@ steadipie-run [--browser firefox|chromium] [--browser-root PATH] <profile> -- [e
 | Hardened profile | Dedicated per-profile browser directory with preset prefs/flags, launched through the Tier 2 launcher (profile `TZ`/`LANG`, cgroup group, optional netns) | M10.5 |
 | Both | Hardened launch with the extension loaded in that profile | your choice |
 
+The extension's toolbar popup (`popup.html`) has three read-only tabs. Main
+shows the daemon state, browser protection mode, live WebRTC policy state and
+current identity (location, public IP, matching profile). Sites shows the
+read-only rule list and any pending site-mismatch warning. Details shows
+connection, location, timezone/locale, WebRTC, overridden APIs, daemon
+version, last contact and activity counters. Mode, profiles and rules stay in
+the desktop app's Browser/Library screens. The popup adds no permissions and
+uses the extended `browser-status` reply plus the read-only `rules` command;
+the toolbar badge stays quiet while active and shows `OFF` or `!` when
+protection is off or the daemon is unreachable.
+
 ## Hardened profile launch (M10.5)
 
 ```

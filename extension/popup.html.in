@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>@MW_PRODUCT_NAME@</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <main class="panel" id="app" aria-busy="false">
+    <header class="brand">
+      <picture class="brand-mark">
+        <source media="(prefers-color-scheme: light)" srcset="logo-mark-dark.svg">
+        <img src="logo-mark-light.svg" alt="" width="28" height="28">
+      </picture>
+      <h1 class="brand-name">@MW_PRODUCT_NAME@</h1>
+      <span class="status-chip" id="header-state" data-tone="muted">Checking</span>
+    </header>
+
+    <nav class="tabs" role="tablist" aria-label="Extension sections">
+      <button class="tab" id="tab-main" role="tab" type="button"
+              aria-selected="true" aria-controls="panel-main" tabindex="0">Main</button>
+      <button class="tab" id="tab-sites" role="tab" type="button"
+              aria-selected="false" aria-controls="panel-sites" tabindex="-1">Sites</button>
+      <button class="tab" id="tab-details" role="tab" type="button"
+              aria-selected="false" aria-controls="panel-details" tabindex="-1">Details</button>
+    </nav>
+
+    <div class="content" id="content">
+      <section class="tab-panel" id="panel-main" role="tabpanel"
+               aria-labelledby="tab-main">
+        <section class="state" id="state" data-tone="muted" role="status"
+                 aria-live="polite" aria-atomic="true">
+          <span class="state-rail" aria-hidden="true"></span>
+          <div class="state-body">
+            <p class="state-title" id="state-title">Checking connection</p>
+            <p class="state-detail" id="state-detail">Contacting the local daemon through the native host</p>
+          </div>
+        </section>
+
+        <div class="group">
+          <h2 class="group-label">Protection</h2>
+          <div class="card">
+            <div class="row">
+              <span class="row-label">Browser protection</span>
+              <span class="row-value" id="m-mode">—</span>
+            </div>
+            <div class="row">
+              <span class="row-label">WebRTC policy</span>
+              <span class="row-value" id="m-webrtc">—</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="group">
+          <h2 class="group-label">Current identity</h2>
+          <div class="card">
+            <div class="row">
+              <span class="row-label">Location</span>
+              <span class="row-value" id="m-location">—</span>
+            </div>
+            <div class="row">
+              <span class="row-label">Public IP</span>
+              <span class="row-value mono" id="m-ip">—</span>
+            </div>
+            <div class="row">
+              <span class="row-label">Profile</span>
+              <span class="row-value" id="m-profile">—</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="tab-panel" id="panel-sites" role="tabpanel"
+               aria-labelledby="tab-sites" hidden>
+        <div class="group">
+          <div class="group-head">
+            <h2 class="group-label">Rules</h2>
+            <span class="group-meta" id="rules-count"></span>
+          </div>
+          <div class="card">
+            <ul class="rule-list" id="rule-list"></ul>
+            <p class="empty" id="rules-empty">Open this tab to load rules</p>
+          </div>
+        </div>
+
+        <div class="group">
+          <h2 class="group-label">Pending site warning</h2>
+          <div class="card warning" id="warning-card" hidden>
+            <div class="warning-main">
+              <p class="warning-site" id="w-site"></p>
+              <p class="warning-detail" id="w-detail">Remembered address differs from the current one</p>
+            </div>
+            <div class="warning-addresses">
+              <span class="mono" id="w-seen"></span>
+              <span class="warning-arrow" aria-hidden="true">→</span>
+              <span class="mono" id="w-now"></span>
+            </div>
+          </div>
+          <p class="empty" id="warning-empty">Open this tab to check pending warnings</p>
+        </div>
+      </section>
+
+      <section class="tab-panel" id="panel-details" role="tabpanel"
+               aria-labelledby="tab-details" hidden>
+        <div class="group">
+          <div class="group-head">
+            <h2 class="group-label">Activity since daemon start</h2>
+            <span class="group-meta" id="last-seen">Contact pending</span>
+          </div>
+          <div class="stats">
+            <div class="stat">
+              <span class="stat-value" id="contexts">—</span>
+              <span class="stat-label">Page contexts</span>
+            </div>
+            <div class="stat">
+              <span class="stat-value" id="visits">—</span>
+              <span class="stat-label">Site visits</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="group">
+          <h2 class="group-label">Connection</h2>
+          <div class="card">
+            <div class="row">
+              <span class="row-label">Public IP</span>
+              <span class="row-value mono" id="d-ip">—</span>
+            </div>
+            <div class="row">
+              <span class="row-label">Family</span>
+              <span class="row-value" id="d-family">—</span>
+            </div>
+            <div class="row">
+              <span class="row-label">Tunnel interface</span>
+              <span class="row-value" id="d-tunnel">—</span>
+            </div>
+            <div class="row">
+              <span class="row-label">Profile</span>
+              <span class="row-value" id="d-profile">—</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="group">
+          <h2 class="group-label">Location</h2>
+          <div class="card">
+            <div class="row">
+              <span class="row-label">Place</span>
+              <span class="row-value" id="d-location">—</span>
+            </div>
+            <div class="row">
+              <span class="row-label">Coordinates</span>
+              <span class="row-value mono" id="d-coords">—</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="group">
+          <h2 class="group-label">Time and language</h2>
+          <div class="card">
+            <div class="row">
+              <span class="row-label">Timezone</span>
+              <span class="row-value" id="d-tz">—</span>
+            </div>
+            <div class="row">
+              <span class="row-label">Timezone mode</span>
+              <span class="row-value" id="d-tz-mode">—</span>
+            </div>
+            <div class="row">
+              <span class="row-label">Locale</span>
+              <span class="row-value" id="d-locale">—</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="group">
+          <h2 class="group-label">WebRTC protection</h2>
+          <div class="card">
+            <div class="row">
+              <span class="row-label">Policy</span>
+              <span class="row-value" id="d-webrtc">—</span>
+            </div>
+            <p class="detail-note" id="d-webrtc-detail"></p>
+          </div>
+        </div>
+
+        <div class="group">
+          <h2 class="group-label">Overridden APIs</h2>
+          <div class="card">
+            <div class="row">
+              <span class="row-label">State</span>
+              <span class="row-value" id="d-apis">—</span>
+            </div>
+            <p class="detail-note" id="d-apis-detail"></p>
+          </div>
+        </div>
+
+        <div class="group">
+          <h2 class="group-label">Daemon</h2>
+          <div class="card">
+            <div class="row">
+              <span class="row-label">Extension version</span>
+              <span class="row-value mono" id="d-ext-version">—</span>
+            </div>
+            <div class="row">
+              <span class="row-label">Daemon version</span>
+              <span class="row-value mono" id="d-daemon-version">—</span>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <footer class="foot">
+      <span class="foot-note">Set mode in the desktop app</span>
+      <button class="refresh" id="refresh" type="button">Refresh</button>
+    </footer>
+  </main>
+  <script src="popup.js"></script>
+</body>
+</html>

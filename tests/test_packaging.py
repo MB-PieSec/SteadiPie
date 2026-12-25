@@ -14,6 +14,7 @@ import pathlib
 import re
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -218,6 +219,7 @@ def main():
     extension_sources = (
         "background.js.in", "content.js.in", "interstitial.html.in",
         "interstitial.js", "overrides.js", "README.md",
+        "popup.html.in", "popup.css", "popup.js",
         "manifest.chromium.json.in", "manifest.firefox.json.in",
     )
     for rel in extension_sources:
@@ -241,6 +243,17 @@ def main():
                       f"packaging/desktop/{rel} hardcodes the product name/slug")
                 check("@MW_PRODUCT_NAME@" in text,
                       f"packaging/desktop/{rel} missing branding placeholder")
+    for size in (16, 32, 48, 128):
+        icon = repo / "extension" / "icons" / f"icon{size}.png"
+        check(icon.exists(), f"extension icon missing: {icon}")
+        if icon.exists():
+            data = icon.read_bytes()
+            check(data[:8] == b"\x89PNG\r\n\x1a\n",
+                  f"extension/icons/icon{size}.png must be a PNG")
+            if len(data) >= 24:
+                w, h = struct.unpack(">II", data[16:24])
+                check((w, h) == (size, size),
+                      f"extension/icons/icon{size}.png is {w}x{h}")
     for browser in ("chromium", "firefox"):
         for rel, needle in (
                 ("content.js", f"{product_slug}: "),
@@ -248,6 +261,8 @@ def main():
                  f"<title>Blocked — {product_name}</title>"),
                 ("interstitial.html", 'srcset="logo-mark-dark.svg"'),
                 ("interstitial.html", 'src="logo-mark-light.svg"'),
+                ("popup.html", f"<title>{product_name}</title>"),
+                ("popup.html", f'<h1 class="brand-name">{product_name}</h1>'),
                 ("background.js", f"{product_slug}: ")):
             gen = build / "extension" / browser / rel
             check(gen.exists(), f"generated {browser}/{rel} missing: {gen}")
@@ -267,6 +282,30 @@ def main():
                 if product_name:
                     check(product_name in text and "@MW_PRODUCT" not in text,
                           f"generated {browser}/{rel} missing substituted brand")
+        manifest_path = build / "extension" / browser / "manifest.json"
+        check(manifest_path.exists(),
+              f"generated {browser} manifest missing: {manifest_path}")
+        if manifest_path.exists():
+            m = json.loads(manifest_path.read_text())
+            icons = m.get("icons", {})
+            action = m.get("action", {})
+            check(action.get("default_popup") == "popup.html",
+                  f"{browser} manifest must open popup.html")
+            check(action.get("default_title") == product_name,
+                  f"{browser} manifest popup title missing product name")
+            for size, rel in (("16", "icons/icon16.png"),
+                              ("32", "icons/icon32.png"),
+                              ("48", "icons/icon48.png"),
+                              ("128", "icons/icon128.png")):
+                check(icons.get(size) == rel,
+                      f"{browser} manifest icons[{size}] != {rel}")
+                check(action.get("default_icon", {}).get(size) == rel,
+                      f"{browser} action.default_icon[{size}] != {rel}")
+                check((build / "extension" / browser / rel).exists(),
+                      f"generated {browser}/{rel} missing")
+            for rel in ("popup.html", "popup.css", "popup.js"):
+                check((build / "extension" / browser / rel).exists(),
+                      f"generated {browser}/{rel} missing")
 
     # BUG-079: the screenshot script derives the binary name from CMake;
     # verify its shell syntax and that it resolves the product-slug binary.
@@ -539,6 +578,13 @@ def main():
                 firefox_rel):
             check(suffix in listing.stdout,
                   f"deb must install {suffix}")
+        for browser in ("chromium", "firefox"):
+            for rel in ("popup.html", "popup.css", "popup.js",
+                        "icons/icon16.png", "icons/icon32.png",
+                        "icons/icon48.png", "icons/icon128.png"):
+                expected = f"share/steadipie/extension/{browser}/{rel}"
+                check(expected in listing.stdout,
+                      f"deb must install {expected}")
         check("/mozilla/native-messaging-hosts/steadipie_native_host.json"
               not in listing.stdout.replace(firefox_rel, ""),
               "deb must install only the canonical Firefox manifest path")

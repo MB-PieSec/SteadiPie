@@ -473,9 +473,34 @@ configure_file(
     extension/interstitial.js
     ${CMAKE_SOURCE_DIR}/extension/firefox/interstitial.js COPYONLY)
 
-# Minimal brand marks for the browser interstitial (the dark-tone mark is for
-# light backgrounds, the light-tone mark for dark backgrounds). The page sets
-# the brand name as text beside the mark so the wordmark stays readable.
+# Toolbar popup and icons (both browsers): generated like the rest so the
+# product name in the popup title/brand comes from the branding variables.
+foreach(_ext_dir ${CMAKE_BINARY_DIR} ${CMAKE_SOURCE_DIR})
+    foreach(_browser chromium firefox)
+        file(MAKE_DIRECTORY
+            ${_ext_dir}/extension/${_browser}/icons)
+        configure_file(
+            extension/popup.html.in
+            ${_ext_dir}/extension/${_browser}/popup.html @ONLY)
+        configure_file(
+            extension/popup.css
+            ${_ext_dir}/extension/${_browser}/popup.css COPYONLY)
+        configure_file(
+            extension/popup.js
+            ${_ext_dir}/extension/${_browser}/popup.js COPYONLY)
+        foreach(_size 16 32 48 128)
+            configure_file(
+                extension/icons/icon${_size}.png
+                ${_ext_dir}/extension/${_browser}/icons/icon${_size}.png
+                COPYONLY)
+        endforeach()
+    endforeach()
+endforeach()
+
+# Minimal brand marks for the browser interstitial and popup (the dark-tone
+# mark is for light backgrounds, the light-tone mark for dark backgrounds).
+# The page sets the brand name as text beside the mark so the wordmark stays
+# readable.
 foreach(_mark logo-mark-dark logo-mark-light)
     configure_file(
         packaging/desktop/${_mark}.svg.in

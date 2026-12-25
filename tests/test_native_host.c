@@ -280,7 +280,7 @@ int main(int argc, char **argv)
         MW_CHECK(len > 0 && reply_is(buf, len, 38, 0));
         MW_CHECK(strstr(buf, "command not allowed") != NULL);
 
-        /* Read-only state poll (site-mismatches) is on the five-command
+        /* Read-only state poll (site-mismatches) is on the six-command
          * allow-list and reaches the daemon even while history is locked. */
         MW_CHECK(send_msg(h.to_host,
                           "{\"id\":46,\"cmd\":\"site-mismatches\"}") == 0);
@@ -295,6 +295,20 @@ int main(int argc, char **argv)
             MW_CHECK(mw_json_uint(&state, "seq", &seq));
             outcome = mw_json_str(&state, "outcome");
             MW_CHECK(outcome != NULL && outcome[0] == '\0');
+        }
+
+        /* Read-only rules list for the Sites popup tab is also allow-listed. */
+        MW_CHECK(send_msg(h.to_host,
+                          "{\"id\":48,\"cmd\":\"rules\"}") == 0);
+        len = recv_msg(h.from_host, buf, sizeof buf);
+        MW_CHECK(len > 0 && reply_is(buf, len, 48, 1));
+        {
+            mw_json_obj state;
+            const char *rules;
+
+            MW_CHECK(mw_json_parse(buf, (size_t)len, &state) == MW_OK);
+            rules = mw_json_str(&state, MW_IPC_F_RULES);
+            MW_CHECK(rules != NULL && rules[0] == '\0');
         }
 
         MW_CHECK(send_msg(h.to_host,

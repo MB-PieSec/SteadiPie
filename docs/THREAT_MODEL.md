@@ -711,15 +711,20 @@ public IP. It does not change the IP; it aligns everything around it.
 
 - The native messaging host (M10.1) is the browser extension's only bridge
   to the daemon. It validates framing and JSON shape, accepts only the
-  five browser commands the extension sends (`browser-context`,
-  `site-visit`, `site-action`, `browser-status`, and the read-only
-  `site-mismatches` state poll; anything else is refused host-side),
+  six browser commands the extension sends (`browser-context`,
+  `site-visit`, `site-action`, `browser-status`, the read-only
+  `site-mismatches` state poll, and the read-only `rules` list; anything
+  else is refused host-side),
   forwards to the daemon byte for byte, and checks the reply
   id; the daemon re-validates everything and authenticates the peer uid
   (TD2), so the host adds no privilege beyond the IPC any authorized
   local client already has. The poll returns only the same newest-mismatch
   fields the extension already receives from a blocked visit, plus how that
-  mismatch was resolved, and cannot change state. Oversized frames exit
+  mismatch was resolved, and cannot change state. `browser-status` also
+  carries the read-only identity snapshot (current IP, approximate geo,
+  matching profile/timezone/locale, version) that the extension popup shows;
+  `rules` returns the configured rule list for its Sites tab. Neither adds a
+  write path. Oversized frames exit
   the host (fail closed). What this does not cover: it is
   request/response only (no daemon push events forwarded yet). The browser
   extension (M10.2+) is its only client, and the

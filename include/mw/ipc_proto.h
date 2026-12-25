@@ -311,6 +311,7 @@
 #define MW_IPC_F_TOTAL                       "total"
 #define MW_IPC_F_TUNNEL                      "tunnel"
 #define MW_IPC_F_TZ                          "tz"
+#define MW_IPC_F_TZ_MODE                     "tz_mode"
 #define MW_IPC_F_TZ_TRUTH                    "tz_truth"
 #define MW_IPC_F_UPSTREAM                    "upstream"
 #define MW_IPC_F_URL                         "url"

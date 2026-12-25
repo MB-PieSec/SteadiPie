@@ -2873,18 +2873,106 @@ static void handle_site_visit(struct daemon *d, mw_ipc_conn *conn,
     send_reply(d, conn, buf, (size_t)n);
 }
 
-/* Browser status (M10.7): the persisted mode plus memory-only extension
- * activity counters. The native host is the extension's only path here,
- * so any context/visit traffic is extension activity by construction. */
+/* Browser status (M10.7): persisted browser mode, memory-only extension
+ * activity counters, and the read-only identity snapshot the extension's
+ * popup shows (current public IP, geo, matching profile/timezone/locale).
+ * The native host is the extension's only path here; the snapshot carries
+ * no write commands and no secrets. */
 static void reply_browser_status(struct daemon *d, mw_ipc_conn *conn,
                                  uint64_t id)
 {
-    char buf[256];
-    int n = snprintf(buf, sizeof buf,
-                     "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK "\":1,\"" MW_IPC_F_MODE "\":%d,"
-                     "\"" MW_IPC_F_LAST_SEEN "\":%llu,\"" MW_IPC_F_CONTEXTS "\":%llu,\"" MW_IPC_F_VISITS "\":%llu}",
-                     (unsigned long long)id, d->browser_mode,
-                     d->ext_last_seen, d->ext_contexts, d->ext_visits);
+    char buf[2048];
+    char profile_name[MW_PROFILE_NAME_MAX];
+    char tz[MW_TZ_ID_MAX];
+    char tz_mode[16];
+    char locale[MW_PROFILE_LOCALE_MAX];
+    char lat[24];
+    char lon[24];
+    char e_version[64];
+    char e_ip[MW_IP_TEXT_MAX * 2];
+    char e_country[MW_GEO_COUNTRY_MAX * 2];
+    char e_region[MW_GEO_TEXT_MAX * 2];
+    char e_city[MW_GEO_TEXT_MAX * 2];
+    char e_timezone[MW_GEO_TEXT_MAX * 2];
+    char e_profile[MW_PROFILE_NAME_MAX * 2];
+    char e_tz[MW_TZ_ID_MAX * 2];
+    char e_tz_mode[32];
+    char e_locale[MW_PROFILE_LOCALE_MAX * 2];
+    const char *ip;
+    const char *country;
+    const char *version;
+    const mw_profile *profile;
+    int has_geo;
+    int n;
+
+    has_geo = d->geo_valid && mw_geo_has_data(&d->geo);
+    ip = (d->state.flags & MW_IPSTATE_VALID) != 0 ? d->state.ip.address : "";
+    country = has_geo ? d->geo.country : "";
+    profile = mw_profile_match(&d->profiles, ip, country);
+
+    profile_name[0] = '\0';
+    tz[0] = '\0';
+    tz_mode[0] = '\0';
+    locale[0] = '\0';
+    if (profile) {
+        (void)snprintf(profile_name, sizeof profile_name, "%s", profile->name);
+        (void)snprintf(locale, sizeof locale, "%s", profile->locale);
+        (void)snprintf(tz_mode, sizeof tz_mode, "%s",
+                       mw_tz_mode_name(profile->tz_mode));
+        if (profile->tz_mode == MW_TZ_CUSTOM)
+            (void)snprintf(tz, sizeof tz, "%s", profile->tz);
+        else if (profile->tz_mode == MW_TZ_FOLLOW_IP && d->geo_valid)
+            (void)snprintf(tz, sizeof tz, "%s", d->geo.timezone);
+    } else if (has_geo && d->geo.timezone[0]) {
+        (void)snprintf(tz, sizeof tz, "%s", d->geo.timezone);
+        (void)snprintf(tz_mode, sizeof tz_mode, "%s", "follow-ip");
+    }
+    if (tz[0] && mw_tz_validate(tz) != MW_OK)
+        tz[0] = '\0';
+
+    lat[0] = '\0';
+    lon[0] = '\0';
+    if (has_geo && d->geo.has_coords) {
+        (void)snprintf(lat, sizeof lat, "%.4f", d->geo.lat);
+        (void)snprintf(lon, sizeof lon, "%.4f", d->geo.lon);
+    }
+
+    version = mw_version();
+    json_escape(e_version, sizeof e_version, version, strlen(version));
+    json_escape(e_ip, sizeof e_ip, ip, strlen(ip));
+    json_escape(e_country, sizeof e_country, country, strlen(country));
+    json_escape(e_region, sizeof e_region, has_geo ? d->geo.region : "",
+                strlen(has_geo ? d->geo.region : ""));
+    json_escape(e_city, sizeof e_city, has_geo ? d->geo.city : "",
+                strlen(has_geo ? d->geo.city : ""));
+    json_escape(e_timezone, sizeof e_timezone,
+                has_geo ? d->geo.timezone : "",
+                strlen(has_geo ? d->geo.timezone : ""));
+    json_escape(e_profile, sizeof e_profile, profile_name,
+                strlen(profile_name));
+    json_escape(e_tz, sizeof e_tz, tz, strlen(tz));
+    json_escape(e_tz_mode, sizeof e_tz_mode, tz_mode, strlen(tz_mode));
+    json_escape(e_locale, sizeof e_locale, locale, strlen(locale));
+
+    n = snprintf(buf, sizeof buf,
+                 "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK "\":1,"
+                 "\"" MW_IPC_F_MODE "\":%d,\"" MW_IPC_F_LAST_SEEN "\":%llu,"
+                 "\"" MW_IPC_F_CONTEXTS "\":%llu,\"" MW_IPC_F_VISITS "\":%llu,"
+                 "\"" MW_IPC_F_VERSION "\":\"%s\",\"" MW_IPC_F_IP "\":\"%s\","
+                 "\"" MW_IPC_F_FAMILY "\":%d,\"" MW_IPC_F_TUNNEL "\":%d,"
+                 "\"" MW_IPC_F_COUNTRY "\":\"%s\",\"" MW_IPC_F_REGION "\":\"%s\","
+                 "\"" MW_IPC_F_CITY "\":\"%s\",\"" MW_IPC_F_TIMEZONE "\":\"%s\","
+                 "\"" MW_IPC_F_LAT "\":\"%s\",\"" MW_IPC_F_LON "\":\"%s\","
+                 "\"" MW_IPC_F_PROFILE "\":\"%s\",\"" MW_IPC_F_TZ "\":\"%s\","
+                 "\"" MW_IPC_F_TZ_MODE "\":\"%s\",\"" MW_IPC_F_LOCALE "\":\"%s\"}",
+                 (unsigned long long)id, d->browser_mode,
+                 d->ext_last_seen, d->ext_contexts, d->ext_visits,
+                 e_version, e_ip,
+                 (d->state.flags & MW_IPSTATE_VALID) != 0
+                     ? (int)d->state.ip.family : 0,
+                 d->state.tunnel ? 1 : 0,
+                 e_country, e_region, e_city, e_timezone, lat, lon,
+                 e_profile, e_tz, e_tz_mode, e_locale);
 
     if (n < 0 || (size_t)n >= sizeof buf) {
         reply_error(d, conn, id, "browser status too large");

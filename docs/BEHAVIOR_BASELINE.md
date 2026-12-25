@@ -734,7 +734,7 @@ Notation: fields are exact JSON keys. "req" = request; "rep" = reply beyond
 | --- | --- | --- | --- |
 | `browser-context` | `host` valid DNS-ish hostname (lowercased, one trailing dot stripped, <=253) | `profile`, `tz`, `locale`, `lat`, `lon`, `country`, `seed` (uint FNV-1a), `mode` 0..3 | fields are strings (`""` = no override); jitter on lat/lon ±0.030° (4dp) deterministic per profile name; `bad host` |
 | `site-visit` | `host` | `blocked` 0/1, `checked` 0/1, `seq`, `site`, `seen_ip`, `now_ip`, `seen_where`, `now_where` (empty unless blocked) | mirrors resolver checking; `bad host` |
-| `browser-status` | none | `mode` 0..3, `last_seen` epoch s, `contexts` count, `visits` count | |
+| `browser-status` | none | `mode` 0..3, `last_seen` epoch s, `contexts` count, `visits` count, `version`, `ip`, `family` 0/4/6, `tunnel` 0/1, `country`, `region`, `city`, `timezone`, `lat`, `lon`, `profile`, `tz`, `tz_mode` (`follow-ip`/`system`/`custom`/empty), `locale` | read-only identity snapshot for the extension popup; empty fields mean unavailable; mirrors `browser-context` matching and profile timezone resolution |
 | `set-browser-mode` | `mode` 0..3 | none | `invalid browser mode`; saves config |
 
 All settings-mutating commands above (`set-settings`, `set-kill-switch`,
@@ -1057,11 +1057,12 @@ Clients:
 - Launcher (`src/launcher/main.c`): `profiles` 27; `status` 1; `launch-prep`
   29.
 - Hotkey (`src/hotkey/main.c`): `panic` 38.
-- Native host: forwards the five allow-listed extension commands' payload id
+- Native host: forwards the six allow-listed extension commands' payload id
   unchanged and rejects other commands before connecting.
 - Extension (`extension/*/background.js`): `browser-context` 32; `site-visit`
   33; `site-action` 21; `browser-status` 34; `site-mismatches` 17 (read-only
-  interstitial state poll; desktop actions update the open interstitial tab).
+  interstitial state poll; desktop actions update the open interstitial tab);
+  `rules` 12 (read-only rule list for the Sites popup tab).
 - Windows GUI (`src/win/main.c`): `status` 1; `tz-status` 22; `tz-set` 23;
   `tz-restore` 24.
 - Windows service (`src/win/svc_main.c`): serves `status`, `tz-status`,

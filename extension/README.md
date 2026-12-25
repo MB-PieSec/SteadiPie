@@ -16,6 +16,31 @@ Load unpacked → pick `extension/chromium` (or the build-dir copy);
 Firefox: `about:debugging` → This Firefox → Load Temporary Add-on → pick
 `extension/firefox/manifest.json`.
 
+When iterating on templates, re-run `cmake -S . -B <build>` so the
+gitignored `extension/{chromium,firefox}/` folders are regenerated, then
+reload the unpacked extension in the browser's extensions page.
+
+## Toolbar popup
+
+The extension registers a toolbar action with the product mark (16/32/48/128
+PNG icons from `packaging/desktop/icon.svg`) and a three-tab status popup.
+The popup reads daemon status through `browser-status` (expanded with the
+current IP, geo, matching profile/timezone/locale and daemon version), reads
+the read-only `rules` list for the Sites tab, and reads live WebRTC policy
+state from the browser privacy API. It adds no permissions and cannot change
+protection mode or rules (use the desktop app for those).
+
+- **Main:** daemon state, protection mode, WebRTC policy state, current
+  location, public IP and matching profile.
+- **Sites:** read-only rules list and pending site-mismatch warning.
+- **Details:** connection, location, timezone/locale, WebRTC, overridden APIs,
+  daemon version, last contact and memory-only activity counters.
+
+States shown: loading, active (`Extension` or `Extension + hardened`),
+`Protection off`, `Hardened only`, and `Daemon unreachable`. The toolbar
+badge stays empty while protection is active, shows `OFF` when browser
+protection is off, and `!` when the daemon is unreachable.
+
 ## Native bridge and browser id
 
 The extension talks only to the native messaging host. The installed system
@@ -35,7 +60,7 @@ browser refuses the bridge).
 | Permission | Why | Since |
 |---|---|---|
 | `privacy` | Required to read/write `privacy.network.webRTCIPHandlingPolicy`. Nothing else in the privacy API is touched. | M10.2 |
-| `nativeMessaging` | Required by `runtime.connectNative` to reach the native messaging host and daemon for browser context, site visits, interstitial actions, browser status and mismatch state polling. | M10.1/M10.3 |
+| `nativeMessaging` | Required by `runtime.connectNative` to reach the native messaging host and daemon for browser context, site visits, interstitial actions, browser status/identity, read-only rules and mismatch state polling. | M10.1/M10.3 |
 | `declarativeNetRequestWithHostAccess` (Chromium only) | Sets the `Accept-Language` request header per host from the profile locale (M10.6). The plain `declarativeNetRequest` permission is **not** enough on Chromium: header-modifying rules silently never apply without the WithHostAccess variant (verified live in Brave). | M10.6 |
 | `declarativeNetRequest` (Firefox) | Firefox uses the regular declarativeNetRequest permission plus `<all_urls>` host permission for the same per-host `Accept-Language` header rules. | M10.6 |
 | Host access to all sites (`<all_urls>`) | The `document_start` content script must run on every site to fetch that site's browser context and inject overrides before page scripts. It reads only `location.hostname` and injects nothing when the daemon has no context for the host. Firefox also needs it for header-modifying declarativeNetRequest rules. | M10.3/M10.6 |

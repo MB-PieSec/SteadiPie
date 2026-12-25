@@ -3,6 +3,20 @@
 All notable changes to SteadiPie are recorded here. Versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Browser extension: added product-mark toolbar icons and a three-tab
+  read-only popup (Main, Sites, Details) showing daemon connectivity,
+  protection mode, live WebRTC policy, current IP/geo/profile, read-only
+  rules and pending site warning, timezone/locale, overridden APIs, daemon
+  version and activity counters, with a quiet toolbar badge for
+  off/unreachable states. `browser-status` now carries the read-only identity
+  snapshot, the extension may read the existing `rules` command, and both
+  manifests declare `action` and icons; no new browser permissions are
+  requested.
+
 ## [0.2.7] - 2026-12-25
 
 ### Changed

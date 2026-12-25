@@ -365,6 +365,8 @@ if(MW_NODE_EXECUTABLE)
         COMMAND ${MW_NODE_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_extension_context.js)
     add_test(NAME extension_interstitial
         COMMAND ${MW_NODE_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_extension_interstitial.js)
+    add_test(NAME extension_popup
+        COMMAND ${MW_NODE_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_extension_popup.js)
 else()
     message(STATUS "node not found: extension tests skipped")
 endif()

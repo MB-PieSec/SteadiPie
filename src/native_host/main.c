@@ -7,11 +7,11 @@
  *
  * The host is a validating relay, not a translator: a message must be one
  * flat JSON object (the daemon's own parser shape) carrying a string "cmd"
- * and a numeric "id", the cmd must be one of the five browser commands
+ * and a numeric "id", the cmd must be one of the six browser commands
  * the extension sends, and it is then forwarded to the daemon byte for
  * byte over the usual IPC, and the daemon's reply (id checked) is sent
  * back. The daemon re-validates everything and authenticates the peer
- * uid (TD2), so a hostile extension page gets only those five commands,
+ * uid (TD2), so a hostile extension page gets only those six commands,
  * only from an authorized uid. One daemon
  * connection per message, like the launcher's.
  *
@@ -222,13 +222,14 @@ int main(int argc, char **argv)
             continue;
         }
         /* Least privilege (BUG-024): the extension only ever sends these
-         * five commands; anything else is refused here, before the daemon
-         * connection is opened. */
+         * six commands; anything else is refused here, before the daemon
+         * connection is opened. `rules` is a read-only list for the Sites
+         * popup tab; mutating commands stay out of the allow-list. */
         {
             static const char *const allowed[] = {
                 MW_IPC_CMD_BROWSER_CONTEXT, MW_IPC_CMD_SITE_VISIT,
                 MW_IPC_CMD_SITE_ACTION, MW_IPC_CMD_BROWSER_STATUS,
-                MW_IPC_CMD_SITE_MISMATCHES,
+                MW_IPC_CMD_SITE_MISMATCHES, MW_IPC_CMD_RULES,
             };
             size_t ai;
             int allowed_cmd = 0;

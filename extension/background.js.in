@@ -30,9 +30,82 @@ const WEBRTC_POLICY = "disable_non_proxied_udp";
  * startup; protections default ON), 0 = off (skip WebRTC policy too). */
 let browserMode = null;
 
+/* Toolbar indicator: quiet when protection is active, one short badge when
+ * off or unreachable. The title carries the plain state for hover/screen
+ * readers. No badge is shown for hardened-only because the extension itself
+ * is not applying overrides in that mode. */
+function productName() {
+  try {
+    const manifest = api && api.runtime && api.runtime.getManifest
+      ? api.runtime.getManifest() : null;
+    if (manifest && typeof manifest.name === "string" && manifest.name)
+      return manifest.name;
+  } catch (err) { /* title fallback below */ }
+  return "";
+}
+
+function actionTitle(suffix) {
+  const name = productName();
+  return name ? name + " — " + suffix : suffix;
+}
+
+function applyActionIndicator(text, color, title) {
+  const action = api && api.action;
+  if (!action) return;
+  try {
+    if (typeof action.setBadgeText === "function") {
+      const p = action.setBadgeText({ text });
+      if (p && typeof p.catch === "function") p.catch(() => {});
+    }
+    if (typeof action.setBadgeBackgroundColor === "function") {
+      const p = action.setBadgeBackgroundColor({ color });
+      if (p && typeof p.catch === "function") p.catch(() => {});
+    }
+    if (typeof action.setTitle === "function") {
+      const p = action.setTitle({ title });
+      if (p && typeof p.catch === "function") p.catch(() => {});
+    }
+  } catch (err) {
+    console.warn("@MW_PRODUCT_SLUG@: action badge update failed", err);
+  }
+}
+
+function updateActionIndicator(reply) {
+  if (!reply || reply.ok !== 1) {
+    applyActionIndicator("!", "#b91c1c", actionTitle("Daemon unreachable"));
+    return;
+  }
+  switch (reply.mode) {
+    case 0:
+      applyActionIndicator("OFF", "#b45309",
+                           actionTitle("Browser protection off"));
+      break;
+    case 1:
+      applyActionIndicator("", "#16a34a", actionTitle("Extension active"));
+      break;
+    case 2:
+      applyActionIndicator("", "#4b5565",
+                           actionTitle("Hardened only"));
+      break;
+    case 3:
+      applyActionIndicator("", "#16a34a",
+                           actionTitle("Extension and hardened active"));
+      break;
+    default:
+      applyActionIndicator("?", "#4b5565",
+                           actionTitle("Browser status unknown"));
+  }
+}
+
+async function fetchBrowserStatus() {
+  const reply = await fetchNative({ id: 34, cmd: "browser-status" });
+  updateActionIndicator(reply);
+  return reply;
+}
+
 async function refreshBrowserMode() {
   try {
-    const reply = await fetchNative({ id: 34, cmd: "browser-status" });
+    const reply = await fetchBrowserStatus();
     if (reply && reply.ok === 1 && typeof reply.mode === "number") {
       browserMode = reply.mode;
     }
@@ -71,6 +144,8 @@ async function noteBrowserMode(mode) {
     return;
   const previous = browserMode;
   browserMode = mode;
+  if (previous !== mode)
+    updateActionIndicator({ ok: 1, mode });
   if (mode === 0) {
     webrtcApplyPending = false;
     if (previous !== 0)
@@ -119,6 +194,25 @@ async function applyWebrtcPolicy() {
   return true;
 }
 
+async function readWebrtcPolicy() {
+  const setting = api && api.privacy && api.privacy.network &&
+    api.privacy.network.webRTCIPHandlingPolicy;
+  if (!setting || typeof setting.get !== "function") {
+    return { available: false, value: "", control: "" };
+  }
+  try {
+    const current = await setting.get({});
+    return {
+      available: true,
+      value: current && typeof current.value === "string" ? current.value : "",
+      control: current && typeof current.levelOfControl === "string"
+        ? current.levelOfControl : "",
+    };
+  } catch (err) {
+    return { available: false, value: "", control: "" };
+  }
+}
+
 /* One message via the native host. Resolves with the daemon reply
  * object, or {ok: 0} when the host/daemon cannot be reached or exceeds the
  * bounded wait: callers then apply nothing (context) or leave the page
@@ -164,7 +258,10 @@ function fetchNative(payload) {
 }
 
 function fetchContext(host) {
-  return fetchNative({ id: 32, cmd: "browser-context", host });
+  return fetchNative({ id: 32, cmd: "browser-context", host }).then((reply) => {
+    if (!reply || reply.ok !== 1) updateActionIndicator(reply);
+    return reply;
+  });
 }
 
 /* Accept-Language header (M10.6): one dynamic declarativeNetRequest rule
@@ -256,7 +353,10 @@ async function reconcileAcceptLanguageRule(host, locale) {
 /* Site visit (M10.4): report the hostname to the daemon's site memory.
  * A blocked reply carries the mismatch details for the interstitial. */
 function fetchVisit(host) {
-  return fetchNative({ id: 33, cmd: "site-visit", host });
+  return fetchNative({ id: 33, cmd: "site-visit", host }).then((reply) => {
+    if (!reply || reply.ok !== 1) updateActionIndicator(reply);
+    return reply;
+  });
 }
 
 function interstitialUrl(reply, originalUrl) {
@@ -317,6 +417,22 @@ if (api && api.runtime && api.runtime.onMessage) {
                            site: msg.site, mode: msg.mode });
     } else if (msg.mz === "mismatch-state") {
       work = fetchNative({ id: 17, cmd: "site-mismatches" });
+    } else if (msg.mz === "popup-status") {
+      work = (async () => {
+        const reply = await fetchBrowserStatus();
+        /* Opening the popup can race the startup WebRTC sync; re-check the
+         * policy here for active modes so the popup reports the real state. */
+        if (reply && reply.ok === 1 && typeof reply.mode === "number") {
+          browserMode = reply.mode;
+          if (reply.mode !== 0)
+            await syncWebrtcPolicy();
+        }
+        const webrtc = await readWebrtcPolicy();
+        const base = reply && typeof reply === "object" ? reply : { ok: 0 };
+        return Object.assign({}, base, { webrtc });
+      })();
+    } else if (msg.mz === "popup-rules") {
+      work = fetchNative({ id: 12, cmd: "rules" });
     }
     if (!work) {
       return undefined;

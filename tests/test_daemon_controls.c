@@ -1657,6 +1657,23 @@ int main(int argc, char **argv)
         MW_CHECK(mw_json_uint(&reply, "mode", &value) && value == 3);
         MW_CHECK(mw_json_uint(&reply, "last_seen", &value) && value > 0);
         MW_CHECK(mw_json_uint(&reply, "contexts", &value) && value >= 1);
+        /* Read-only identity snapshot: no endpoint/geo/profile here, so
+         * these stay empty/false while version is still reported. */
+        MW_CHECK_STR(mw_json_str(&reply, MW_IPC_F_IP), "");
+        MW_CHECK(mw_json_uint(&reply, MW_IPC_F_FAMILY, &value) && value == 0);
+        MW_CHECK(mw_json_uint(&reply, MW_IPC_F_TUNNEL, &value) && value == 0);
+        MW_CHECK_STR(mw_json_str(&reply, MW_IPC_F_COUNTRY), "");
+        MW_CHECK_STR(mw_json_str(&reply, MW_IPC_F_REGION), "");
+        MW_CHECK_STR(mw_json_str(&reply, MW_IPC_F_CITY), "");
+        MW_CHECK_STR(mw_json_str(&reply, MW_IPC_F_TIMEZONE), "");
+        MW_CHECK_STR(mw_json_str(&reply, MW_IPC_F_LAT), "");
+        MW_CHECK_STR(mw_json_str(&reply, MW_IPC_F_LON), "");
+        MW_CHECK_STR(mw_json_str(&reply, MW_IPC_F_PROFILE), "");
+        MW_CHECK_STR(mw_json_str(&reply, MW_IPC_F_TZ), "");
+        MW_CHECK_STR(mw_json_str(&reply, MW_IPC_F_TZ_MODE), "");
+        MW_CHECK_STR(mw_json_str(&reply, MW_IPC_F_LOCALE), "");
+        MW_CHECK(mw_json_str(&reply, MW_IPC_F_VERSION) != NULL &&
+                 mw_json_str(&reply, MW_IPC_F_VERSION)[0] != '\0');
 
         MW_CHECK(send_json(socket_path,
                            "{\"id\":49,\"cmd\":\"set-browser-mode\","
