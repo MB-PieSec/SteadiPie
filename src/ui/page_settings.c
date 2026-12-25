@@ -812,6 +812,7 @@ static void reconnect_tab(cui_ctx *ui, const char *socket_path,
         } else {
             bool on = rc->enabled != 0;
             int run_clicked = 0;
+            int save_clicked = 0;
 
             if (cui_switch(ui, text.rc_enable, &on, .description = NULL)) {
                 rc->enabled = on ? 1 : 0;
@@ -833,15 +834,21 @@ static void reconnect_tab(cui_ctx *ui, const char *socket_path,
                                rc->last_age);
                 cui_secondary(ui, line);
             }
-            cui_row(ui, .justify = CUI_JUSTIFY_END) {
+            cui_row(ui, .width = CUI_FILL, .gap = MW_UI_SPACE_2,
+                    .justify = CUI_JUSTIFY_END) {
                 /* Runs the saved command, so unsaved edits must be saved
                  * first; otherwise the user cannot tell what ran. */
                 if (cui_button(ui, text.rc_run,
+                               .variant = CUI_BUTTON_OUTLINE,
                                .disabled = rc->dirty || !rc->enabled ||
                                            rc->command[0] == '\0'))
                     run_clicked = 1;
+                if (cui_button(ui, text.rc_save,
+                               .variant = CUI_BUTTON_PRIMARY,
+                               .disabled = !rc->dirty))
+                    save_clicked = 1;
             }
-            if (apply_row(ui, text.rc_save, rc->dirty)) {
+            if (save_clicked) {
                 reconnect_settings_state snapshot = *rc;
 
                 if (!ui_action_submit(ui, dashboard, socket_path,
@@ -1109,18 +1116,23 @@ static void network_tab(cui_ctx *ui, const char *socket_path,
             note(ui, text.settings_interval_hint, 0);
             override_note(ui, dashboard, "--interval");
             cui_label(ui, text.settings_endpoints);
-            for (i = 0; i < MW_ENDPOINT_MAX; i++) {
-                char label[32];
-                char id[16];
+            cui_box(ui, .dir = CUI_GRID, .columns = 2,
+                    .min_column_width = 300, .gap = MW_UI_SPACE_3,
+                    .width = CUI_FILL) {
+                for (i = 0; i < MW_ENDPOINT_MAX; i++) {
+                    char label[32];
+                    char id[16];
 
-                (void)snprintf(label, sizeof label,
-                               text.settings_endpoint_format, i + 1);
-                (void)snprintf(id, sizeof id, "endpoint%d", i);
-                if (cui_input(ui, id, settings->endpoints[i],
-                              sizeof settings->endpoints[i], .label = label,
-                              .placeholder = i == 0 ? "https://" : NULL) &
-                    CUI_CHANGED)
-                    settings->dirty = 1;
+                    (void)snprintf(label, sizeof label,
+                                   text.settings_endpoint_format, i + 1);
+                    (void)snprintf(id, sizeof id, "endpoint%d", i);
+                    if (cui_input(ui, id, settings->endpoints[i],
+                                  sizeof settings->endpoints[i],
+                                  .label = label,
+                                  .placeholder = i == 0 ? "https://" : NULL) &
+                        CUI_CHANGED)
+                        settings->dirty = 1;
+                }
             }
             note(ui, text.settings_endpoints_hint, 0);
             override_note(ui, dashboard, "--endpoint");
@@ -1366,13 +1378,14 @@ static void settings_loading(cui_ctx *ui)
     cui_card(ui, .id = "settings-loading", .pad = MW_UI_SPACE_4,
              .gap = MW_UI_SPACE_3, .width = CUI_FILL) {
         cui_skeleton_group(ui, .dither = true) {
-            cui_skeleton(ui, CUI_PCT(35), 20);
-            cui_skeleton(ui, CUI_PCT(70), 12);
-            cui_skeleton(ui, CUI_FILL, 36);
-            cui_skeleton(ui, CUI_FILL, 36);
-            cui_skeleton(ui, CUI_FILL, 36);
+            cui_skeleton(ui, CUI_PCT(24), 20);
+            cui_skeleton(ui, CUI_FILL, 12);
+            cui_skeleton(ui, CUI_PCT(55), 12);
         }
-        cui_secondary(ui, text.loading);
+        cui_row(ui, .gap = MW_UI_SPACE_2, .align = CUI_ALIGN_CENTER) {
+            cui_spinner(ui, 16, .style = CUI_SPINNER_COMET);
+            cui_secondary(ui, text.loading);
+        }
     }
 }
 

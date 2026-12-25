@@ -48,6 +48,9 @@ All notable changes to SteadiPie are recorded here. Versions follow
   timeline and empty state placed in cards, timeline titles now show the
   cause while the date/time stays in the time column, and the final timeline
   item is marked last.
+- Tidied Settings: loading skeleton gained a spinner, Network IP endpoints
+  use a responsive two-column grid (stacks at the 900px minimum), and
+  Reconnect places Run now + Save in one action row instead of stacking them.
 
 ## [0.2.8] - 2026-12-25
 
