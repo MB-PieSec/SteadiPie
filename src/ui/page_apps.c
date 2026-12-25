@@ -76,12 +76,14 @@ static void apps_loading(cui_ctx *ui)
     cui_card(ui, .id = "apps-loading", .pad = MW_UI_SPACE_4,
              .gap = MW_UI_SPACE_3, .width = CUI_FILL) {
         cui_skeleton_group(ui, .dither = true) {
-            cui_skeleton(ui, CUI_PCT(30), 20);
+            cui_skeleton(ui, CUI_PCT(24), 20);
             cui_skeleton(ui, CUI_FILL, 12);
-            cui_skeleton(ui, CUI_FILL, 36);
-            cui_skeleton(ui, CUI_FILL, 36);
+            cui_skeleton(ui, CUI_PCT(55), 12);
         }
-        cui_secondary(ui, text.loading);
+        cui_row(ui, .gap = MW_UI_SPACE_2, .align = CUI_ALIGN_CENTER) {
+            cui_spinner(ui, 16, .style = CUI_SPINNER_COMET);
+            cui_secondary(ui, text.loading);
+        }
     }
 }
 
@@ -245,6 +247,7 @@ void draw_apps(cui_ctx *ui, const char *socket_path,
     apps_state *apps = &dashboard->apps;
     size_t delete_at = SIZE_MAX;
     size_t launch_at = SIZE_MAX;
+    int save_clicked = 0;
     size_t i;
 
     apps_reap(apps);
@@ -252,18 +255,28 @@ void draw_apps(cui_ctx *ui, const char *socket_path,
     cui_column(ui, .pad = MW_UI_SPACE_5, .gap = MW_UI_SPACE_3,
                .width = CUI_FILL) {
         cui_row(ui, .width = CUI_FILL, .gap = MW_UI_SPACE_3,
-                .align = CUI_ALIGN_CENTER) {
+                .align = CUI_ALIGN_CENTER, .wrap = true) {
             cui_heading(ui, text.apps, 2);
             if (apps->dirty)
                 cui_badge(ui, text.unsaved, .tone = CUI_TONE_WARNING);
             cui_spacer(ui);
-            /* The empty state carries its own Add button; hide this one so
-             * there are never two buttons with the same label on screen. */
-            if (apps->ok && apps->set.count > 0) {
-                if (cui_button(ui, text.apps_add,
-                               .variant = CUI_BUTTON_SECONDARY,
-                               .disabled = apps->set.count >= MW_APP_MAX))
-                    apps_add(apps);
+            if (apps->checked && apps->ok) {
+                /* The empty state carries its own Add button; hide this one
+                 * so there are never two buttons with the same label. */
+                if (apps->set.count > 0) {
+                    if (cui_button(ui, text.apps_add,
+                                   .variant = CUI_BUTTON_SECONDARY,
+                                   .disabled = apps->set.count >= MW_APP_MAX))
+                        apps_add(apps);
+                }
+                /* Keep Apply reachable above a long app list, including
+                 * after deleting the last app (dirty with zero rows). */
+                if (apps->set.count > 0 || apps->dirty) {
+                    if (cui_button(ui, text.apps_save,
+                                   .variant = CUI_BUTTON_PRIMARY,
+                                   .disabled = !apps->dirty))
+                        save_clicked = 1;
+                }
             }
         }
         cui_secondary(ui, text.apps_description);
@@ -273,11 +286,18 @@ void draw_apps(cui_ctx *ui, const char *socket_path,
         } else if (!apps->ok) {
             cui_alert(ui, text.apps_unavailable, .tone = CUI_TONE_DANGER);
         } else {
-            if (apps->set.count == 0 &&
-                cui_empty_state(ui, text.apps_empty,
-                                .icon = CUI_ICON_GRID_3X3,
-                                .action = text.apps_add))
-                apps_add(apps);
+            if (apps->notice)
+                cui_alert(ui, apps->notice, .tone = apps->notice_tone);
+
+            if (apps->set.count == 0) {
+                cui_card(ui, .id = "apps-empty", .pad = MW_UI_SPACE_4,
+                         .width = CUI_FILL) {
+                    if (cui_empty_state(ui, text.apps_empty,
+                                        .icon = CUI_ICON_GRID_3X3,
+                                        .action = text.apps_add))
+                        apps_add(apps);
+                }
+            }
 
             for (i = 0; i < apps->set.count; i++) {
                 mw_app *a = &apps->set.items[i];
@@ -344,6 +364,7 @@ void draw_apps(cui_ctx *ui, const char *socket_path,
                             CUI_CHANGED)
                             apps->dirty = 1;
                     }
+                    cui_separator(ui);
                     (void)snprintf(id, sizeof id, "%s###apps-netns-%u",
                                    text.apps_netns, rid);
                     if (cui_switch(ui, id, &netns,
@@ -353,25 +374,17 @@ void draw_apps(cui_ctx *ui, const char *socket_path,
                     }
                 }
             }
+        }
+    }
 
-            if (apps->notice)
-                cui_alert(ui, apps->notice, .tone = apps->notice_tone);
-            if (apps->set.count > 0 || apps->dirty) {
-                cui_row(ui, .justify = CUI_JUSTIFY_END) {
-                    if (cui_button(ui, text.apps_save,
-                                   .variant = CUI_BUTTON_PRIMARY,
-                                   .disabled = !apps->dirty)) {
-                        mw_app_set snapshot = apps->set;
+    if (save_clicked) {
+        mw_app_set snapshot = apps->set;
 
-                        if (!ui_action_submit(ui, dashboard, socket_path,
-                                              apps_save_worker, &snapshot,
-                                              sizeof snapshot, apps_save_done)) {
-                            apps->notice = text.apps_unavailable;
-                            apps->notice_tone = CUI_TONE_DANGER;
-                        }
-                    }
-                }
-            }
+        apps->notice = NULL;
+        if (!ui_action_submit(ui, dashboard, socket_path, apps_save_worker,
+                              &snapshot, sizeof snapshot, apps_save_done)) {
+            apps->notice = text.apps_unavailable;
+            apps->notice_tone = CUI_TONE_DANGER;
         }
     }
 

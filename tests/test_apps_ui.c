@@ -74,6 +74,7 @@ int main(void)
     frames(ui, &d, 3); /* first fetch: loading card */
     d.apps.checked = 1;
     frames(ui, &d, 3);
+    CHECK(cui_get_rect(ui, cui_make_id(ui, "apps-empty")).h > 0);
 
     click(ui, &d, text.apps_add);
     CHECK(d.apps.set.count == 1);
@@ -83,6 +84,11 @@ int main(void)
           strcmp(d.apps.set.items[1].name, "app2") == 0);
     CHECK(d.apps.row_id[0] == 0 && d.apps.row_id[1] == 1);
     CHECK(d.apps.dirty == 1);
+    frames(ui, &d, 3);
+    CHECK(cui_get_rect(ui, cui_make_id(ui, text.apps_add)).y <
+          cui_get_rect(ui, cui_make_id(ui, "app-0")).y);
+    CHECK(cui_get_rect(ui, cui_make_id(ui, text.apps_save)).y <
+          cui_get_rect(ui, cui_make_id(ui, "app-0")).y);
 
     /* Delete the first card, then add again: the surviving id is untouched
      * and the new row gets a fresh id, not the deleted slot's. */

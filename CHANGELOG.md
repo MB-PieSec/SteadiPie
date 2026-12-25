@@ -35,6 +35,10 @@ All notable changes to SteadiPie are recorded here. Versions follow
 - Site history locked/create views now use a status summary card (lock icon,
   concise impact) instead of a warning banner; passphrase errors appear inside
   the passphrase card next to the field.
+- Tidied the Apps tab: Add app and Apply moved to the header above the list,
+  notices moved under the header, empty state wrapped in a card, loading
+  spinner added, a divider added before the network-isolation switch, and the
+  description shortened.
 
 ## [0.2.8] - 2026-12-25
 

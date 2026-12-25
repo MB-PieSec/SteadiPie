@@ -279,7 +279,7 @@ const ui_strings text = {
     "Timezone settings saved.",
     "Timezone for sites on this profile: %s",
     "Apps",
-    "Programs you launch here run with the selected profile's timezone and locale, join its cgroup group, and can be isolated in a loopback-only network namespace. Only apps launched from this screen get these Tier 2 settings.",
+    "Launch programs with a profile's timezone, locale and cgroup, optionally isolated from the network. Only launches from here get these settings.",
     "No apps yet",
     "Add app",
     "Delete",
