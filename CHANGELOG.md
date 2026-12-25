@@ -3,7 +3,7 @@
 All notable changes to SteadiPie are recorded here. Versions follow
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.3.1] - 2026-12-25
 
 ### Changed
 
@@ -24,6 +24,10 @@ All notable changes to SteadiPie are recorded here. Versions follow
   emit Recommends on CMake < 4.1 via `CPACK_RPM_SPEC_MORE_DEFINE`.
 - Arch PKGBUILD declares its `gawk` runtime dependency and disables the
   automatic debug split package.
+- Added Fedora/RHEL RPM and Arch Linux packages alongside the Debian/Ubuntu
+  DEB; the ten curated screenshots and sidebar wordmark update from this cycle
+  are included.
+- Version bumped from 0.3.0 to 0.3.1.
 
 ## [0.3.0] - 2026-12-25
 

@@ -94,7 +94,7 @@ sudo dnf remove steadipie
   `%config(noreplace)` via `CPACK_RPM_USER_FILELIST` /
   `CPACK_RPM_RUNTIME_USER_FILELIST`.
 - Verified package generation: the tree was built in a clean Fedora 42
-  x86_64 container with `rpm-build` (`steadipie-0.3.0-1.x86_64.rpm`), and
+  x86_64 container with `rpm-build` (`steadipie-0.3.1-1.x86_64.rpm`), and
   `rpm -qpi`, `--requires`, `--recommends`, `--scripts` and `--configfiles`
   matched the metadata above. The package is non-relocatable (fixed `/usr`).
 - Scriptlets: `%post` ensures `/etc/steadipie` is a real root-owned 0755
@@ -144,7 +144,7 @@ steadipiectl status
   --component Runtime` so CUI's build-only install rules stay out of the
   package.
 - Verified package generation on current Arch Linux x86_64 (`makepkg` 7.1.0):
-  it produced `steadipie-0.3.0-1-x86_64.pkg.tar.zst`; `pacman -Qip`, `.PKGINFO`
+  it produced `steadipie-0.3.1-1-x86_64.pkg.tar.zst`; `pacman -Qip`, `.PKGINFO`
   and the archive listing matched the dependencies, backup files, install
   script and Runtime files above.
 - `steadipie.install` provides `post_install` (safe users.conf setup,
