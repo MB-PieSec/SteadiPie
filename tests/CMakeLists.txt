@@ -514,10 +514,12 @@ target_link_libraries(test_dashboard_ui PRIVATE mw_common mw_hardening cui::cui)
 add_test(NAME dashboard_ui COMMAND test_dashboard_ui)
 
 add_executable(test_settings_ui test_settings_ui.c
-    ${CMAKE_SOURCE_DIR}/src/ui/palette.c)
+    ${CMAKE_SOURCE_DIR}/src/ui/palette.c
+    ${CMAKE_SOURCE_DIR}/src/ui/desktop.c)
 target_link_libraries(test_settings_ui PRIVATE mw_common mw_hardening cui::cui)
 target_compile_definitions(test_settings_ui PRIVATE
-    MW_HOTKEY_BINARY="$<TARGET_FILE:test_fake_run>")
+    MW_HOTKEY_BINARY="$<TARGET_FILE:test_fake_run>"
+    MW_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}")
 add_dependencies(test_settings_ui test_fake_run)
 add_test(NAME settings_ui COMMAND test_settings_ui)
 
@@ -538,7 +540,8 @@ add_test(NAME eventlog_ui COMMAND test_eventlog_ui)
 add_executable(test_shell_ui test_shell_ui.c
     ${CMAKE_SOURCE_DIR}/src/ui/helper.c
     ${CMAKE_SOURCE_DIR}/src/ui/palette.c
-    ${CMAKE_SOURCE_DIR}/src/ui/brand_assets.c)
+    ${CMAKE_SOURCE_DIR}/src/ui/brand_assets.c
+    ${CMAKE_SOURCE_DIR}/src/ui/desktop.c)
 target_link_libraries(test_shell_ui PRIVATE mw_common mw_hardening cui::cui)
 add_test(NAME shell_ui COMMAND test_shell_ui)
 
@@ -549,9 +552,24 @@ add_test(NAME palette_ui COMMAND test_palette_ui)
 
 add_executable(test_killswitch_ui test_killswitch_ui.c
     ${CMAKE_SOURCE_DIR}/src/ui/helper.c
-    ${CMAKE_SOURCE_DIR}/src/ui/palette.c)
+    ${CMAKE_SOURCE_DIR}/src/ui/palette.c
+    ${CMAKE_SOURCE_DIR}/src/ui/desktop.c)
 target_link_libraries(test_killswitch_ui PRIVATE mw_common mw_hardening cui::cui)
 add_test(NAME killswitch_ui COMMAND test_killswitch_ui)
+
+add_executable(test_desktop test_desktop.c
+    ${CMAKE_SOURCE_DIR}/src/ui/desktop.c)
+target_link_libraries(test_desktop PRIVATE mw_common mw_hardening)
+target_compile_definitions(test_desktop PRIVATE
+    MW_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+add_test(NAME desktop COMMAND test_desktop)
+
+add_executable(test_instance test_instance.c
+    ${CMAKE_SOURCE_DIR}/src/ui/instance.c)
+target_link_libraries(test_instance PRIVATE mw_common mw_hardening)
+target_compile_definitions(test_instance PRIVATE
+    MW_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+add_test(NAME instance COMMAND test_instance)
 
 # Integration tests change real firewall state, so they only run inside their
 # own network namespace and only with MW_ALLOW_INTEGRATION=1 (AGENTS.md §12).

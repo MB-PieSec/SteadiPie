@@ -13,6 +13,7 @@
 #include <unistd.h>
 
 #include "daemon_client.h"
+#include "desktop.h"
 #include "palette.h"
 #include "ui.h"
 
@@ -554,6 +555,8 @@ static void tz_action_done(cui_ctx *ui, dashboard_state *dashboard, int rc,
                      : ctx->kind == TZ_ACT_RESTORE ? text.tz_restored_toast
                                                    : text.tz_saved_toast;
         tz->notice_tone = CUI_TONE_SUCCESS;
+        if (ctx->kind == TZ_ACT_RESTORE)
+            tz->follow_profile = 0;
     } else {
         tz->notice = rc < 0
             ? daemon_client_error_into(tz->error_notice,
@@ -1032,6 +1035,45 @@ static void appearance_tab(cui_ctx *ui, const char *socket_path,
             }
             if (look->notice)
                 cui_alert(ui, look->notice, .tone = look->notice_tone);
+        }
+    }
+    {
+        desktop_state *desk = &dashboard->desktop;
+
+        if (!desk->checked) {
+            desk->checked = 1;
+            desk->available = ui_autostart_available();
+            desk->autostart = desk->available ? ui_autostart_enabled() : 0;
+        }
+        cui_card(ui, .id = "desktop-settings", .pad = MW_UI_SPACE_4,
+                 .gap = MW_UI_SPACE_3, .width = CUI_FILL) {
+            card_intro(ui, text.desktop_settings_title,
+                       text.desktop_settings_description);
+            if (!desk->available) {
+                cui_alert(ui, text.autostart_unavailable,
+                          .tone = CUI_TONE_DANGER);
+            } else {
+                bool launch = desk->autostart != 0;
+
+                if (cui_switch(ui, text.autostart_launch, &launch,
+                               .description = NULL)) {
+                    mw_err rc = ui_autostart_set(launch ? 1 : 0);
+
+                    if (mw_err_committed(rc)) {
+                        desk->autostart = launch ? 1 : 0;
+                        desk->notice = NULL;
+                        cui_toast(ui, text.autostart_saved,
+                                  .tone = CUI_TONE_SUCCESS);
+                    } else {
+                        desk->notice = text.autostart_failed;
+                        desk->notice_tone = CUI_TONE_DANGER;
+                    }
+                }
+                note(ui, text.autostart_hint, 0);
+                if (desk->notice)
+                    cui_alert(ui, desk->notice, .tone = desk->notice_tone);
+            }
+            note(ui, text.desktop_tray_hint, 0);
         }
     }
 }

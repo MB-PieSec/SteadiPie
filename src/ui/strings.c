@@ -460,5 +460,17 @@ const ui_strings text = {
     "Beta",
     "Open GitHub repository",
     "Donate",
-    "Made by MB-PieSec"
+    "Made by MB-PieSec",
+    "Window and startup",
+    "Keep " MW_PRODUCT_NAME " ready from your desktop session and system tray.",
+    "Start at login",
+    "Adds a per-user autostart entry that opens " MW_PRODUCT_NAME " minimized in the system tray. The service and kill switch are separate.",
+    "Startup setting saved.",
+    "Could not update the startup entry. Check that your config folder is writable.",
+    "Startup entries are unavailable because no user config folder was found.",
+    "Closing the window keeps " MW_PRODUCT_NAME " running in the system tray. Use the tray menu to open it, jump to Settings or Event log, or quit the app.",
+    "Open " MW_PRODUCT_NAME,
+    "Settings",
+    "Event log",
+    "Quit " MW_PRODUCT_NAME
 };

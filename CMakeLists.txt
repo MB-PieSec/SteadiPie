@@ -6,7 +6,7 @@ cmake_minimum_required(VERSION 3.14)
 set(MW_PRODUCT_NAME "SteadiPie")
 set(MW_PRODUCT_SLUG "steadipie")
 
-project(${MW_PRODUCT_NAME} VERSION 0.2.5 LANGUAGES C)
+project(${MW_PRODUCT_NAME} VERSION 0.2.6 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 99)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -277,10 +277,13 @@ add_executable(${MW_PRODUCT_SLUG}
     src/ui/palette.c
     src/ui/brand_assets.c
     src/ui/shell.c
-    src/ui/window.c)
+    src/ui/window.c
+    src/ui/desktop.c
+    src/ui/instance.c
+    src/ui/tray.c)
 cui_app_target(${MW_PRODUCT_SLUG})
 target_link_libraries(${MW_PRODUCT_SLUG} PRIVATE mw_common mw_hardening
-    cui::cui ${MW_X11_LIBRARY})
+    cui::cui ${MW_X11_LIBRARY} ${CMAKE_DL_LIBS})
 
 add_executable(${MW_PRODUCT_SLUG}-daemon src/daemon/main.c)
 target_link_libraries(${MW_PRODUCT_SLUG}-daemon PRIVATE mw_common mw_hardening)

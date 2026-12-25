@@ -499,6 +499,18 @@ typedef struct ui_strings {
     const char *github_tooltip;
     const char *donate;
     const char *made_by;
+    const char *desktop_settings_title;
+    const char *desktop_settings_description;
+    const char *autostart_launch;
+    const char *autostart_hint;
+    const char *autostart_saved;
+    const char *autostart_failed;
+    const char *autostart_unavailable;
+    const char *desktop_tray_hint;
+    const char *tray_open;
+    const char *tray_settings;
+    const char *tray_event_log;
+    const char *tray_quit;
 } ui_strings;
 
 extern const ui_strings text;

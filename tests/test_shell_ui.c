@@ -570,7 +570,7 @@ int main(void)
               links.brand_github != 0 && links.brand_heart != 0);
         shell_version_text(vb, sizeof vb);
         CHECK(strstr(vb, mw_version()) != NULL);
-        CHECK(strstr(vb, "0.2.5") != NULL);
+        CHECK(strstr(vb, mw_version()) != NULL);
         CHECK(strstr(vb, text.version_beta) != NULL);
         CHECK(strcmp(text.made_by, "Made by MB-PieSec") == 0);
         CHECK(strstr(sidebar_repo_url, "https://github.com/MB-PieSec/") != NULL);

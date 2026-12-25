@@ -48,6 +48,7 @@ static void capture_text_opts(cui_ctx *ui, const char *line,
 #include "ui_test_ids.h"
 #include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <time.h>
 #include <string.h>
 
@@ -186,11 +187,16 @@ int main(void)
     CHECK(d.hotkey_pid == 0);
 
     /* The Appearance tab is gated the same way: a clean form saves nothing,
-     * a dirty one reports the unreachable daemon inline. */
+     * a dirty one reports the unreachable daemon inline. The local desktop
+     * card writes/removes the per-user autostart entry immediately. */
     d.appearance.ok = 1;
     d.appearance.loaded = 1;
+    d.desktop.checked = 1;
+    d.desktop.available = 1;
+    d.desktop.autostart = 0;
     d.settings.section = 3;
     frames(ui, &d, 3);
+    CHECK(cui_get_rect(ui, cui_make_id(ui, "desktop-settings")).w > 0);
     click(ui, &d, text.appearance_save);
     CHECK(d.appearance.notice == NULL);
     click_switch(ui, &d, text.appearance_motion);
@@ -201,6 +207,21 @@ int main(void)
     CHECK(d.appearance.dirty == 1);
     d.appearance.dirty = 0;
     d.appearance.notice = NULL;
+    frames(ui, &d, 2);
+    {
+        char autostart_dir[] = MW_TEST_TMP_DIR "/settings-desktop-XXXXXX";
+
+        CHECK(mkdtemp(autostart_dir) != NULL);
+        CHECK(setenv("XDG_CONFIG_HOME", autostart_dir, 1) == 0);
+        click_id(ui, &d, ui_switch_id(text.autostart_launch));
+        CHECK(d.desktop.autostart == 1);
+        CHECK(ui_autostart_enabled() == 1);
+        click_id(ui, &d, ui_switch_id(text.autostart_launch));
+        CHECK(d.desktop.autostart == 0);
+        CHECK(ui_autostart_enabled() == 0);
+        CHECK(d.desktop.notice == NULL);
+        (void)unsetenv("XDG_CONFIG_HOME");
+    }
 
     /* Each tab renders (no crash, no state change of its own). */
     d.settings.section = 1;
@@ -331,6 +352,21 @@ int main(void)
     d.tz.changed = 0;
     frames(ui, &d, 2);
 
+    /* A successful revert turns profile following off in the UI at once. */
+    {
+        dashboard_state tzd;
+        tz_action_ctx act;
+
+        memset(&tzd, 0, sizeof tzd);
+        memset(&act, 0, sizeof act);
+        act.kind = TZ_ACT_RESTORE;
+        tzd.tz.follow_profile = 1;
+        tz_action_done(ui, &tzd, 1, &act, "/tmp/no-such-socket");
+        CHECK(tzd.tz.follow_profile == 0);
+        CHECK(tzd.tz.notice == text.tz_restored_toast);
+        CHECK(tzd.tz.notice_tone == CUI_TONE_SUCCESS);
+    }
+
     /* Reconnect tab (M11.3): a clean form saves nothing; an edit reaches the
      * missing daemon and stays inline. The switch flips the stored choice. */
     d.settings.section = 5;
@@ -401,6 +437,8 @@ int main(void)
                   loaded.reputation.result == MW_REPUTATION_OFF);
             CHECK(loaded.tz.ok && strcmp(loaded.tz.current, "UTC") == 0);
             CHECK(loaded.appearance.ok && loaded.appearance.theme == 1);
+            loaded.desktop.checked = 1;
+            loaded.desktop.available = 1;
             cui_set_viewport(ui, 900, 1600, 1);
             for (sec = 0; sec < 6; sec++) {
                 loaded.settings.section = sec;

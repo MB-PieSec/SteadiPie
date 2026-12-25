@@ -158,6 +158,15 @@ typedef struct appearance_settings_state {
     char error_notice[MW_UI_NOTICE_MAX];
 } appearance_settings_state;
 
+typedef struct desktop_state {
+    int checked;   /* the local autostart file was read */
+    int available; /* a per-user XDG config folder is available */
+    int autostart; /* Start at login */
+    cui_tone notice_tone;
+    const char *notice;
+    char error_notice[MW_UI_NOTICE_MAX];
+} desktop_state;
+
 typedef struct profiles_state {
     mw_profile_set set;
     /* Stable widget ids, one per row: never the list index, so deleting a
@@ -318,6 +327,7 @@ typedef struct dashboard_state {
     geo_settings_state geo;
     reputation_settings_state reputation;
     appearance_settings_state appearance;
+    desktop_state desktop;
     tz_state tz;
     profiles_state profiles;
     rules_state rules;

@@ -3270,9 +3270,23 @@ static void handle_tz_set(struct daemon *d, mw_ipc_conn *conn,
 
 static void handle_tz_restore(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
 {
+    int old_follow = d->tz_follow_profile;
+    int had_zone = mw_tz_changed(&d->tz);
+
+    d->tz_follow_profile = 0;
     if (tz_restore_logged(d, "restore over ipc") != MW_OK) {
+        d->tz_follow_profile = old_follow;
         reply_error(d, conn, id, "cannot restore timezone");
         return;
+    }
+    if (old_follow) {
+        /* tz_persist saved both only when a zone was restored. */
+        if (!had_zone && !persist_config_reply(d, conn, id)) {
+            d->tz_follow_profile = old_follow;
+            return;
+        }
+        log_line(d, MW_LOG_INFO,
+                 "timezone: profile following turned off (restore over ipc)");
     }
     reply_ok(d, conn, id);
 }

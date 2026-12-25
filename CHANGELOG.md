@@ -3,6 +3,24 @@
 All notable changes to SteadiPie are recorded here. Versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.2.6] - 2026-12-25
+
+### Added
+
+- Desktop integration: closing the app window hides it in the system tray
+  instead of quitting, with tray menu actions for Open, Settings, Event log
+  and Quit; a second launch raises the running window; and Settings → Appearance
+  → Window and startup can add a per-user Start at login entry that starts
+  minimized to the tray.
+- Optional system tray support uses the desktop's Ayatana AppIndicator library
+  at runtime when available.
+- Version bumped from 0.2.5 to 0.2.6.
+
+### Fixed
+
+- Reverting the system timezone also turns off "Let the matching profile set
+  the zone" and persists that choice.
+
 ## [0.2.5] - 2026-12-24
 
 ### Added

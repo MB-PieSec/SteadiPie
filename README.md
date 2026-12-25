@@ -6,15 +6,15 @@
 
 **Keep your network identity consistent and leak-free around the connection you already have.**
 
-`0.2.5 Beta` · **Linux** · C99 + CUI · `GPL-3.0-or-later`
+`0.2.6 Beta` · **Linux** · C99 + CUI · `GPL-3.0-or-later`
 
 <p align="center">
   <a href="https://github.com/MB-PieSec/SteadiPie/actions/workflows/ci.yml"><img src="https://github.com/MB-PieSec/SteadiPie/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/MB-PieSec/SteadiPie/releases/download/v0.2.5-beta/steadipie_0.2.5_amd64.deb"><strong>Download 0.2.5 Beta (.deb — Debian/Ubuntu amd64)</strong></a><br>
-  <sub><a href="https://github.com/MB-PieSec/SteadiPie/releases/tag/v0.2.5-beta">Release notes &amp; known limitations</a> · <a href="#install">Install</a> · <a href="#build-from-source">Build from source</a></sub>
+  <a href="https://github.com/MB-PieSec/SteadiPie/releases/download/v0.2.6-beta/steadipie_0.2.6_amd64.deb"><strong>Download 0.2.6 Beta (.deb — Debian/Ubuntu amd64)</strong></a><br>
+  <sub><a href="https://github.com/MB-PieSec/SteadiPie/releases/tag/v0.2.6-beta">Release notes &amp; known limitations</a> · <a href="#install">Install</a> · <a href="#build-from-source">Build from source</a></sub>
 </p>
 
 <p align="center">
@@ -63,17 +63,17 @@ SteadiPie works **with** the connection you already use — a VPN tunnel or your
 ### Debian / Ubuntu — prebuilt beta
 
 <p>
-  <a href="https://github.com/MB-PieSec/SteadiPie/releases/download/v0.2.5-beta/steadipie_0.2.5_amd64.deb"><strong>Download 0.2.5 Beta (.deb — amd64)</strong></a>
-  · <a href="https://github.com/MB-PieSec/SteadiPie/releases/tag/v0.2.5-beta">Release notes, known limitations &amp; SHA256SUMS</a>
+  <a href="https://github.com/MB-PieSec/SteadiPie/releases/download/v0.2.6-beta/steadipie_0.2.6_amd64.deb"><strong>Download 0.2.6 Beta (.deb — amd64)</strong></a>
+  · <a href="https://github.com/MB-PieSec/SteadiPie/releases/tag/v0.2.6-beta">Release notes, known limitations &amp; SHA256SUMS</a>
 </p>
 
 ```bash
-sudo apt install ./steadipie_0.2.5_amd64.deb
+sudo apt install ./steadipie_0.2.6_amd64.deb
 ```
 
 > [!NOTE]
 > This is a Beta release. The acceptance gates and other known limitations
-> are listed on the [release page](https://github.com/MB-PieSec/SteadiPie/releases/tag/v0.2.5-beta).
+> are listed on the [release page](https://github.com/MB-PieSec/SteadiPie/releases/tag/v0.2.6-beta).
 
 ### Build packages yourself
 
@@ -85,7 +85,7 @@ cmake --build build-pkg -j
 
 # Debian / Ubuntu
 (cd build-pkg && cpack -G DEB)
-sudo apt install ./build-pkg/steadipie_0.2.5_amd64.deb
+sudo apt install ./build-pkg/steadipie_0.2.6_amd64.deb
 
 # RPM (run on Fedora/RHEL/openSUSE with rpmbuild installed)
 (cd build-pkg && cpack -G RPM)
@@ -131,6 +131,12 @@ not exit for missing configuration.
 - Turn on **Settings → Kill switch → Arm the kill switch at startup** only
   when you want blocking at boot. A wrong expected IP can leave the machine
   offline until `steadipiectl disarm`.
+- Closing the app window keeps it in the system tray. The tray menu can open
+  the window, jump to Settings or Event log, or quit the desktop app; the
+  daemon service keeps running. Enable **Settings → Appearance → Window and
+  startup → Start at login** to open SteadiPie minimized to the tray when you
+  log in. Tray support uses the desktop's Ayatana AppIndicator library when
+  installed.
 - A clean `systemctl stop` disarms unless **Block traffic after a clean stop**
   is enabled. `systemctl restart` and crashes keep the rules installed.
   Package upgrades preserve a disabled or stopped unit.

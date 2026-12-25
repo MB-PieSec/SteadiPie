@@ -1840,6 +1840,66 @@ int main(int argc, char **argv)
                                22, &reply) == 1);
             MW_CHECK(mw_json_uint(&reply, "changed", &value) && value == 0);
 
+            /* Restoring over ipc also turns profile following off, in the
+             * daemon state and the saved settings. */
+            (void)snprintf(request, sizeof request,
+                           "{\"id\":28,\"cmd\":\"set-profiles\","
+                           "\"profiles\":\"home|||custom|%s|\\n"
+                           "work||US|system||\\n\"}",
+                           zone_now);
+            MW_CHECK(send_json(socket_path, request, 28, &reply) == 1);
+            MW_CHECK(send_json(socket_path,
+                               "{\"id\":22,\"cmd\":\"tz-status\"}",
+                               22, &reply) == 1);
+            MW_CHECK(mw_json_uint(&reply, "changed", &value) && value == 1);
+            MW_CHECK(mw_json_uint(&reply, "follow_profile", &value) &&
+                     value == 1);
+            MW_CHECK(send_json(socket_path,
+                               "{\"id\":24,\"cmd\":\"tz-restore\"}",
+                               24, &reply) == 1);
+            MW_CHECK(send_json(socket_path,
+                               "{\"id\":22,\"cmd\":\"tz-status\"}",
+                               22, &reply) == 1);
+            MW_CHECK(mw_json_uint(&reply, "changed", &value) && value == 0);
+            MW_CHECK(mw_json_uint(&reply, "follow_profile", &value) &&
+                     value == 0);
+            {
+                char saved_tz[2048];
+                size_t len = read_file(config_path, saved_tz,
+                                       sizeof saved_tz);
+
+                MW_CHECK(len > 0);
+                if (len > 0)
+                    MW_CHECK(strstr(saved_tz, "tz_follow_profile = 0") !=
+                             NULL);
+            }
+
+            /* A restore with no zone change still turns following off and
+             * persists it. */
+            MW_CHECK(send_json(socket_path,
+                               "{\"id\":28,\"cmd\":\"set-profiles\","
+                               "\"profiles\":\"home|||system||\\n"
+                               "work||US|system||\\n\"}",
+                               28, &reply) == 1);
+            MW_CHECK(send_json(socket_path,
+                               "{\"id\":25,\"cmd\":\"tz-settings\","
+                               "\"follow_profile\":1}",
+                               25, &reply) == 1);
+            MW_CHECK(send_json(socket_path,
+                               "{\"id\":22,\"cmd\":\"tz-status\"}",
+                               22, &reply) == 1);
+            MW_CHECK(mw_json_uint(&reply, "follow_profile", &value) &&
+                     value == 1);
+            MW_CHECK(send_json(socket_path,
+                               "{\"id\":24,\"cmd\":\"tz-restore\"}",
+                               24, &reply) == 1);
+            MW_CHECK(send_json(socket_path,
+                               "{\"id\":22,\"cmd\":\"tz-status\"}",
+                               22, &reply) == 1);
+            MW_CHECK(mw_json_uint(&reply, "changed", &value) && value == 0);
+            MW_CHECK(mw_json_uint(&reply, "follow_profile", &value) &&
+                     value == 0);
+
             /* Settings validation and undo. */
             MW_CHECK(send_json(socket_path,
                                "{\"id\":25,\"cmd\":\"tz-settings\","
