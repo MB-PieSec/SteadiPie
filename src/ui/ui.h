@@ -533,6 +533,12 @@ typedef struct ui_strings {
     const char *leak_skipped_format;
     const char *leak_options_title;
     const char *rules_enforced_title;
+    const char *history_unlocked_title;
+    const char *history_actions_title;
+    const char *history_locked_title;
+    const char *history_locked_detail;
+    const char *history_create_title;
+    const char *history_create_detail;
 } ui_strings;
 
 extern const ui_strings text;

@@ -83,6 +83,7 @@ int main(void)
     d.history.locked = 1;
     d.history.exists = 1;
     frames(ui, &d, 2);
+    CHECK(cui_get_rect(ui, cui_make_id(ui, "history-summary")).h > 0);
     click(ui, &d, "history-passphrase");
     cui_input_text(ui, "correct horse");
     frames(ui, &d, 2);
@@ -96,6 +97,7 @@ int main(void)
     d.history.exists = 0;
     d.history.notice = NULL;
     frames(ui, &d, 2);
+    CHECK(cui_get_rect(ui, cui_make_id(ui, "history-summary")).h > 0);
     click(ui, &d, "history-passphrase");
     cui_input_text(ui, "short");
     frames(ui, &d, 2);
@@ -118,6 +120,15 @@ int main(void)
     d.history.count = 3;
     d.history.notice = NULL;
     frames(ui, &d, 2);
+    {
+        cui_rect summary = cui_get_rect(ui, cui_make_id(ui, "history-summary"));
+        cui_rect actions = cui_get_rect(ui, cui_make_id(ui, "history-actions"));
+        cui_rect sites = cui_get_rect(ui, cui_make_id(ui, "history-sites-card"));
+
+        CHECK(summary.h > 0 && actions.h > 0 && sites.h > 0);
+        CHECK(summary.y < actions.y);
+        CHECK(actions.y < sites.y);
+    }
     click(ui, &d, text.history_lock);
     CHECK(d.history.notice == text.history_unavailable);
     CHECK(d.history.notice_tone == CUI_TONE_DANGER);
@@ -149,6 +160,12 @@ int main(void)
     CHECK(!d.history.sites_loaded); /* the next poll re-reads the list */
     d.history.sites_loaded = 1;
     d.history.notice = NULL;
+    d.history.sites_count = 0;
+    frames(ui, &d, 2);
+    CHECK(cui_get_rect(ui, cui_make_id(ui, "history-sites-card")).h > 0);
+    d.history.count = 2;
+    d.history.sites_count = 2;
+    frames(ui, &d, 2);
 
     /* Wipe asks first; confirming needs the daemon and reports the failure. */
     d.history.notice = NULL;

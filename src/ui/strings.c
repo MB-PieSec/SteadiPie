@@ -198,7 +198,7 @@ const ui_strings text = {
     "IP address or two-letter region, e.g. 203.0.113.7 or DE.",
     "Applied now: cgroup Block/Direct in the firewall while the kill switch is healthy (a triggered kill switch always wins), and site/domain Block and Require rules in the DNS forwarder. App-match rules are not supported.",
     "Site history",
-    "Remembered sites live in one encrypted file. It starts locked every time the daemon starts, and site checks are off until you unlock it.",
+    "One encrypted file remembers hostnames and IPs. It locks when the daemon starts, and site checks stay off until you unlock it.",
     "Could not read the site history from the daemon.",
     "Site history is locked. Site checks are off: block and require rules are not enforced in the DNS resolver until you unlock it.",
     "No history file yet. Pick a passphrase to create it; it cannot be recovered if you forget it.",
@@ -212,7 +212,7 @@ const ui_strings text = {
     "Site history locked. Site checks are off.",
     "Site history unlocked.",
     "Site history created and unlocked.",
-    "%zu site(s) remembered.",
+    "%zu site%s remembered",
     "Loading from the daemon...",
     "The daemon has not reported any events in this log.",
     "Export",
@@ -494,5 +494,11 @@ const ui_strings text = {
     "Passed checks (%u)",
     "Skipped checks (%u)",
     "Test options",
-    "How rules apply"
+    "How rules apply",
+    "Site history unlocked",
+    "History file",
+    "Site history locked",
+    "Site checks are off until you unlock it. Block and require rules are not enforced in the DNS resolver while locked.",
+    "No site history yet",
+    "Create an encrypted file with a passphrase to start remembering sites. The passphrase cannot be recovered."
 };

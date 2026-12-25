@@ -22,11 +22,37 @@ static void history_loading(cui_ctx *ui)
     cui_card(ui, .id = "history-loading", .pad = MW_UI_SPACE_4,
              .gap = MW_UI_SPACE_3, .width = CUI_FILL) {
         cui_skeleton_group(ui, .dither = true) {
-            cui_skeleton(ui, CUI_PCT(30), 20);
+            cui_skeleton(ui, CUI_PCT(24), 20);
             cui_skeleton(ui, CUI_FILL, 12);
-            cui_skeleton(ui, CUI_FILL, 44);
+            cui_skeleton(ui, CUI_PCT(55), 12);
         }
-        cui_secondary(ui, text.loading);
+        cui_row(ui, .gap = MW_UI_SPACE_2, .align = CUI_ALIGN_CENTER) {
+            cui_spinner(ui, 16, .style = CUI_SPINNER_COMET);
+            cui_secondary(ui, text.loading);
+        }
+    }
+}
+
+/* Unlocked summary surface: neutral ink card, quiet hairline, one success
+ * status rail, matching the Health/Leak summary cards. */
+static void paint_history_summary(cui_ctx *ui, const char *id, cui_color rail)
+{
+    cui_rect r = cui_get_rect(ui, cui_make_id(ui, id));
+    cui_theme *theme = cui_theme_get(ui);
+    float radius = theme ? theme->radius_surface : 18.0f;
+
+    if (r.w <= 0 || r.h <= 0)
+        return;
+    cui_draw_rect(ui, r, CUI_CORNERS(radius),
+                  cui_color_of(ui, CUI_COLOR_SURFACE));
+    cui_draw_rect_border(ui, r, CUI_CORNERS(radius), (cui_color){ 0 },
+                         cui_color_of(ui, CUI_COLOR_BORDER), 1.0f);
+    {
+        float rail_h = r.h > radius * 2.0f ? r.h - radius * 2.0f : r.h;
+        float rail_y = r.h > radius * 2.0f ? r.y + radius : r.y;
+        cui_rect bar = { r.x, rail_y, 3.0f, rail_h };
+
+        cui_draw_rect(ui, bar, CUI_CORNERS(1.5f), rail);
     }
 }
 
@@ -240,18 +266,37 @@ void draw_history(cui_ctx *ui, const char *socket_path,
                .width = CUI_FILL) {
         cui_heading(ui, text.history, 2);
         cui_secondary(ui, text.history_description);
+        {
+            bool locked_view = history->checked && history->ok &&
+                               history->locked;
+
+            if (history->notice && !locked_view)
+                cui_alert(ui, history->notice, .tone = history->notice_tone);
+        }
 
         if (!history->checked) {
             history_loading(ui);
         } else if (!history->ok) {
             cui_alert(ui, text.history_unavailable, .tone = CUI_TONE_DANGER);
         } else if (history->locked) {
-            cui_alert(ui, text.history_locked_banner,
-                      .tone = CUI_TONE_WARNING);
+            cui_color rail = cui_color_of(ui, CUI_COLOR_WARNING);
+
+            paint_history_summary(ui, "history-summary", rail);
+            cui_box(ui, .id = "history-summary", .width = CUI_FILL,
+                    .pad = MW_UI_SPACE_4, .gap = MW_UI_SPACE_3) {
+                cui_row(ui, .gap = MW_UI_SPACE_2, .align = CUI_ALIGN_CENTER) {
+                    cui_icon(ui, CUI_ICON_LOCK, 24, rail);
+                    cui_heading(ui, history->exists
+                                        ? text.history_locked_title
+                                        : text.history_create_title,
+                                3);
+                }
+                cui_secondary(ui, history->exists
+                                      ? text.history_locked_detail
+                                      : text.history_create_detail);
+            }
             cui_card(ui, .id = "history-unlock", .pad = MW_UI_SPACE_4,
                      .gap = MW_UI_SPACE_3, .width = CUI_FILL) {
-                if (!history->exists)
-                    cui_secondary(ui, text.history_create_hint);
                 if (cui_input(ui, "history-passphrase", history->passphrase,
                               sizeof history->passphrase,
                               .label = text.history_passphrase,
@@ -260,15 +305,25 @@ void draw_history(cui_ctx *ui, const char *socket_path,
                               .autofocus = true) &
                     CUI_SUBMITTED)
                     submit = history->exists ? 1 : 2;
+                if (history->notice)
+                    cui_alert(ui, history->notice,
+                              .tone = history->notice_tone);
                 if (history->exists) {
-                    if (cui_button(ui, text.history_unlock,
-                                   .variant = CUI_BUTTON_PRIMARY,
-                                   .disabled = len == 0))
-                        submit = 1;
-                } else if (cui_button(ui, text.history_create,
-                                      .variant = CUI_BUTTON_PRIMARY,
-                                      .disabled = len < MW_HISTORY_PASS_MIN)) {
-                    submit = 2;
+                    cui_row(ui, .width = CUI_FILL,
+                            .justify = CUI_JUSTIFY_END) {
+                        if (cui_button(ui, text.history_unlock,
+                                       .variant = CUI_BUTTON_PRIMARY,
+                                       .disabled = len == 0))
+                            submit = 1;
+                    }
+                } else {
+                    cui_row(ui, .width = CUI_FILL,
+                            .justify = CUI_JUSTIFY_END) {
+                        if (cui_button(ui, text.history_create,
+                                       .variant = CUI_BUTTON_PRIMARY,
+                                       .disabled = len < MW_HISTORY_PASS_MIN))
+                            submit = 2;
+                    }
                 }
             }
         } else {
@@ -276,28 +331,59 @@ void draw_history(cui_ctx *ui, const char *socket_path,
             char default_name[128];
 
             (void)snprintf(count_line, sizeof count_line,
-                           text.history_sites_format, history->count);
-            cui_alert(ui, count_line, .tone = CUI_TONE_SUCCESS);
-            cui_row(ui, .width = CUI_FILL, .gap = MW_UI_SPACE_2,
-                    .align = CUI_ALIGN_CENTER) {
-                if (cui_button(ui, text.export_button,
-                               .variant = CUI_BUTTON_SECONDARY,
-                               .icon = CUI_ICON_DOWNLOAD,
-                               .disabled = !history->sites_loaded)) {
-                    export_failed = 0;
-                    export_open = true;
+                           text.history_sites_format, history->count,
+                           history->count == 1 ? "" : "s");
+            paint_history_summary(ui, "history-summary",
+                                  cui_color_of(ui, CUI_COLOR_SUCCESS));
+            cui_box(ui, .id = "history-summary", .width = CUI_FILL,
+                    .pad = MW_UI_SPACE_4, .gap = MW_UI_SPACE_3) {
+                cui_row(ui, .width = CUI_FILL, .gap = MW_UI_SPACE_4,
+                        .align = CUI_ALIGN_START) {
+                    cui_column(ui, .width = CUI_FILL,
+                               .gap = MW_UI_SPACE_2) {
+                        cui_row(ui, .gap = MW_UI_SPACE_2,
+                                .align = CUI_ALIGN_CENTER) {
+                            cui_icon(ui, CUI_ICON_HISTORY, 24,
+                                     cui_color_of(ui, CUI_COLOR_SUCCESS));
+                            cui_heading(ui, text.history_unlocked_title, 3);
+                        }
+                        cui_secondary(ui, count_line);
+                    }
+                    cui_column(ui, .width = CUI_PX(180),
+                               .gap = MW_UI_SPACE_2) {
+                        if (cui_button(ui, text.history_lock,
+                                       .variant = CUI_BUTTON_OUTLINE,
+                                       .full_width = true))
+                            lock = 1;
+                    }
                 }
-                if (cui_button(ui, text.history_wipe,
-                               .variant = CUI_BUTTON_OUTLINE))
-                    wipe_open = true;
-                cui_spacer(ui);
-                if (cui_button(ui, text.history_lock,
-                               .variant = CUI_BUTTON_OUTLINE))
-                    lock = 1;
             }
-            if (export_failed)
-                cui_alert(ui, text.history_export_failed,
-                          .tone = CUI_TONE_DANGER);
+
+            cui_card(ui, .id = "history-actions", .pad = MW_UI_SPACE_4,
+                     .gap = MW_UI_SPACE_3, .width = CUI_FILL) {
+                cui_row(ui, .width = CUI_FILL, .gap = MW_UI_SPACE_3,
+                        .align = CUI_ALIGN_CENTER, .wrap = true) {
+                    cui_column(ui, .width = CUI_FILL,
+                               .gap = MW_UI_SPACE_1) {
+                        cui_label(ui, text.history_actions_title);
+                        cui_secondary(ui, text.history_export_hint);
+                    }
+                    if (cui_button(ui, text.export_button,
+                                   .variant = CUI_BUTTON_SECONDARY,
+                                   .icon = CUI_ICON_DOWNLOAD,
+                                   .disabled = !history->sites_loaded)) {
+                        export_failed = 0;
+                        export_open = true;
+                    }
+                    if (cui_button(ui, text.history_wipe,
+                                   .variant = CUI_BUTTON_OUTLINE))
+                        wipe_open = true;
+                }
+                if (export_failed)
+                    cui_alert(ui, text.history_export_failed,
+                              .tone = CUI_TONE_DANGER);
+            }
+
             (void)snprintf(default_name, sizeof default_name,
                            text.history_export_name_format, MW_PRODUCT_SLUG);
             if (cui_file_picker(ui, "history-export", &export_open,
@@ -313,31 +399,34 @@ void draw_history(cui_ctx *ui, const char *socket_path,
                     export_failed = 1;
                 }
             }
-            cui_secondary(ui, text.history_export_hint);
 
-            cui_label(ui, text.history_sites_heading);
-            if (!history->sites_loaded) {
-                cui_secondary(ui, text.history_sites_loading);
-            } else if (history->sites_count == 0) {
-                (void)cui_empty_state(ui, text.history_sites_empty,
-                                      .icon = CUI_ICON_HISTORY,
-                                      .description =
-                                          text.history_sites_empty_hint);
-            } else {
-                int first, last, i;
+            cui_heading(ui, text.history_sites_heading, 4);
+            cui_card(ui, .id = "history-sites-card", .pad = MW_UI_SPACE_3,
+                     .gap = MW_UI_SPACE_2, .width = CUI_FILL) {
+                if (!history->sites_loaded) {
+                    cui_row(ui, .gap = MW_UI_SPACE_2,
+                            .align = CUI_ALIGN_CENTER) {
+                        cui_spinner(ui, 16, .style = CUI_SPINNER_COMET);
+                        cui_secondary(ui, text.history_sites_loading);
+                    }
+                } else if (history->sites_count == 0) {
+                    (void)cui_empty_state(ui, text.history_sites_empty,
+                                          .icon = CUI_ICON_HISTORY,
+                                          .description =
+                                              text.history_sites_empty_hint);
+                } else {
+                    int first, last, i;
 
-                cui_virtual_list_begin(ui, "history-sites",
-                                       (int)history->sites_count, 48,
-                                       CUI_PX(300), &first, &last);
-                for (i = first; i < last; i++)
-                    if (site_row(ui, &history->sites[i]))
-                        forget_at = i;
-                cui_virtual_list_end(ui);
+                    cui_virtual_list_begin(ui, "history-sites",
+                                           (int)history->sites_count, 48,
+                                           CUI_PX(300), &first, &last);
+                    for (i = first; i < last; i++)
+                        if (site_row(ui, &history->sites[i]))
+                            forget_at = i;
+                    cui_virtual_list_end(ui);
+                }
             }
         }
-
-        if (history->notice)
-            cui_alert(ui, history->notice, .tone = history->notice_tone);
     }
 
     /* Wiping the list is not undoable, so it asks first (F10). */

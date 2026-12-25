@@ -27,6 +27,14 @@ All notable changes to SteadiPie are recorded here. Versions follow
   notices moved under the header, empty state wrapped in a card, loading
   spinner added, rule cards gained a divider between match and action
   sections, and the enforcement note moved into its own info card.
+- Tidied the Site history tab: unlocked view now has a summary card with
+  count and Lock now, Export/Wipe plus the plain-text export hint moved into a
+  History file strip, the remembered-sites list sits in a card with spinner
+  and empty state, save notices moved under the header, and the header
+  description/count wording was tightened.
+- Site history locked/create views now use a status summary card (lock icon,
+  concise impact) instead of a warning banner; passphrase errors appear inside
+  the passphrase card next to the field.
 
 ## [0.2.8] - 2026-12-25
 
