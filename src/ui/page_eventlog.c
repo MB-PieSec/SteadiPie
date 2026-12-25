@@ -216,14 +216,21 @@ static void draw_unsafe_timeline(cui_ctx *ui, dashboard_state *dashboard,
                                 unsigned long long now)
 {
     const char *line;
-    int items = 0;
+    size_t total = 0;
+    size_t drawn = 0;
 
     if (!dashboard->unsafe_checked) {
-        cui_skeleton_group(ui, .dither = true, .gap = MW_UI_SPACE_2) {
-            cui_skeleton(ui, CUI_FILL, 18);
-            cui_skeleton(ui, CUI_FILL, 18);
+        cui_card(ui, .id = "unsafe-loading", .pad = MW_UI_SPACE_4,
+                 .gap = MW_UI_SPACE_3, .width = CUI_FILL) {
+            cui_skeleton_group(ui, .dither = true, .gap = MW_UI_SPACE_2) {
+                cui_skeleton(ui, CUI_FILL, 18);
+                cui_skeleton(ui, CUI_FILL, 18);
+            }
+            cui_row(ui, .gap = MW_UI_SPACE_2, .align = CUI_ALIGN_CENTER) {
+                cui_spinner(ui, 16, .style = CUI_SPINNER_COMET);
+                cui_secondary(ui, text.loading);
+            }
         }
-        cui_secondary(ui, text.loading);
         return;
     }
     if (!dashboard->unsafe_ok) {
@@ -236,49 +243,72 @@ static void draw_unsafe_timeline(cui_ctx *ui, dashboard_state *dashboard,
         unsigned long long start = 0, end = 0;
         unsigned cause = 0;
 
-        if (parse_period(line, &start, &end, &cause)) {
-            char title[128];
-            char when[64];
-            char dur[32];
-            char desc[192];
-            struct tm *gt;
-            struct tm tm;
-            time_t t = (time_t)start;
-            unsigned long long until = end ? end : now;
-            const char *cause_text =
-                cause == 1 ? text.unsafe_cause_paused : text.unsafe_cause_unarmed;
-
-            /* gmtime is the C99 portable one (gmtime_r needs POSIX); the
-             * UI is single-threaded so the static result is safe to copy. */
-            gt = gmtime(&t);
-            if (gt) {
-                tm = *gt;
-                (void)strftime(when, sizeof when, "%Y-%m-%d %H:%M", &tm);
-            } else
-                (void)snprintf(when, sizeof when, "%llu", start);
-            format_duration(dur, sizeof dur, until > start ? until - start : 0);
-            (void)snprintf(title, sizeof title, text.unsafe_started_format,
-                           when);
-            if (end)
-                (void)snprintf(desc, sizeof desc, "%s · %s", cause_text,
-                               dur);
-            else
-                (void)snprintf(desc, sizeof desc, "%s · %s · %s", cause_text,
-                               text.unsafe_ongoing, dur);
-            cui_timeline_item(ui, title, .time = when, .description = desc,
-                              .icon = cause == 1 ? CUI_ICON_PAUSE
-                                                 : CUI_ICON_TRIANGLE_ALERT,
-                              .tone = CUI_TONE_DANGER);
-            items++;
-        }
+        if (parse_period(line, &start, &end, &cause))
+            total++;
         if (!nl)
             break;
         line = nl + 1;
     }
-    if (items == 0)
-        (void)cui_empty_state(ui, text.no_unsafe_moments,
-                              .icon = CUI_ICON_SHIELD,
-                              .description = text.no_unsafe_moments_description);
+    if (total == 0) {
+        cui_card(ui, .id = "unsafe-empty", .pad = MW_UI_SPACE_4,
+                 .width = CUI_FILL) {
+            (void)cui_empty_state(
+                ui, text.no_unsafe_moments, .icon = CUI_ICON_SHIELD,
+                .description = text.no_unsafe_moments_description);
+        }
+        return;
+    }
+
+    line = dashboard->unsafe_periods;
+    cui_card(ui, .id = "unsafe-timeline", .pad = MW_UI_SPACE_4,
+             .gap = MW_UI_SPACE_4, .width = CUI_FILL) {
+        while (line && *line) {
+            const char *nl = strchr(line, '\n');
+            unsigned long long start = 0, end = 0;
+            unsigned cause = 0;
+
+            if (parse_period(line, &start, &end, &cause)) {
+                char when[64];
+                char dur[32];
+                char desc[192];
+                struct tm *gt;
+                struct tm tm;
+                time_t t = (time_t)start;
+                unsigned long long until = end ? end : now;
+                const char *cause_text =
+                    cause == 1 ? text.unsafe_cause_paused
+                               : text.unsafe_cause_unarmed;
+
+                /* gmtime is the C99 portable one (gmtime_r needs POSIX);
+                 * the UI is single-threaded so the static result is safe
+                 * to copy. */
+                gt = gmtime(&t);
+                if (gt) {
+                    tm = *gt;
+                    (void)strftime(when, sizeof when, "%Y-%m-%d %H:%M",
+                                   &tm);
+                } else {
+                    (void)snprintf(when, sizeof when, "%llu", start);
+                }
+                format_duration(dur, sizeof dur,
+                                until > start ? until - start : 0);
+                if (end)
+                    (void)snprintf(desc, sizeof desc, "%s", dur);
+                else
+                    (void)snprintf(desc, sizeof desc, "%s · %s",
+                                   text.unsafe_ongoing, dur);
+                drawn++;
+                cui_timeline_item(
+                    ui, cause_text, .time = when, .description = desc,
+                    .icon = cause == 1 ? CUI_ICON_PAUSE
+                                       : CUI_ICON_TRIANGLE_ALERT,
+                    .tone = CUI_TONE_DANGER, .last = drawn == total);
+            }
+            if (!nl)
+                break;
+            line = nl + 1;
+        }
+    }
 }
 
 /* D2: event export pages through the daemon off the frame loop. */
@@ -312,11 +342,10 @@ void draw_event_log(cui_ctx *ui, const char *socket_path,
                .width = CUI_FILL) {
         char default_name[128];
 
-        cui_heading(ui, text.event_log, 2);
-        cui_secondary(ui, text.event_log_description);
-        /* DESIGN 6.3: one secondary Export button in the header row, toast
-         * on success, alert on failure, no other controls. */
-        cui_row(ui, .gap = MW_UI_SPACE_2, .align = CUI_ALIGN_CENTER) {
+        cui_row(ui, .width = CUI_FILL, .gap = MW_UI_SPACE_3,
+                .align = CUI_ALIGN_CENTER, .wrap = true) {
+            cui_heading(ui, text.event_log, 2);
+            cui_spacer(ui);
             if (cui_button(ui, text.refresh,
                            .variant = CUI_BUTTON_SECONDARY)) {
                 /* An explicit Refresh re-shows a cleared view of the same
@@ -331,6 +360,7 @@ void draw_event_log(cui_ctx *ui, const char *socket_path,
                 export_open = 1;
             }
         }
+        cui_secondary(ui, text.event_log_description);
         if (export_failed)
             cui_alert(ui, text.export_failed, .tone = CUI_TONE_DANGER);
         (void)snprintf(default_name, sizeof default_name,
@@ -358,21 +388,31 @@ void draw_event_log(cui_ctx *ui, const char *socket_path,
         if (*section == 1) {
             draw_unsafe_timeline(ui, dashboard, now);
         } else if (!dashboard->events_checked) {
-            cui_skeleton_group(ui, .dither = true, .gap = MW_UI_SPACE_2) {
-                cui_skeleton(ui, CUI_FILL, 18);
-                cui_skeleton(ui, CUI_FILL, 18);
-                cui_skeleton(ui, CUI_FILL, 18);
-                cui_skeleton(ui, CUI_FILL, 18);
+            cui_card(ui, .id = "eventlog-loading", .pad = MW_UI_SPACE_4,
+                     .gap = MW_UI_SPACE_3, .width = CUI_FILL) {
+                cui_skeleton_group(ui, .dither = true,
+                                   .gap = MW_UI_SPACE_2) {
+                    cui_skeleton(ui, CUI_FILL, 18);
+                    cui_skeleton(ui, CUI_FILL, 18);
+                    cui_skeleton(ui, CUI_FILL, 18);
+                }
+                cui_row(ui, .gap = MW_UI_SPACE_2,
+                        .align = CUI_ALIGN_CENTER) {
+                    cui_spinner(ui, 16, .style = CUI_SPINNER_COMET);
+                    cui_secondary(ui, text.loading);
+                }
             }
-            cui_secondary(ui, text.loading);
         } else if (!dashboard->events_ok) {
             /* DESIGN 6.3: never show "no events" when the problem is that
              * the daemon cannot be reached. */
             cui_alert(ui, text.events_unavailable, .tone = CUI_TONE_DANGER);
         } else if (dashboard->events[0] == '\0') {
-            (void)cui_empty_state(ui, text.no_events,
-                                  .icon = CUI_ICON_LIST,
-                                  .description = text.no_events_description);
+            cui_card(ui, .id = "eventlog-empty", .pad = MW_UI_SPACE_4,
+                     .width = CUI_FILL) {
+                (void)cui_empty_state(
+                    ui, text.no_events, .icon = CUI_ICON_LIST,
+                    .description = text.no_events_description);
+            }
         } else {
             cui_log_buffer *log =
                 cui_state(ui, cui_make_id(ui, "events-log"),

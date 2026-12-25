@@ -222,7 +222,7 @@ const ui_strings text = {
     "Event log export failed. The daemon may be unreachable.",
     "Log",
     "Unsafe moments",
-    "No unsafe moments recorded.",
+    "No unsafe moments recorded",
     "Protection was never down during the daemon's lifetime.",
     "Could not read the unsafe moments from the daemon.",
     "Paused by you",

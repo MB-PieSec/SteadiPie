@@ -43,6 +43,11 @@ All notable changes to SteadiPie are recorded here. Versions follow
   Launch browser moved into the Hardened launch card header, shared notices
   moved under the page header, loading spinner added, and a divider added
   before the browser selector.
+- Tidied the Event log tab: Refresh/Export moved into the header row,
+  loading/empty states wrapped in cards with a spinner, unsafe-moments
+  timeline and empty state placed in cards, timeline titles now show the
+  cause while the date/time stays in the time column, and the final timeline
+  item is marked last.
 
 ## [0.2.8] - 2026-12-25
 

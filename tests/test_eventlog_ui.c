@@ -124,15 +124,35 @@ int main(void)
     cui_set_reduced_motion(ui, true);
     frames(ui, &d, 3); /* first read: the loading placeholders */
     CHECK(ui_draw_nonempty(ui));
+    CHECK(cui_get_rect(ui, cui_make_id(ui, "eventlog-loading")).h > 0);
     d.events_checked = 1;
     frames(ui, &d, 3);
     CHECK(ui_draw_nonempty(ui));
     d.events[0] = '\0';
     frames(ui, &d, 3);
     CHECK(ui_draw_nonempty(ui));
+    CHECK(cui_get_rect(ui, cui_make_id(ui, "eventlog-empty")).h > 0);
     d.events_ok = 0;
     frames(ui, &d, 3);
     CHECK(ui_draw_nonempty(ui));
+
+    /* Unsafe moments: timeline and empty states sit in their own cards. */
+    {
+        memset(&d, 0, sizeof d);
+        d.events_ok = 1;
+        d.events_checked = 1;
+        d.eventlog_section = 1;
+        d.unsafe_checked = 1;
+        d.unsafe_ok = 1;
+        (void)snprintf(d.unsafe_periods, sizeof d.unsafe_periods,
+                       "1765700000|1765700300|2\n"
+                       "1765704000|0|1\n");
+        frames(ui, &d, 3);
+        CHECK(cui_get_rect(ui, cui_make_id(ui, "unsafe-timeline")).h > 0);
+        d.unsafe_periods[0] = '\0';
+        frames(ui, &d, 3);
+        CHECK(cui_get_rect(ui, cui_make_id(ui, "unsafe-empty")).h > 0);
+    }
 
     /* BUG-060: a tail with more than the 24-line console budget keeps the
      * newest lines, not the oldest ones. */
