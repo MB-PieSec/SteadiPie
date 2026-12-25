@@ -6,7 +6,7 @@ cmake_minimum_required(VERSION 3.14)
 set(MW_PRODUCT_NAME "SteadiPie")
 set(MW_PRODUCT_SLUG "steadipie")
 
-project(${MW_PRODUCT_NAME} VERSION 0.2.7 LANGUAGES C)
+project(${MW_PRODUCT_NAME} VERSION 0.2.8 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 99)
 set(CMAKE_C_STANDARD_REQUIRED ON)

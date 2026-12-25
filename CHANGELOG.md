@@ -3,7 +3,7 @@
 All notable changes to SteadiPie are recorded here. Versions follow
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.2.8] - 2026-12-25
 
 ### Added
 
@@ -16,6 +16,10 @@ All notable changes to SteadiPie are recorded here. Versions follow
   snapshot, the extension may read the existing `rules` command, and both
   manifests declare `action` and icons; no new browser permissions are
   requested.
+
+### Changed
+
+- Version bumped from 0.2.7 to 0.2.8.
 
 ## [0.2.7] - 2026-12-25
 
