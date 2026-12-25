@@ -94,7 +94,7 @@ function makePopupHarness(options) {
     },
     chrome: {
       runtime: {
-        getManifest: () => ({ name: "SteadiPie", version: "0.2.8" }),
+        getManifest: () => ({ name: "SteadiPie", version: "0.3.0" }),
         sendMessage: (msg, cb) => {
           sent.push(msg);
           if (opts.promiseStyle) {
@@ -131,7 +131,7 @@ function statusReply(overrides) {
     id: 34, ok: 1, mode: 3,
     last_seen: Math.floor(Date.now() / 1000) - 125,
     contexts: 42, visits: 17,
-    version: "0.2.8",
+    version: "0.3.0",
     ip: "203.0.113.7", family: 4, tunnel: 1,
     country: "DE", region: "Berlin", city: "Berlin",
     timezone: "Europe/Berlin", lat: "52.5200", lon: "13.4050",
@@ -152,7 +152,7 @@ function makeBackgroundHarness() {
   let messageListener = null;
   let statusReplyValue = {
     id: 34, ok: 1, mode: 3, last_seen: 0, contexts: 0, visits: 0,
-    version: "0.2.8", ip: "203.0.113.7", family: 4, tunnel: 1,
+    version: "0.3.0", ip: "203.0.113.7", family: 4, tunnel: 1,
     country: "DE", region: "Berlin", city: "Berlin",
     timezone: "Europe/Berlin", lat: "52.5200", lon: "13.4050",
     profile: "home", tz: "Europe/Berlin", tz_mode: "follow-ip",
@@ -169,7 +169,7 @@ function makeBackgroundHarness() {
     onInstalled: { addListener: () => {} },
     onStartup: { addListener: () => {} },
     onMessage: { addListener: (fn) => { messageListener = fn; } },
-    getManifest: () => ({ name: "SteadiPie", version: "0.2.8" }),
+    getManifest: () => ({ name: "SteadiPie", version: "0.3.0" }),
     connectNative: () => {
       const p = {
         postMessage: (msg) => {
@@ -283,8 +283,8 @@ function makeBackgroundHarness() {
     check(popup.elements["d-apis"].textContent === "Enabled" &&
           popup.elements["d-apis-detail"].textContent.includes("Geolocation"),
           "popup: detail overridden APIs wrong");
-    check(popup.elements["d-ext-version"].textContent === "0.2.8" &&
-          popup.elements["d-daemon-version"].textContent === "0.2.8",
+    check(popup.elements["d-ext-version"].textContent === "0.3.0" &&
+          popup.elements["d-daemon-version"].textContent === "0.3.0",
           "popup: versions wrong");
     check(popup.elements.contexts.textContent === "42" &&
           popup.elements.visits.textContent === "17" &&
@@ -526,7 +526,7 @@ function makeBackgroundHarness() {
     bg.actionCalls.length = 0;
     bg.setStatus({
       id: 34, ok: 1, mode: 0, last_seen: 0, contexts: 0, visits: 0,
-      version: "0.2.8", ip: "203.0.113.7", family: 4, tunnel: 0,
+      version: "0.3.0", ip: "203.0.113.7", family: 4, tunnel: 0,
       country: "DE", region: "Berlin", city: "Berlin",
       timezone: "Europe/Berlin", lat: "52.5200", lon: "13.4050",
       profile: "home", tz: "Europe/Berlin", tz_mode: "follow-ip",
@@ -575,7 +575,7 @@ function makeBackgroundHarness() {
     });
     bg.setStatus({
       id: 34, ok: 1, mode: 3, last_seen: 0, contexts: 0, visits: 0,
-      version: "0.2.8", ip: "", family: 0, tunnel: 0,
+      version: "0.3.0", ip: "", family: 0, tunnel: 0,
       country: "", region: "", city: "", timezone: "", lat: "", lon: "",
       profile: "", tz: "", tz_mode: "", locale: "",
     });

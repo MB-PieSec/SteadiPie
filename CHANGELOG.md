@@ -3,7 +3,7 @@
 All notable changes to SteadiPie are recorded here. Versions follow
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.3.0] - 2026-12-25
 
 ### Changed
 
@@ -51,6 +51,7 @@ All notable changes to SteadiPie are recorded here. Versions follow
 - Tidied Settings: loading skeleton gained a spinner, Network IP endpoints
   use a responsive two-column grid (stacks at the 900px minimum), and
   Reconnect places Run now + Save in one action row instead of stacking them.
+- Version bumped from 0.2.8 to 0.3.0.
 
 ## [0.2.8] - 2026-12-25
 

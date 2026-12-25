@@ -25,7 +25,7 @@ the subject.
 
 Please include:
 
-- **Version**: for example `0.2.8 Beta`, and the commit hash if building from
+- **Version**: for example `0.3.0 Beta`, and the commit hash if building from
   source.
 - **Environment**: distribution and version, CPU architecture, and how
   SteadiPie was installed (source build, DEB, RPM or Arch package).
