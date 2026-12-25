@@ -128,6 +128,10 @@ states=(
     history-unreachable
     history-list
     history-mismatch
+    health
+    health-pass
+    health-empty
+    health-loading
 )
 
 sizes=("1280x800" "900x600")

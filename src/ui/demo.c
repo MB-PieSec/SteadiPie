@@ -337,6 +337,63 @@ static void fill_leak(dashboard_state *d)
     }
 }
 
+static void demo_health_check(mw_diag_report *r, const char *name,
+                              mw_diag_status status, const char *detail,
+                              const char *fix)
+{
+    mw_diag_check *c;
+
+    if (r->count >= MW_DIAG_MAX_CHECKS)
+        return;
+    c = &r->checks[r->count++];
+    c->name = name;
+    c->status = status;
+    (void)snprintf(c->detail, sizeof c->detail, "%s", detail ? detail : "");
+    (void)snprintf(c->fix, sizeof c->fix, "%s", fix ? fix : "");
+    if (status == MW_DIAG_PASS)
+        r->passed++;
+    else if (status == MW_DIAG_WARN)
+        r->warned++;
+    else
+        r->failed++;
+}
+
+static void fill_health(dashboard_state *d, int attention)
+{
+    mw_diag_report *r = &d->health.report;
+
+    d->tab = 9;
+    d->health.checked = 1;
+    if (!attention) {
+        demo_health_check(r, "Service active", MW_DIAG_PASS,
+                          "daemon socket accepts connections", "");
+        demo_health_check(r, "Socket permissions", MW_DIAG_PASS,
+                          "/run/steadipie/daemon.sock mode 0666", "");
+        demo_health_check(r, "Allow-list", MW_DIAG_PASS,
+                          "current uid is allowed", "");
+        demo_health_check(r, "nft present", MW_DIAG_PASS,
+                          "nft found on PATH", "");
+        demo_health_check(r, "resolv.conf mode", MW_DIAG_PASS,
+                          "points at a loopback/local DNS forwarder", "");
+        return;
+    }
+    demo_health_check(r, "Service active", MW_DIAG_PASS,
+                      "daemon socket accepts connections", "");
+    demo_health_check(r, "Socket permissions", MW_DIAG_PASS,
+                      "/run/steadipie/daemon.sock mode 0666", "");
+    demo_health_check(r, "Allow-list", MW_DIAG_PASS,
+                      "current uid is allowed", "");
+    demo_health_check(r, "nft tables", MW_DIAG_FAIL,
+                      "cannot read nftables tables (needs root/CAP_NET_ADMIN?)",
+                      "Run: sudo steadipectl doctor");
+    demo_health_check(r, "resolv.conf mode", MW_DIAG_WARN,
+                      "points at a loopback/local DNS forwarder",
+                      "Turn on DNS takeover in Settings -> DNS or point "
+                      "resolv.conf at the local resolver");
+    demo_health_check(r, "Native messaging manifests", MW_DIAG_PASS,
+                      "Chrome, Chromium and Firefox manifests found", "");
+}
+
 /* Fills d from scratch for the named state; 1 when the name was known. */
 int demo_apply(dashboard_state *d, const char *name)
 {
@@ -648,6 +705,24 @@ int demo_apply(dashboard_state *d, const char *name)
         d->history.sites_count = sizeof hosts / sizeof hosts[0];
         d->history.sites_loaded = 1;
         d->history.count = d->history.sites_count;
+        return 1;
+    }
+    if (strcmp(name, "health") == 0) {
+        fill_health(d, 1);
+        return 1;
+    }
+    if (strcmp(name, "health-pass") == 0) {
+        fill_health(d, 0);
+        return 1;
+    }
+    if (strcmp(name, "health-empty") == 0) {
+        d->tab = 9;
+        d->health.checked = 1;
+        return 1;
+    }
+    if (strcmp(name, "health-loading") == 0) {
+        d->tab = 9;
+        d->health.checked = 0;
         return 1;
     }
     if (strcmp(name, "history-mismatch") == 0) {

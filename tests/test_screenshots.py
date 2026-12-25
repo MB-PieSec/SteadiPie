@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Verify the C7 screenshot baseline manifest and state matrix.
 
-Reads the 50 state names and the four variants (dark/light x 1280x800/900x600)
+Reads the 54 state names and the four variants (dark/light x 1280x800/900x600)
 from scripts/ui_shots.sh, checks every expected PNG exists and is non-empty,
 and checks SHA256SUMS matches every PNG with no missing or extra entries.
 """
@@ -19,8 +19,8 @@ if not m:
     print("FAIL: cannot parse states array from scripts/ui_shots.sh")
     sys.exit(1)
 states = [line.strip() for line in m.group(1).splitlines() if line.strip()]
-if len(states) != 50:
-    print(f"FAIL: expected 50 states, parsed {len(states)}")
+if len(states) != 54:
+    print(f"FAIL: expected 54 states, parsed {len(states)}")
     sys.exit(1)
 
 expected = set()

@@ -516,6 +516,14 @@ typedef struct ui_strings {
     const char *alerts_less;
     const char *firewall_truth_label;
     const char *truth_badge_format;
+    const char *health_diagnostics_title;
+    const char *health_summary_pass;
+    const char *health_summary_warn;
+    const char *health_summary_fail;
+    const char *health_summary_format;
+    const char *health_needs_attention_title;
+    const char *health_passed_format;
+    const char *health_fix_label;
 } ui_strings;
 
 extern const ui_strings text;

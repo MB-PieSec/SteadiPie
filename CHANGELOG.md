@@ -3,6 +3,18 @@
 All notable changes to SteadiPie are recorded here. Versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- Tidied the Health tab: a summary card now shows overall status and
+  pass/warning/failure counts, failed and warning checks appear first with
+  clearer fix callouts, passed checks are a compact list, diagnostics copy
+  moved to its own strip, and re-running checks keeps the previous report
+  visible until the new one lands.
+- Added Health demo/screenshot states (`health`, `health-pass`,
+  `health-empty`, `health-loading`) and a UI regression test.
+
 ## [0.2.8] - 2026-12-25
 
 ### Added
