@@ -191,6 +191,18 @@ int main(void)
     /* Drawing the results offers "Run again" and a drill switch that flips
      * the stored choice. */
     frames(ui, &d, 3);
+    {
+        cui_rect summary = cui_get_rect(ui, cui_make_id(ui, "leak-summary"));
+        cui_rect options = cui_get_rect(ui, cui_make_id(ui, "leak-options"));
+        cui_rect issue = cui_get_rect(ui, cui_make_id(ui, "leak-issue-1"));
+        cui_rect passed = cui_get_rect(ui, cui_make_id(ui, "leak-passed"));
+
+        CHECK(summary.h > 0 && options.h > 0);
+        CHECK(issue.h > 0 && passed.h > 0);
+        CHECK(summary.y < options.y);
+        CHECK(options.y < issue.y);
+        CHECK(issue.y < passed.y);
+    }
     click_id(ui, &d, ui_switch_id(text.leak_drill));
     CHECK(d.leak.drill == 0);
     click_id(ui, &d, ui_switch_id(text.leak_drill));
@@ -230,6 +242,8 @@ int main(void)
     click(ui, &d, text.leak_run_again);
     CHECK(d.leak.checked == 1 && d.leak.ok == 0);
     CHECK(d.leak.count == 0);
+    frames(ui, &d, 2);
+    CHECK(cui_get_rect(ui, cui_make_id(ui, "leak-unavailable")).h > 0);
 
     kill(child, SIGTERM);
     waitpid(child, NULL, 0);

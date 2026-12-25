@@ -119,6 +119,7 @@ states=(
     browser-loading
     browser-unsaved
     leak
+    leak-pass
     leak-empty
     leak-loading
     history

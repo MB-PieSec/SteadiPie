@@ -14,6 +14,11 @@ All notable changes to SteadiPie are recorded here. Versions follow
   visible until the new one lands.
 - Added Health demo/screenshot states (`health`, `health-pass`,
   `health-empty`, `health-loading`) and a UI regression test.
+- Tidied the Leak test tab: summary card with status rail and pass/fail/
+  warning/skipped counts, failures before warnings with clear fix labels,
+  compact passed/skipped lists, its own Test options strip for the kill-switch
+  drill, and a cleaner empty/error/loading state.
+- Added the `leak-pass` demo/screenshot state and extended the Leak UI test.
 
 ## [0.2.8] - 2026-12-25
 

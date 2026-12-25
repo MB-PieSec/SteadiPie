@@ -13,9 +13,9 @@ The data is made up: every address comes from the documentation ranges
 
 Captures, since R9 (the full matrix of observability):
 
-- 54 demo states × {1280x800 dark, 1280x800 light, 900x600 dark, 900x600 light}
-  = 216 state images, plus the two `hero-c-*` images and `win-hello.png`
-  (219 PNGs total). Names: `<state>.png`, `<state>-light.png`,
+- 55 demo states × {1280x800 dark, 1280x800 light, 900x600 dark, 900x600 light}
+  = 220 state images, plus the two `hero-c-*` images and `win-hello.png`
+  (223 PNGs total). Names: `<state>.png`, `<state>-light.png`,
   `<state>-min.png`, `<state>-min-light.png`.
 - States: the nine dashboard states (`dashboard-unreachable`, `loading`,
   `inactive`, `protected`, `reduced-motion`, `paused`, `blocked-ip`,
@@ -24,7 +24,7 @@ Captures, since R9 (the full matrix of observability):
   normal/DNS/loading/unsaved/network/network-unsaved/appearance/timezone/
   reconnect/unreachable, profiles normal/empty/loading/unsaved, rules
   normal/empty/loading/unsaved, apps normal/empty/loading/unsaved, browser
-  normal/empty/loading/unsaved, leak normal/empty/loading, health
+  normal/empty/loading/unsaved, leak normal/pass/empty/loading, health
   attention/pass/empty/loading, and history
   normal/empty/loading/unlocked/unreachable/list/mismatch.
 

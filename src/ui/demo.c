@@ -337,6 +337,41 @@ static void fill_leak(dashboard_state *d)
     }
 }
 
+static void fill_leak_pass(dashboard_state *d)
+{
+    static const mw_leak_check demo[] = {
+        { "public-ip", MW_LEAK_PASS, "Public IP",
+          "Your public IP is 203.0.113.42 and matches the kill switch "
+          "expectation.", "" },
+        { "ipv6", MW_LEAK_PASS, "IPv6",
+          "Global IPv6 2001:db8::9 is on tunnel interface wg0.", "" },
+        { "dns", MW_LEAK_PASS, "DNS",
+          "The local resolver is running and the system points at it "
+          "(upstream 9.9.9.9:53).", "" },
+        { "timezone", MW_LEAK_PASS, "Timezone",
+          "System timezone Europe/Amsterdam matches this identity.", "" },
+        { "kill-switch", MW_LEAK_PASS, "Kill switch",
+          "Armed and monitoring (state armed-ok, backend has rules "
+          "installed).", "" },
+        { "webrtc", MW_LEAK_PASS, "WebRTC",
+          "The extension last contacted the daemon 12 seconds ago and "
+          "applies the browser policy.", "" },
+    };
+    size_t i;
+
+    d->tab = 8;
+    d->leak.checked = 1;
+    d->leak.ok = 1;
+    d->leak.drill = 0;
+    d->leak.count = sizeof demo / sizeof demo[0];
+    d->leak.passed = (unsigned)d->leak.count;
+    d->leak.failed = 0;
+    d->leak.warned = 0;
+    d->leak.skipped = 0;
+    for (i = 0; i < d->leak.count; i++)
+        d->leak.checks[i] = demo[i];
+}
+
 static void demo_health_check(mw_diag_report *r, const char *name,
                               mw_diag_status status, const char *detail,
                               const char *fix)
@@ -657,6 +692,10 @@ int demo_apply(dashboard_state *d, const char *name)
     if (strcmp(name, "leak-loading") == 0) {
         d->tab = 8;
         d->leak.checked = 0;
+        return 1;
+    }
+    if (strcmp(name, "leak-pass") == 0) {
+        fill_leak_pass(d);
         return 1;
     }
     if (strcmp(name, "history") == 0) {

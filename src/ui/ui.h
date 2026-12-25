@@ -524,6 +524,14 @@ typedef struct ui_strings {
     const char *health_needs_attention_title;
     const char *health_passed_format;
     const char *health_fix_label;
+    const char *leak_summary_fail;
+    const char *leak_summary_warn;
+    const char *leak_summary_pass;
+    const char *leak_checks_title;
+    const char *leak_fix_label;
+    const char *leak_passed_format;
+    const char *leak_skipped_format;
+    const char *leak_options_title;
 } ui_strings;
 
 extern const ui_strings text;

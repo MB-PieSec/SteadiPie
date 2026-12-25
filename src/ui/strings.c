@@ -328,7 +328,7 @@ const ui_strings text = {
     "Started %s under %s.",
     "Pick a profile that exists before launching.",
     "Leak test",
-    "What the daemon can see about this machine right now: public IP, IPv6, DNS, timezone, kill switch and browser contact. Each finding says what is wrong and how to fix it.",
+    "Check public IP, IPv6, DNS, timezone, kill switch and browser contact against this identity.",
     "Could not run the self-test: the daemon did not answer.",
     "Run self-test",
     "Run again",
@@ -336,7 +336,7 @@ const ui_strings text = {
     "The drill simulates an IP change against a throwaway mock firewall, never the real one, so it is safe while connected.",
     "No self-test has run yet.",
     "Run it to compare the current state with what this identity expects.",
-    "%u passed, %u failed, %u warning%s, %u skipped",
+    "%u passed · %u failed · %u warning%s · %u skipped",
     "PASS",
     "FAIL",
     "WARN",
@@ -485,5 +485,13 @@ const ui_strings text = {
     "%u passed · %u warning%s · %u failed",
     "Checks to fix",
     "Passed checks (%u)",
-    "Fix"
+    "Fix",
+    "Problems found",
+    "Needs attention",
+    "No failures found",
+    "Checks to fix",
+    "Fix",
+    "Passed checks (%u)",
+    "Skipped checks (%u)",
+    "Test options"
 };
