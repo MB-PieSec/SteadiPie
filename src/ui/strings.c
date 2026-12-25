@@ -301,7 +301,7 @@ const ui_strings text = {
     "Set a command and a profile before launching.",
     "The daemon is unreachable, so the app cannot be launched under a profile.",
     "Browser",
-    "Browser protection covers the browser itself: the extension aligns WebRTC, timezone, language and location with your IP, and hardened launches run a dedicated browser profile under the same identity.",
+    "Extension: aligns WebRTC, timezone, language and location with your IP. Hardened launch: dedicated browser profile under the same identity.",
     "Could not read browser status from the daemon.",
     "Extension connection",
     "No extension activity seen yet. Load the extension in your browser (see extension/README.md) and visit a page — the daemon counts what arrives through the native host.",

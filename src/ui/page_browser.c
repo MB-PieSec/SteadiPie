@@ -127,12 +127,14 @@ static void browser_loading(cui_ctx *ui)
     cui_card(ui, .id = "browser-loading", .pad = MW_UI_SPACE_4,
              .gap = MW_UI_SPACE_3, .width = CUI_FILL) {
         cui_skeleton_group(ui, .dither = true) {
-            cui_skeleton(ui, CUI_PCT(30), 20);
+            cui_skeleton(ui, CUI_PCT(24), 20);
             cui_skeleton(ui, CUI_FILL, 12);
-            cui_skeleton(ui, CUI_FILL, 36);
-            cui_skeleton(ui, CUI_FILL, 36);
+            cui_skeleton(ui, CUI_PCT(55), 12);
         }
-        cui_secondary(ui, text.loading);
+        cui_row(ui, .gap = MW_UI_SPACE_2, .align = CUI_ALIGN_CENTER) {
+            cui_spinner(ui, 16, .style = CUI_SPINNER_COMET);
+            cui_secondary(ui, text.loading);
+        }
     }
 }
 
@@ -181,6 +183,7 @@ void draw_browser(cui_ctx *ui, const char *socket_path,
     const char *kind_items[] = { text.browser_firefox,
                                  text.browser_chromium };
     int launch_clicked = 0;
+    int save_mode_clicked = 0;
 
     browser_reap(browser);
 
@@ -194,6 +197,8 @@ void draw_browser(cui_ctx *ui, const char *socket_path,
             cui_spacer(ui);
         }
         cui_secondary(ui, text.browser_description);
+        if (browser->notice)
+            cui_alert(ui, browser->notice, .tone = browser->notice_tone);
 
         if (!browser->checked) {
             browser_loading(ui);
@@ -224,7 +229,15 @@ void draw_browser(cui_ctx *ui, const char *socket_path,
 
             cui_card(ui, .id = "browser-mode", .pad = MW_UI_SPACE_4,
                      .gap = MW_UI_SPACE_3, .width = CUI_FILL) {
-                cui_heading(ui, text.browser_mode_title, 3);
+                cui_row(ui, .width = CUI_FILL, .gap = MW_UI_SPACE_2,
+                        .align = CUI_ALIGN_CENTER) {
+                    cui_heading(ui, text.browser_mode_title, 3);
+                    cui_spacer(ui);
+                    if (cui_button(ui, text.browser_save,
+                                   .variant = CUI_BUTTON_PRIMARY,
+                                   .disabled = !browser->dirty))
+                        save_mode_clicked = 1;
+                }
                 if (cui_segmented(ui, "b_mode", mode_items, 4,
                                   &browser->form_mode, .full_width = true))
                     browser->dirty = 1;
@@ -232,34 +245,21 @@ void draw_browser(cui_ctx *ui, const char *socket_path,
                 if (browser->form_mode == 0)
                     cui_alert(ui, text.browser_mode_off_warn,
                               .tone = CUI_TONE_DANGER);
-                if (browser->notice)
-                    cui_alert(ui, browser->notice,
-                              .tone = browser->notice_tone);
-                cui_row(ui, .justify = CUI_JUSTIFY_END) {
-                    if (cui_button(ui, text.browser_save,
-                                   .variant = CUI_BUTTON_PRIMARY,
-                                   .disabled = !browser->dirty)) {
-                        int mode = browser->form_mode;
-
-                        if (!ui_action_submit(ui, dashboard, socket_path,
-                                              browser_mode_worker, &mode,
-                                              sizeof mode,
-                                              browser_mode_done)) {
-                            browser->notice = text.browser_unavailable;
-                            browser->notice_tone = CUI_TONE_DANGER;
-                        }
-                    }
-                }
             }
 
             cui_card(ui, .id = "browser-launch", .pad = MW_UI_SPACE_4,
                      .gap = MW_UI_SPACE_3, .width = CUI_FILL) {
                 cui_row(ui, .width = CUI_FILL, .gap = MW_UI_SPACE_2,
-                        .align = CUI_ALIGN_CENTER) {
+                        .align = CUI_ALIGN_CENTER, .wrap = true) {
                     cui_heading(ui, text.browser_launch_title, 3);
                     if (browser->running)
                         cui_badge(ui, browser->running_label,
                                   .tone = CUI_TONE_SUCCESS, .dot = true);
+                    cui_spacer(ui);
+                    if (cui_button(ui, text.browser_launch,
+                                   .variant = CUI_BUTTON_PRIMARY,
+                                   .disabled = browser->running))
+                        launch_clicked = 1;
                 }
                 cui_box(ui, .dir = CUI_GRID, .columns = 2,
                         .min_column_width = 300, .gap = MW_UI_SPACE_3,
@@ -273,6 +273,7 @@ void draw_browser(cui_ctx *ui, const char *socket_path,
                                     .label = text.browser_url,
                                     .placeholder = "https://example.com");
                 }
+                cui_separator(ui);
                 /* Full-width row, not a grid cell: inside a half-width
                  * cell the segmented highlight pill misaligns with its
                  * label in CUI (observed live). */
@@ -301,13 +302,18 @@ void draw_browser(cui_ctx *ui, const char *socket_path,
                 } else {
                     cui_secondary(ui, text.browser_no_profiles);
                 }
-                cui_row(ui, .justify = CUI_JUSTIFY_END) {
-                    if (cui_button(ui, text.browser_launch,
-                                   .variant = CUI_BUTTON_PRIMARY,
-                                   .disabled = browser->running))
-                        launch_clicked = 1;
-                }
             }
+        }
+    }
+
+    if (save_mode_clicked) {
+        int mode = browser->form_mode;
+
+        browser->notice = NULL;
+        if (!ui_action_submit(ui, dashboard, socket_path, browser_mode_worker,
+                              &mode, sizeof mode, browser_mode_done)) {
+            browser->notice = text.browser_unavailable;
+            browser->notice_tone = CUI_TONE_DANGER;
         }
     }
 

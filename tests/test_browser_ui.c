@@ -83,6 +83,10 @@ int main(void)
     frames(ui, &d, 3); /* loading card */
     d.browser.checked = 1;
     frames(ui, &d, 3);
+    CHECK(cui_get_rect(ui, cui_make_id(ui, text.browser_save)).y <
+          cui_get_rect(ui, cui_make_id(ui, "b_mode")).y);
+    CHECK(cui_get_rect(ui, cui_make_id(ui, text.browser_launch)).y <
+          cui_get_rect(ui, cui_make_id(ui, "b_profile")).y);
 
     /* Segmented mode control: clicking the third segment (Hardened)
      * flips form_mode and marks the form dirty. */

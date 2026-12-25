@@ -39,6 +39,10 @@ All notable changes to SteadiPie are recorded here. Versions follow
   notices moved under the header, empty state wrapped in a card, loading
   spinner added, a divider added before the network-isolation switch, and the
   description shortened.
+- Tidied the Browser tab: Apply moved into the Protection mode card header,
+  Launch browser moved into the Hardened launch card header, shared notices
+  moved under the page header, loading spinner added, and a divider added
+  before the browser selector.
 
 ## [0.2.8] - 2026-12-25
 
