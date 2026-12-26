@@ -390,6 +390,9 @@ if(MW_PYTHON3_EXECUTABLE)
         COMMAND ${MW_PYTHON3_EXECUTABLE}
                 ${CMAKE_CURRENT_SOURCE_DIR}/test_maintainer_scripts.py
                 ${CMAKE_BINARY_DIR})
+    add_test(NAME site
+        COMMAND ${MW_PYTHON3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/test_site.py)
     add_test(NAME error_catalog
         COMMAND ${MW_PYTHON3_EXECUTABLE}
                 ${CMAKE_CURRENT_SOURCE_DIR}/test_error_catalog.py)
