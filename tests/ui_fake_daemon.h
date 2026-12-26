@@ -68,7 +68,7 @@ static const ui_fake_reply ui_fake_defaults[] = {
       "\"ok\":1,\"mode\":1,\"url\":\"https://geo.example/{ip}\",\"path\":\"\"" },
     { "reputation-settings",
       "\"ok\":1,\"enabled\":0,\"count\":0,\"checked\":0,\"age\":0,\"at\":0,"
-      "\"result\":\"off\",\"detail\":\"\",\"ip\":\"\"" },
+      "\"result\":\"off\",\"detail\":\"\",\"ip\":\"\",\"running\":0" },
     { "tz-status",
       "\"ok\":1,\"readable\":1,\"changed\":0,\"revert_on_exit\":1,"
       "\"follow_profile\":0,\"original\":\"UTC\",\"applied\":\"\","

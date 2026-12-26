@@ -136,6 +136,7 @@ static void fill_settings(dashboard_state *d)
     d->reputation.at = 424242;
     d->reputation.check_from_at = 424242;
     d->reputation.checking = 1;
+    d->reputation.running = 1;
 
     d->appearance.ok = 1;
     d->appearance.loaded = 1;

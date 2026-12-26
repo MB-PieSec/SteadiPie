@@ -139,6 +139,7 @@ typedef struct reputation_settings_state {
     unsigned long long last_age; /* seconds, 0 when never checked */
     unsigned long long at; /* daemon monotonic time of the last attempt */
     int checking; /* a Check now is in flight (spinner shown) */
+    int running; /* daemon reports a reputation fetch queued/running */
     unsigned long long check_from_at; /* at value when the check started */
     int dirty; /* edited since the last load or successful save */
     cui_tone notice_tone;

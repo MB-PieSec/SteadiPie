@@ -329,6 +329,31 @@ static int wait_ip(const char *socket_path, const char *want)
     return 0;
 }
 
+static int wait_reputation(const char *socket_path, const char *want_ip,
+                           const char *want_result)
+{
+    int i;
+
+    for (i = 0; i < 300; i++) {
+        mw_json_obj reply;
+        const char *result, *ip;
+        uint64_t checked = 0;
+
+        if (send_json(socket_path,
+                      "{\"id\":37,\"cmd\":\"reputation-settings\"}",
+                      37, &reply) == 1) {
+            result = mw_json_str(&reply, "result");
+            ip = mw_json_str(&reply, "ip");
+            if (result && strcmp(result, want_result) == 0 && ip &&
+                strcmp(ip, want_ip) == 0 &&
+                mw_json_uint(&reply, "checked", &checked) && checked == 1)
+                return 1;
+        }
+        wait_ms(20);
+    }
+    return 0;
+}
+
 static int history_sites(const char *socket_path, mw_json_obj *reply,
                          uint64_t *total, const char **chunk)
 {
@@ -962,6 +987,73 @@ int main(int argc, char **argv)
     MW_CHECK(history_sites(socket_path, &reply, &value, &stored));
     MW_CHECK(value == 2);
     MW_CHECK(stored && strstr(stored, "quote.example") == NULL);
+
+    /* BUG-191: wiping IP-check endpoints clears the cached public IP and
+     * its reputation verdict instead of continuing to report/check the old
+     * address from the removed endpoint set. */
+    {
+        char rep_dir[320], rep_file[420], rep_url[512], req[1024];
+
+        MW_CHECK(snprintf(rep_dir, sizeof rep_dir, "%s/rep", dir) > 0);
+        MW_CHECK(snprintf(rep_file, sizeof rep_file, "%s/%s", rep_dir,
+                          C_IP) > 0);
+        MW_CHECK(mkdir(rep_dir, 0700) == 0);
+        MW_CHECK(write_text_file(rep_file, "clean\n", 0600));
+        MW_CHECK(snprintf(rep_url, sizeof rep_url, "https://%s/rep/{ip}",
+                          addr) > 0);
+        MW_CHECK(snprintf(req, sizeof req,
+                          "{\"id\":45,\"cmd\":\"set-reputation\","
+                          "\"enabled\":1,\"count\":1,\"url0\":\"%s\"}",
+                          rep_url) > 0);
+        MW_CHECK(send_json(socket_path, req, 45, &reply) == 1);
+        MW_CHECK(wait_reputation(socket_path, C_IP, "clean"));
+
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":40,\"cmd\":\"set-settings\","
+                           "\"interval\":1,\"endpoint_count\":0}",
+                           40, &reply) == 1);
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":1,\"cmd\":\"status\"}", 1,
+                           &reply) == 1);
+        MW_CHECK_STR(mw_json_str(&reply, "ip"), "");
+        MW_CHECK(mw_json_uint(&reply, "family", &value) && value == 0);
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":37,\"cmd\":\"reputation-settings\"}",
+                           37, &reply) == 1);
+        MW_CHECK_STR(mw_json_str(&reply, "result"), "unknown");
+        MW_CHECK_STR(mw_json_str(&reply, "ip"), "");
+        MW_CHECK_STR(mw_json_str(&reply, "detail"), "");
+        MW_CHECK(mw_json_uint(&reply, "checked", &value) && value == 0);
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":46,\"cmd\":\"reputation-run\"}",
+                           46, &reply) == -1);
+        MW_CHECK_STR(mw_json_str(&reply, "error"), "no public IP known yet");
+
+        /* Replacing/restoring endpoints re-observes the IP and re-runs the
+         * reputation check; saving reputation settings then clears the
+         * verdict even when checks are disabled. */
+        MW_CHECK(snprintf(req, sizeof req,
+                          "{\"id\":40,\"cmd\":\"set-settings\","
+                          "\"interval\":1,\"endpoint_count\":1,"
+                          "\"endpoint0\":\"%s\"}", endpoint) > 0);
+        MW_CHECK(send_json(socket_path, req, 40, &reply) == 1);
+        MW_CHECK(wait_ip(socket_path, C_IP));
+        MW_CHECK(wait_reputation(socket_path, C_IP, "clean"));
+        MW_CHECK(snprintf(req, sizeof req,
+                          "{\"id\":45,\"cmd\":\"set-reputation\","
+                          "\"enabled\":0,\"count\":1,\"url0\":\"%s\"}",
+                          rep_url) > 0);
+        MW_CHECK(send_json(socket_path, req, 45, &reply) == 1);
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":37,\"cmd\":\"reputation-settings\"}",
+                           37, &reply) == 1);
+        MW_CHECK_STR(mw_json_str(&reply, "result"), "off");
+        MW_CHECK_STR(mw_json_str(&reply, "ip"), "");
+        MW_CHECK_STR(mw_json_str(&reply, "detail"), "");
+        MW_CHECK(mw_json_uint(&reply, "checked", &value) && value == 0);
+        (void)unlink(rep_file);
+        (void)rmdir(rep_dir);
+    }
 
     MW_CHECK(stop_daemon(pid, &status));
     if (server_pid > 0) {

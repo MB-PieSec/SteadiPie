@@ -1759,7 +1759,7 @@ int read_reputation_settings(const char *socket_path,
         "{\"" MW_IPC_F_ID "\":37,\"" MW_IPC_F_CMD "\":\"" MW_IPC_CMD_REPUTATION_SETTINGS "\"}";
     mw_json_obj parsed;
     reputation_settings_state tmp;
-    uint64_t enabled, checked, age, at, count, i;
+    uint64_t enabled, checked, age, at, count, i, running = 0;
     const char *value;
     int result;
 
@@ -1775,31 +1775,35 @@ int read_reputation_settings(const char *socket_path,
         (result = reputation_state_from_name(
                       mw_json_str(&parsed, MW_IPC_F_RESULT))) < 0)
         return 0;
-    if (!load_form) {
-        s->ok = 1;
-        return 1;
-    }
     tmp = *s;
     tmp.ok = 1;
-    tmp.enabled = (int)enabled;
+    /* Result fields are read-only in the form: always refresh them so an IP
+     * change or endpoint wipe clears a cached verdict, without clobbering
+     * unsaved edits to enabled/sources. */
     tmp.result = (mw_reputation_state)result;
     tmp.checked = (int)checked;
     tmp.last_age = age;
     tmp.at = at;
-    tmp.sources[0] = '\0';
-    for (i = 0; i < count; i++) {
-        char key[24];
-        size_t used = strlen(tmp.sources);
-        int n;
+    if (mw_json_uint(&parsed, MW_IPC_F_RUNNING, &running) && running > 1)
+        return 0;
+    tmp.running = running != 0;
+    if (load_form) {
+        tmp.enabled = (int)enabled;
+        tmp.sources[0] = '\0';
+        for (i = 0; i < count; i++) {
+            char key[24];
+            size_t used = strlen(tmp.sources);
+            int n;
 
-        (void)snprintf(key, sizeof key, MW_IPC_F_URL_PREFIX "%llu", (unsigned long long)i);
-        value = mw_json_str(&parsed, key);
-        if (!value)
-            return 0;
-        n = snprintf(tmp.sources + used, sizeof tmp.sources - used, "%s%s",
-                     i == 0 ? "" : "\n", value);
-        if (n < 0 || (size_t)n >= sizeof tmp.sources - used)
-            return 0;
+            (void)snprintf(key, sizeof key, MW_IPC_F_URL_PREFIX "%llu", (unsigned long long)i);
+            value = mw_json_str(&parsed, key);
+            if (!value)
+                return 0;
+            n = snprintf(tmp.sources + used, sizeof tmp.sources - used,
+                         "%s%s", i == 0 ? "" : "\n", value);
+            if (n < 0 || (size_t)n >= sizeof tmp.sources - used)
+                return 0;
+        }
     }
     value = mw_json_str(&parsed, MW_IPC_F_DETAIL);
     if (!value || !copy_text(tmp.detail, sizeof tmp.detail, value))

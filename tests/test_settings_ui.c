@@ -419,23 +419,30 @@ int main(void)
         CHECK(rd.reputation.notice == NULL);
         CHECK(rd.reputation.checking == 1);
         CHECK(rd.reputation.check_from_at == 7);
+        CHECK(rd.reputation.running == 1);
 
         memset(&save, 0, sizeof save);
         save.had_settings = 1;
         save.settings_rc = 1;
-        rd.reputation.checking = 0;
         rd.reputation.notice = text.reputation_unavailable;
         rd.reputation.notice_tone = CUI_TONE_DANGER;
         network_save_done(ui, &rd, 1, &save, "/tmp/no-such-socket");
         CHECK(rd.reputation.notice == NULL);
+        CHECK(rd.reputation.checking == 1); /* wait for daemon running=0 */
 
         save.had_reputation = 1;
         save.reputation_rc = 0;
+        rd.reputation.checking = 1;
         rd.reputation.notice = text.reputation_unavailable;
         rd.reputation.notice_tone = CUI_TONE_DANGER;
         rd.reputation.dirty = 1;
         network_save_done(ui, &rd, 1, &save, "/tmp/no-such-socket");
         CHECK(rd.reputation.notice == text.reputation_unavailable);
+        CHECK(rd.reputation.checking == 1);
+        save.reputation_rc = 1;
+        rd.reputation.dirty = 1;
+        network_save_done(ui, &rd, 1, &save, "/tmp/no-such-socket");
+        CHECK(rd.reputation.checking == 0);
     }
 
     /* BUG-090: load the settings groups from the shared fake daemon and
@@ -469,8 +476,38 @@ int main(void)
             CHECK(loaded.geo.ok && loaded.geo.mode == 1);
             CHECK(loaded.reputation.ok &&
                   loaded.reputation.result == MW_REPUTATION_OFF);
+            /* BUG-191: a background refresh updates result/checked/ip even
+             * when unsaved form fields are not reloaded. */
+            {
+                reputation_settings_state *rs = &loaded.reputation;
+
+                rs->enabled = 1;
+                (void)snprintf(rs->sources, sizeof rs->sources,
+                               "https://keep.example/{ip}");
+                rs->checked = 1;
+                rs->result = MW_REPUTATION_CLEAN;
+                rs->running = 1;
+                (void)snprintf(rs->ip, sizeof rs->ip, "203.0.113.9");
+                CHECK(read_reputation_settings(fd.path, rs, 0));
+                CHECK(rs->enabled == 1 &&
+                      strcmp(rs->sources, "https://keep.example/{ip}") == 0);
+                CHECK(rs->checked == 0 && rs->running == 0 &&
+                      rs->result == MW_REPUTATION_OFF && rs->ip[0] == '\0');
+            }
             CHECK(loaded.tz.ok && strcmp(loaded.tz.current, "UTC") == 0);
             CHECK(loaded.appearance.ok && loaded.appearance.theme == 1);
+            /* BUG-191: a spinner started before the daemon clears the verdict
+             * stops when the daemon reports no queued/running check. */
+            loaded.settings.section = 2;
+            loaded.reputation.enabled = 1;
+            loaded.reputation.ok = 1;
+            loaded.reputation.loaded = 1;
+            loaded.reputation.checking = 1;
+            loaded.reputation.running = 0;
+            loaded.reputation.at = 0;
+            loaded.reputation.check_from_at = 0;
+            frames(ui, &loaded, 2);
+            CHECK(loaded.reputation.checking == 0);
             loaded.desktop.checked = 1;
             loaded.desktop.available = 1;
             cui_set_viewport(ui, 900, 1600, 1);

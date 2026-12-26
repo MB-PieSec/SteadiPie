@@ -362,6 +362,7 @@ static void reputation_run_done(cui_ctx *ui, dashboard_state *dashboard,
     if (rc == 1) {
         rep->notice = NULL;
         rep->checking = 1;
+        rep->running = 1;
         rep->check_from_at = rep->at;
     } else {
         rep->notice = daemon_client_error_into(
@@ -510,6 +511,8 @@ static void network_save_done(cui_ctx *ui, dashboard_state *dashboard,
                           ctx->reputation_code, ctx->reputation_message,
                           rep->error_notice, sizeof rep->error_notice);
     }
+    if (ctx->had_reputation && ctx->reputation_rc == 1)
+        rep->checking = 0; /* setting save cancels/ignores in-flight check */
     if (ok && !changed)
         cui_toast(ui, text.settings_saved, .tone = CUI_TONE_SUCCESS);
     if (ui_action_async_enabled()) {
@@ -1284,9 +1287,11 @@ static void network_tab(cui_ctx *ui, const char *socket_path,
                 }
                 /* The verdict lands through the regular settings refresh
                  * (main.c reloads this form while checking); a new attempt
-                 * time means the daemon finished. */
+                 * time or the daemon reporting no queued/running check means
+                 * it finished or was cleared by an endpoint change. */
                 if (reputation->checking &&
-                    reputation->at != reputation->check_from_at) {
+                    (reputation->at != reputation->check_from_at ||
+                     !reputation->running)) {
                     reputation->checking = 0;
                     if (reputation->result == MW_REPUTATION_FLAGGED)
                         cui_toast(ui, text.reputation_ran_flagged,

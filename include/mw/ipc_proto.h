@@ -295,6 +295,7 @@
 #define MW_IPC_F_ROLLBACK_FAILED             "rollback_failed"
 #define MW_IPC_F_RULES                       "rules"
 #define MW_IPC_F_RULESET_TRUTH               "ruleset_truth"
+#define MW_IPC_F_RUNNING                     "running"
 #define MW_IPC_F_SECONDS                     "seconds"
 #define MW_IPC_F_SEED                        "seed"
 #define MW_IPC_F_SEEN_IP                     "seen_ip"

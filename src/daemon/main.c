@@ -392,6 +392,7 @@ struct daemon {
     int64_t check_deadline;   /* monotonic kill/reap deadline for the worker */
     int check_reschedule;     /* link/route event arrived during the check */
     char check_reason[16];    /* startup/periodic/event log reason */
+    unsigned ip_gen;          /* bumped when endpoint settings change */
     unsigned geo_gen;         /* bumped when geo settings change */
     unsigned rep_gen;         /* bumped when reputation settings change */
     int geo_pending;          /* deferred geo worker request */
@@ -920,6 +921,9 @@ static int persist_config_reply(struct daemon *d, mw_ipc_conn *conn,
                                 uint64_t id);
 static mw_err tz_restore_logged(struct daemon *d, const char *why);
 static void tz_follow_profile(struct daemon *d, const char *why);
+static void allow_clear(struct daemon *d);
+static void net_job_cancel(struct daemon *d);
+static void apply_rules(struct daemon *d);
 
 /* Endpoints come from argv or IPC, so they are validated before use: https
  * only, bounded length, and no bytes that would break the JSON reply. */
@@ -1261,13 +1265,24 @@ static void reply_kill_switch_settings(struct daemon *d, mw_ipc_conn *conn,
     send_reply(d, conn, buf, used);
 }
 
+/* A cached verdict is current only while its checked address is still the
+ * daemon's known public IP. Endpoint removal/IP changes clear it explicitly;
+ * this guard also covers any racing reply. */
+static int reputation_current(const struct daemon *d)
+{
+    return d && d->reputation_enabled && d->reputation.at != 0 &&
+           (d->state.flags & MW_IPSTATE_VALID) != 0 &&
+           d->reputation.ip[0] &&
+           strcmp(d->reputation.ip, d->state.ip.address) == 0;
+}
+
 /* The stored verdict is OFF (the zero value) until the first check runs, so
  * an enabled daemon that has not checked yet reports unknown, not off. */
 static const char *reputation_name(const struct daemon *d)
 {
     if (!d->reputation_enabled)
         return "off";
-    if (d->reputation.state == MW_REPUTATION_OFF)
+    if (d->reputation.state == MW_REPUTATION_OFF || !reputation_current(d))
         return mw_reputation_state_name(MW_REPUTATION_UNKNOWN);
     return mw_reputation_state_name(d->reputation.state);
 }
@@ -1648,7 +1663,7 @@ static void reply_status(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
             return;
         }
         used += (size_t)n;
-        if (d->reputation_enabled &&
+        if (reputation_current(d) &&
             d->reputation.state == MW_REPUTATION_FLAGGED &&
             d->reputation.detail[0]) {
             char detail[MW_REPUTATION_DETAIL_MAX * 2 + 2];
@@ -1738,6 +1753,7 @@ static void handle_settings(struct daemon *d, mw_ipc_conn *conn,
     char urls[MW_ENDPOINT_MAX][MW_ENDPOINT_URL_MAX];
     char key[24];
     uint64_t interval, count, i;
+    int endpoints_changed;
 
     if (!mw_json_uint(req, MW_IPC_F_INTERVAL, &interval) ||
         interval < MW_POLL_MIN_S || interval > MW_POLL_MAX_S) {
@@ -1760,7 +1776,11 @@ static void handle_settings(struct daemon *d, mw_ipc_conn *conn,
         }
         (void)snprintf(urls[i], sizeof urls[i], "%s", url);
     }
-
+    endpoints_changed = d->endpoint_count != (size_t)count;
+    for (i = 0; i < (size_t)count && !endpoints_changed; i++) {
+        if (strcmp(d->endpoint_text[i], urls[i]) != 0)
+            endpoints_changed = 1;
+    }
     for (i = 0; i < count; i++) {
         (void)snprintf(d->endpoint_text[i], MW_ENDPOINT_URL_MAX, "%s",
                        urls[i]);
@@ -1774,6 +1794,42 @@ static void handle_settings(struct daemon *d, mw_ipc_conn *conn,
              d->endpoint_count, (unsigned long long)interval);
     if (!persist_config_reply(d, conn, id))
         return;
+    if (endpoints_changed) {
+        /* The old public IP came from the old endpoint set. Never keep it
+         * (or its geo/reputation verdict) after endpoints are removed or
+         * replaced. Bump ip_gen so an in-flight fetch for the old set cannot
+         * repopulate it; only a failure is still forwarded to the kill
+         * switch as fail-closed connection loss (apply_ip_result's error
+         * path). With replacement endpoints, cancel the old worker so the
+         * fresh fetch starts immediately. */
+        int had_ip = (d->state.flags & MW_IPSTATE_VALID) != 0;
+
+        d->ip_gen++;
+        /* Replacement endpoints start fresh immediately. With zero endpoints
+         * keep only an in-flight IP worker so its failure can still trip the
+         * kill switch fail-closed; cancel stale GEO/REP workers whose
+         * generations were just bumped (results would be ignored anyway). */
+        if (d->endpoint_count > 0 ||
+            (d->check_running && d->check_kind != NET_JOB_IP)) {
+            int resched = d->check_reschedule;
+
+            net_job_cancel(d);
+            d->check_reschedule = resched;
+        }
+        d->geo_pending = 0;
+        d->rep_pending = 0;
+        memset(&d->state, 0, sizeof d->state);
+        memset(&d->geo, 0, sizeof d->geo);
+        d->geo_valid = 0;
+        d->geo_gen++;
+        memset(&d->reputation, 0, sizeof d->reputation);
+        d->rep_gen++;
+        allow_clear(d);
+        if (had_ip)
+            log_line(d, MW_LOG_INFO,
+                     "public IP state cleared: endpoint settings changed");
+        apply_rules(d);
+    }
     reply_ok(d, conn, id);
 }
 
@@ -4629,6 +4685,9 @@ static void apply_reputation_result(struct daemon *d, mw_err rc,
 {
     mw_reputation_result copy = *r;
 
+    if ((d->state.flags & MW_IPSTATE_VALID) == 0 || !r->ip[0] ||
+        strcmp(r->ip, d->state.ip.address) != 0)
+        return; /* result belongs to an older/unknown IP */
     copy.at = (unsigned long long)(mono_ms() / 1000);
     d->reputation = copy;
     if (copy.state == MW_REPUTATION_FLAGGED)
@@ -4685,6 +4744,31 @@ static void log_ks_transition(struct daemon *d, const mw_ks_result *ks,
     }
 }
 
+static void ip_check_failed(struct daemon *d, const char *reason, mw_err rc)
+{
+    log_line(d, MW_LOG_WARN, "ip check failed (%s): %s", reason,
+             mw_strerror(rc));
+    /* BUG-138: every configured endpoint was unreachable (e.g. the
+     * tunnel's link just went down). MW_KS_EV_CONNECTION_LOST was
+     * defined in the state machine but no caller ever raised it, so the
+     * daemon just kept logging this warning forever while staying
+     * ARMED_OK. Feed it directly so a real link loss fails closed
+     * immediately, instead of only reacting whenever the next
+     * *successful* check happens to see a different IP. */
+    if (d->ks_enabled) {
+        mw_ks_result ks = {0};
+        mw_err krc = mw_ksctl_connection_lost(
+            &d->ksctl, (unsigned long long)(mono_ms() / 1000), &ks);
+
+        ks_sync_cleared(d);
+        log_ks_transition(d, &ks, NULL);
+        if (krc != MW_OK)
+            log_line(d, MW_LOG_ERROR,
+                     "kill switch: cannot update firewall: %s",
+                     mw_strerror(krc));
+    }
+}
+
 static void apply_ip_result(struct daemon *d, const char *reason, mw_err rc,
                             const mw_public_ip *result_ip)
 {
@@ -4692,27 +4776,7 @@ static void apply_ip_result(struct daemon *d, const char *reason, mw_err rc,
     time_t now;
 
     if (rc != MW_OK) {
-        log_line(d, MW_LOG_WARN, "ip check failed (%s): %s", reason,
-                 mw_strerror(rc));
-        /* BUG-138: every configured endpoint was unreachable (e.g. the
-         * tunnel's link just went down). MW_KS_EV_CONNECTION_LOST was
-         * defined in the state machine but no caller ever raised it, so the
-         * daemon just kept logging this warning forever while staying
-         * ARMED_OK. Feed it directly so a real link loss fails closed
-         * immediately, instead of only reacting whenever the next
-         * *successful* check happens to see a different IP. */
-        if (d->ks_enabled) {
-            mw_ks_result ks = {0};
-            mw_err krc = mw_ksctl_connection_lost(
-                &d->ksctl, (unsigned long long)(mono_ms() / 1000), &ks);
-
-            ks_sync_cleared(d);
-            log_ks_transition(d, &ks, NULL);
-            if (krc != MW_OK)
-                log_line(d, MW_LOG_ERROR,
-                         "kill switch: cannot update firewall: %s",
-                         mw_strerror(krc));
-        }
+        ip_check_failed(d, reason, rc);
         return;
     }
 
@@ -4761,8 +4825,13 @@ static void apply_ip_result(struct daemon *d, const char *reason, mw_err rc,
         log_line(d, MW_LOG_INFO, "public IP %s (v%d, tunnel %s, %s)",
                  ip.address, (int)ip.family,
                  d->state.tunnel ? "yes" : "no", reason);
-        /* "Allow once" was for one identity; a new one faces the check again. */
+        /* "Allow once" was for one identity; a new one faces the check again.
+         * The old reputation verdict belongs to the old address, never show
+         * it for the new one while a fresh check is pending. */
         allow_clear(d);
+        memset(&d->reputation, 0, sizeof d->reputation);
+        d->rep_gen++;
+        d->rep_pending = 0;
         fetch_geo(d);
         fetch_reputation(d);
         broadcast(d);
@@ -4988,7 +5057,8 @@ static int ip_check_spawn(struct daemon *d, const char *reason)
         return 0;
     for (i = 0; i < d->endpoint_count; i++)
         args[i] = d->endpoints[i];
-    return net_job_start(d, NET_JOB_IP, 0, args, d->endpoint_count, reason);
+    return net_job_start(d, NET_JOB_IP, d->ip_gen, args, d->endpoint_count,
+                         reason);
 }
 
 static int spawn_geo_job(struct daemon *d)
@@ -5081,7 +5151,10 @@ static void net_job_finish(struct daemon *d, int timeout_kill)
     /* Keep check_running set during dispatch so fetch_geo/fetch_reputation
      * only queue follow-ups instead of spawning them re-entrantly. */
     if (kind == NET_JOB_IP) {
-        apply_ip_result(d, reason, res.rc, &res.ip);
+        if (gen == d->ip_gen)
+            apply_ip_result(d, reason, res.rc, &res.ip);
+        else if (res.rc != MW_OK)
+            ip_check_failed(d, reason, res.rc);
         if (d->check_reschedule) {
             d->check_reschedule = 0;
             d->next_check = mono_ms() + MW_EVENT_DELAY_MS;
@@ -6866,11 +6939,15 @@ static void reply_reputation_settings(struct daemon *d, mw_ipc_conn *conn,
     char detail[MW_REPUTATION_DETAIL_MAX * 2 + 2];
     unsigned long long now = (unsigned long long)(mono_ms() / 1000);
     unsigned long long age = 0;
+    int current = reputation_current(d);
+    int running = d->rep_pending ||
+                  (d->check_running && d->check_kind == NET_JOB_REP &&
+                   d->check_gen == d->rep_gen);
     const char *state = reputation_name(d);
     size_t used, i;
     int n;
 
-    if (d->reputation.at != 0 && now > d->reputation.at)
+    if (current && now > d->reputation.at)
         age = now - d->reputation.at;
     n = snprintf(buf, sizeof buf,
                  "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK "\":1,\"" MW_IPC_F_ENABLED "\":%d,\"" MW_IPC_F_COUNT "\":%zu",
@@ -6892,13 +6969,18 @@ static void reply_reputation_settings(struct daemon *d, mw_ipc_conn *conn,
         }
         used += (size_t)n;
     }
-    json_escape(detail, sizeof detail, d->reputation.detail,
-                strlen(d->reputation.detail));
+    json_escape(detail, sizeof detail,
+                current ? d->reputation.detail : "",
+                strlen(current ? d->reputation.detail : ""));
     n = snprintf(buf + used, sizeof buf - used,
                  ",\"" MW_IPC_F_RESULT "\":\"%s\",\"" MW_IPC_F_DETAIL "\":\"%s\",\"" MW_IPC_F_IP "\":\"%s\","
-                 "\"" MW_IPC_F_CHECKED "\":%d,\"" MW_IPC_F_AGE "\":%llu,\"" MW_IPC_F_AT "\":%llu}",
-                 state, detail, d->reputation.ip,
-                 d->reputation.at != 0, age, d->reputation.at);
+                 "\"" MW_IPC_F_CHECKED "\":%d,\"" MW_IPC_F_AGE "\":%llu,\"" MW_IPC_F_AT "\":%llu,"
+                 "\"" MW_IPC_F_RUNNING "\":%d}",
+                 state, detail, current ? d->reputation.ip : "",
+                 current ? 1 : 0,
+                 current ? age : 0,
+                 current ? d->reputation.at : 0,
+                 running ? 1 : 0);
     if (n <= 0 || (size_t)n >= sizeof buf - used) {
         reply_error(d, conn, id, "reputation settings reply too large");
         return;
@@ -6907,8 +6989,7 @@ static void reply_reputation_settings(struct daemon *d, mw_ipc_conn *conn,
 }
 
 static void handle_reputation_settings(struct daemon *d, mw_ipc_conn *conn,
-                                       const mw_json_obj *req, uint64_t id)
-{
+                                       const mw_json_obj *req, uint64_t id){
     char urls[MW_REPUTATION_SOURCES_MAX][MW_REPUTATION_URL_MAX];
     uint64_t enabled, count, i;
 
@@ -6943,12 +7024,21 @@ static void handle_reputation_settings(struct daemon *d, mw_ipc_conn *conn,
              (unsigned long long)enabled, (unsigned long long)count);
     if (!persist_config_reply(d, conn, id))
         return;
+    if (d->check_running && d->check_kind == NET_JOB_REP) {
+        int resched = d->check_reschedule;
+
+        net_job_cancel(d);
+        d->check_reschedule = resched;
+    }
+    memset(&d->reputation, 0, sizeof d->reputation);
     reply_ok(d, conn, id);
     /* After the reply: fetching every source can take seconds, longer than
      * the client's 2 s IPC timeout, and the save must not look failed. The
      * verdict still lands in the next status/settings read. */
     if (d->reputation_enabled)
         fetch_reputation(d);
+    else
+        net_job_kick(d);
 }
 
 /* Starts one check now, because the owner asked from the settings screen.
@@ -8478,6 +8568,8 @@ int main(int argc, char **argv)
         int timeout = -1;
         int dns_index = -1;
         int check_index = -1;
+        int check_fd_polled = -1;
+        pid_t check_pid_polled = 0;
         int rc;
         size_t pi;
 
@@ -8521,6 +8613,8 @@ int main(int argc, char **argv)
         }
         if (d.check_running && d.check_fd >= 0) {
             check_index = (int)nfds;
+            check_fd_polled = d.check_fd;
+            check_pid_polled = d.check_pid;
             fds[nfds].fd = d.check_fd;
             fds[nfds].events = POLLIN;
             fds[nfds].revents = 0;
@@ -8812,7 +8906,9 @@ int main(int argc, char **argv)
             }
         }
 
-        if (check_index >= 0 &&
+        if (check_index >= 0 && d.check_running &&
+            d.check_fd == check_fd_polled &&
+            d.check_pid == check_pid_polled &&
             (fds[check_index].revents & (POLLIN | POLLHUP | POLLERR))) {
             net_job_finish(&d, 0);
         }

@@ -63,4 +63,9 @@ certificates like every other request the daemon makes.
 
 The verdict itself is kept in memory only. After a restart the setting
 (on/off and source list) is still there, but the result starts as unknown
-until the next check.
+until the next check. Changing the reputation source list also clears the
+old verdict. Changing or removing the IP-check endpoints clears the known
+public IP and the old verdict, so **Check now** is refused with
+`no public IP known yet` until an endpoint check succeeds again. A public
+IP change clears the previous address's verdict before the new check runs;
+an old address's result is never shown as current.
