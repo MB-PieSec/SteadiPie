@@ -29,7 +29,7 @@
   --surface-raised: #151b27;
   --text: #eef2f7;
   --text-secondary: #a9b4c3;
-  --text-muted: #7c8899;
+  --text-muted: #8e9aab;
   --accent: #2ed3c6;
   --accent-ink: #062321;
   --success: #4cc38a;
@@ -349,12 +349,21 @@ h1 {
   box-shadow: 0 24px 64px rgba(0, 0, 0, 0.28);
 }
 
-.app-frame img {
-  display: block;
-  width: 100%;
-  height: auto;
+.app-crop {
+  aspect-ratio: 1025 / 522;
+  overflow: hidden;
   border: 1px solid var(--border);
   border-radius: 12px;
+  background: var(--bg);
+}
+
+.app-crop img {
+  display: block;
+  width: 124.878%;
+  max-width: none;
+  height: auto;
+  margin-left: -22.927%;
+  margin-top: -1.951%;
 }
 
 .hero-visual figcaption {
@@ -363,6 +372,17 @@ h1 {
   font-family: var(--mono);
   font-size: 12px;
   line-height: 16px;
+}
+
+.hero-visual figcaption a {
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-color: var(--border-strong);
+  text-underline-offset: 3px;
+}
+
+.hero-visual figcaption a:hover {
+  color: var(--text);
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -761,6 +781,10 @@ h3 {
   color: var(--text-muted);
   font-size: 14px;
   line-height: 1.6;
+}
+
+.footer-donate {
+  margin-top: 20px;
 }
 
 .footer-links {

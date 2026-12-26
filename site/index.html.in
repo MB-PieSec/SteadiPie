@@ -59,16 +59,18 @@
           <h1>Your VPN changes the IP. <span class="headline-soft">Everything else should match.</span></h1>
           <p class="hero-sub">@MW_PRODUCT_NAME@ watches the public IP your VPN exits through and keeps DNS, IPv6, WebRTC, timezone, locale and browser location aligned with it. If the IP changes unexpectedly while the kill switch is armed, it blocks traffic.</p>
           <div class="hero-actions">
-            <a class="button" href="https://github.com/MB-PieSec/@MW_PRODUCT_NAME@/releases/download/v@PROJECT_VERSION@/@MW_PRODUCT_SLUG@_@PROJECT_VERSION@_amd64.deb">Download @PROJECT_VERSION@ .deb</a>
-            <a class="button button-secondary" href="#download">Other packages</a>
+            <a class="button" href="#download">Download @PROJECT_VERSION@</a>
+            <a class="button button-secondary" href="docs/index.html">Read the docs</a>
           </div>
         </div>
 
         <figure class="hero-visual">
           <div class="app-frame">
-            <img src="assets/dashboard-protected-dark.png" width="1280" height="800" alt="@MW_PRODUCT_NAME@ dashboard showing Protected status, expected IP 203.0.113.42, current public IP, Amsterdam location, tunnel present, kill switch armed and background service running">
+            <div class="app-crop">
+              <img src="assets/dashboard-protected-dark.png" width="1280" height="800" alt="@MW_PRODUCT_NAME@ dashboard showing Protected status, expected IP 203.0.113.42, current public IP, Amsterdam location, tunnel present, kill switch armed and background service running">
+            </div>
           </div>
-          <figcaption>Dashboard · protected, tunnel present, kill switch armed</figcaption>
+          <figcaption>Dashboard detail · protected, tunnel present, kill switch armed · <a href="assets/dashboard-protected-dark.png">Full screenshot</a></figcaption>
         </figure>
       </div>
     </section>
@@ -245,6 +247,7 @@
           <span>@MW_PRODUCT_NAME@</span>
         </a>
         <p>Keeps DNS, IPv6, WebRTC, timezone, locale and browser signals aligned with the connection you already use.</p>
+        <a class="button button-secondary button-small footer-donate" href="docs/index.html#donate">Donate TRX / BNB</a>
       </div>
       <nav class="footer-links" aria-label="Footer">
         <div>

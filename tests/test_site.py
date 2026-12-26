@@ -26,6 +26,21 @@ EXCLUDED_DOC_SLUGS = {
 CODE_BLOCK_RE = re.compile(r"<pre\b.*?</pre>|<code\b.*?</code>", re.S)
 
 
+def relative_luminance(hex_color):
+    value = hex_color.lstrip("#")
+    channels = [int(value[i:i + 2], 16) / 255 for i in (0, 2, 4)]
+    linear = [
+        c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+        for c in channels
+    ]
+    return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+
+
+def contrast_ratio(a, b):
+    high, low = sorted((relative_luminance(a), relative_luminance(b)), reverse=True)
+    return (high + 0.05) / (low + 0.05)
+
+
 def strip_code(text):
     return CODE_BLOCK_RE.sub("", text)
 
@@ -218,6 +233,35 @@ def main():
                 if not (out / "assets" / "screenshots" / shot.name).is_file():
                     errors.append(f"missing docs screenshot: {shot.name}")
 
+            style_text = (out / "styles.css").read_text()
+            colors = dict(re.findall(r"(--[a-z-]+):\s*(#[0-9a-fA-F]{6})", style_text))
+            for bg_key in ("--bg", "--bg-deep", "--surface-raised"):
+                if bg_key not in colors or "--text-muted" not in colors:
+                    errors.append("missing muted/surface color tokens")
+                    break
+                if contrast_ratio(colors["--text-muted"], colors[bg_key]) < 6.0:
+                    errors.append(f"muted text contrast below 6:1 on {bg_key}")
+            if ".app-crop img" not in style_text:
+                errors.append("hero screenshot crop rule missing")
+
+            hero_actions = re.search(
+                r'<div class="hero-actions">(.*?)</div>', html_text, re.S
+            )
+            if not hero_actions:
+                errors.append("hero actions missing")
+            else:
+                actions = hero_actions.group(1)
+                if f'href="#download">Download {version}</a>' not in actions:
+                    errors.append("hero primary CTA is not a neutral download anchor")
+                if 'href="docs/index.html">Read the docs</a>' not in actions:
+                    errors.append("hero docs CTA missing")
+                if ".deb" in actions or "releases/download" in actions:
+                    errors.append("hero CTA still assumes the .deb package")
+            if 'class="app-crop"' not in html_text:
+                errors.append("hero screenshot crop wrapper missing")
+            if 'href="assets/dashboard-protected-dark.png"' not in html_text:
+                errors.append("hero full-screenshot link missing")
+
             base = (f"https://github.com/MB-PieSec/{product}/releases/download/"
                     f"v{version}/")
             expected = (
@@ -226,7 +270,8 @@ def main():
                 f"{base}{slug}-{version}-1-x86_64.pkg.tar.zst",
                 f"{base}SHA256SUMS",
                 f"https://github.com/MB-PieSec/{product}/releases/tag/v{version}",
-                "docs/index.html", "docs/recovery.html", "docs/install-test.html",
+                "docs/index.html", "docs/index.html#donate",
+                "docs/recovery.html", "docs/install-test.html",
                 "docs/leakcheck.html", "docs/threat-model.html",
                 "docs/security.html", "docs/changelog.html",
             )
@@ -256,6 +301,8 @@ def main():
                 errors.append("unpacked browser extension limitation missing")
             if "Packages are unsigned" not in text:
                 errors.append("unsigned package warning missing")
+            if "Donate TRX / BNB" not in text:
+                errors.append("landing donate link missing")
 
             docs_dir = out / "docs"
             actual_slugs = {p.stem for p in docs_dir.glob("*.html")}
