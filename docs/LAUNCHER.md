@@ -13,18 +13,20 @@ for the profile list (the daemon is the authority), then:
   unusable id (not under `/usr/share/zoneinfo`, or no geo timezone known yet)
   warns and inherits instead of failing.
 - **Locale:** when the profile has a locale, sets `LANG` and `LC_ALL` to it.
-- **Cgroup:** before launching, the launcher asks the daemon (`launch-prep`)
-  to prepare `/sys/fs/cgroup/steadipie-run/<profile>/` and hand it to the
-  calling user (M9.2), then puts the child in it. Per-app firewall rules
-  (`cgroup|steadipie-run/<profile>|block|`) match that group with nftables'
-  `socket cgroupv2` expression. An `app|...` match rule is not supported:
-  the daemon rejects it at save time because it would not be enforced; use a
-  cgroup rule instead. If preparation or joining fails (including a failed
-  write/close of `cgroup.procs`), the launcher warns and runs with only the
-  environment: grouping is best effort because
-  the cgroup tree is normally root-owned and delegation has to be arranged by
-  the (root) daemon. A profile whose name contains `/` cannot be a group and
-  always launches environment-only.
+- **Cgroup:** before forking, the launcher asks the daemon (`launch-prep`)
+  to prepare `/sys/fs/cgroup/steadipie-run/<profile>/`. The root daemon
+  verifies the caller PID belongs to the peer UID and migrates the launcher
+  process into that group; the forked child inherits cgroup v2 membership.
+  Daemon-side migration is required because cgroup v2 containment rejects an
+  unprivileged process moving itself from the user slice into the root-owned
+  product subtree. Per-app firewall rules (`cgroup|steadipie-run/<profile>|block|`)
+  match that group with nftables' `socket cgroupv2` expression. An `app|...`
+  match rule is not supported: the daemon rejects it at save time because it
+  would not be enforced; use a cgroup rule instead. If preparation or
+  migration fails (including a failed write to `cgroup.procs`), the launcher
+  warns and runs with only the environment. Grouping stays best effort. The
+  daemon's `--cgroup-root` selects the cgroup tree; the launcher's
+  `--cgroup-root` is accepted for CLI compatibility only.
 
 The exit status is the command's (128+signal when killed); if the launcher
 cannot collect the status from `waitpid`, it warns and exits 1. The command is run

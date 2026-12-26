@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # ORV (TestPhase.md §1.7) for Task C4 scenario group 8: per-app cgroup join
-# and --netns isolation via steadipie-run. Needs a delegated cgroup v2
-# subtree under the REAL /sys/fs/cgroup, which the unprivileged namespace lab
-# (tests/lab/lab.sh) does not set up -- creating and delegating a cgroup is a
-# real host resource change, exactly the kind of thing host safety
-# (TestPhase.md §1.6) says must not be improvised inside the lab. This script
-# only touches a disposable test slice/scope it creates and removes itself;
-# it never touches an existing cgroup. Uses the mock firewall backend; it
-# tests launcher cgroup joining and network-namespace isolation, not nft
-# rule enforcement (that stays owner-run with the kill switch armed).
+# and --netns isolation via steadipie-run. Needs a real cgroup v2 subtree
+# under /sys/fs/cgroup, which the unprivileged namespace lab
+# (tests/lab/lab.sh) does not set up -- creating a cgroup is a real host
+# resource change, exactly the kind of thing host safety (TestPhase.md §1.6)
+# says must not be improvised inside the lab. This script only touches a
+# disposable test slice/scope it creates and removes itself. The daemon runs
+# as root and --users allows a non-root launcher uid, so cgroup migration is
+# exercised under the same user.slice containment as a real desktop. Uses the
+# mock firewall backend; it tests launcher cgroup joining and network-namespace
+# isolation, not nft rule enforcement (owner-run with the kill switch armed).
 #
 # Usage: sudo env MW_ALLOW_INTEGRATION=1 MW_ORV_CONFIRMED_VM=1 tests/orv/C4-launcher-cgroup.sh
 set -u
@@ -36,9 +37,40 @@ bin=${MW_BIN_DIR:-$root/build}
 D=$bin/steadipie-daemon
 C=$bin/steadipiectl
 RUN=$bin/steadipie-run
-for f in "$D" "$C" "$RUN"; do
-    [ -x "$f" ] || { echo "FAIL: missing $f; build first" >&2; exit 1; }
+SETPRIV=$(command -v setpriv || true)
+for f in "$D" "$C" "$RUN" "$SETPRIV"; do
+    [ -x "$f" ] || { echo "FAIL: missing $f; build/install first" >&2; exit 1; }
 done
+can_run_as() { # uid gid -> launcher --help succeeds as that non-root uid
+    [ -n "$1" ] && [ "$1" != 0 ] && [ -n "$2" ] || return 1
+    "$SETPRIV" --reuid="$1" --regid="$2" --clear-groups -- \
+        "$RUN" --help >/dev/null 2>&1
+}
+run_uid=${SUDO_UID:-}
+run_gid=${SUDO_GID:-}
+if ! can_run_as "$run_uid" "$run_gid"; then
+    for cand in "$RUN" "$root"; do
+        owner=$(stat -c %u "$cand" 2>/dev/null || true)
+        group=$(stat -c %g "$cand" 2>/dev/null || true)
+        if can_run_as "$owner" "$group"; then
+            run_uid=$owner
+            run_gid=$group
+            break
+        fi
+    done
+fi
+if ! can_run_as "$run_uid" "$run_gid"; then
+    nobody_uid=$(id -u nobody 2>/dev/null || true)
+    nobody_gid=$(id -g nobody 2>/dev/null || true)
+    if can_run_as "$nobody_uid" "$nobody_gid"; then
+        run_uid=$nobody_uid
+        run_gid=$nobody_gid
+    fi
+fi
+if ! can_run_as "$run_uid" "$run_gid"; then
+    echo "FAIL: no non-root uid can execute $RUN (check repo/build traversal; run via sudo from the owner)" >&2
+    exit 1
+fi
 
 slice="steadipie-orv-test.slice"
 scope="$slice/orv-launcher.scope"
@@ -93,10 +125,19 @@ chk() { # label, command
 } > "$bundle"
 
 mkdir -p "$cgroot"
+chmod 0755 "$W"
+printf '%s\n' "$run_uid" > "$W/users.conf"
+chmod 0600 "$W/users.conf"
+# Pre-fix daemon chowned profile groups to callers; simulate that legacy state
+# so launch-prep must reclaim root:root 0755 before migrating the launcher.
+mkdir -p "$cgroot/steadipie-run/orv-launcher-test"
+chown "$run_uid:$run_gid" "$cgroot/steadipie-run/orv-launcher-test"
+chmod 0700 "$cgroot/steadipie-run/orv-launcher-test"
 chk "test cgroup subtree exists" "[ -d '$cgroot' ]"
 
 "$D" --socket "$sock" --log "$W/daemon.log" --fw-backend mock \
     --rules "$W/rules.conf" --cgroup-root "$cgroot" \
+    --users "$W/users.conf" \
     --profiles "$W/profiles.conf" --apps "$W/apps.conf" \
     --history "$W/history.bin" --config "$W/settings.conf" \
     >"$W/daemon.out" 2>&1 &
@@ -110,18 +151,24 @@ chk "daemon started with test cgroup root" "$C --socket '$sock' status >/dev/nul
 chk "throwaway profile created" \
     "ipc_ok '{\"id\":1,\"cmd\":\"set-profiles\",\"profiles\":\"orv-launcher-test|||system||\"}'"
 
-"$RUN" --socket "$sock" --cgroup-root "$cgroot" orv-launcher-test -- \
+"$SETPRIV" --reuid="$run_uid" --regid="$run_gid" --clear-groups -- \
+    "$RUN" --socket "$sock" --cgroup-root "$cgroot" orv-launcher-test -- \
     /bin/sleep 5 >"$W/run.out" 2>"$W/run.err" &
 RPID=$!
 sleep 1
+chk "steadipie-run ran as non-root uid $run_uid" \
+    "[ -n '$RPID' ] && [ \"\$(stat -c %u /proc/$RPID 2>/dev/null)\" = '$run_uid' ]"
+chk "legacy-owned profile cgroup reclaimed root:root 0755" \
+    "[ \"\$(stat -c '%u:%g:%a' '$cgroot/steadipie-run/orv-launcher-test' 2>/dev/null)\" = '0:0:755' ]"
 chk "steadipie-run launched the child" "kill -0 $RPID 2>/dev/null"
 child_pid=$(pgrep -P "$RPID" -x sleep | head -n1)
 chk "the launched process actually joined the test cgroup" \
-    "[ -n '$child_pid' ] && grep -q 'orv-launcher.scope' /proc/$child_pid/cgroup"
+    "[ -n '$child_pid' ] && grep -q 'steadipie-run/orv-launcher-test' /proc/$child_pid/cgroup"
 
 pkill -TERM -P "$RPID" 2>/dev/null; kill -9 "$RPID" 2>/dev/null; wait "$RPID" 2>/dev/null; RPID=
 
-"$RUN" --socket "$sock" --cgroup-root "$cgroot" --netns orv-launcher-test -- \
+"$SETPRIV" --reuid="$run_uid" --regid="$run_gid" --clear-groups -- \
+    "$RUN" --socket "$sock" --cgroup-root "$cgroot" --netns orv-launcher-test -- \
     /bin/sleep 5 \
     >"$W/netns.out" 2>"$W/netns.err" &
 RPID=$!

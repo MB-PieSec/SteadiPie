@@ -229,8 +229,8 @@ ones are absent). Runtime sandbox behaviour is confirmed in the VM checklist
 | `MemoryDenyWriteExecute=yes` | yes | No JIT/W+X mappings in C daemon/libs. |
 | `SystemCallArchitectures=native` | yes | Package binaries are native amd64/arm64. |
 | `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK` | yes | Covers IPC socket, nft netlink, DNS/IP sockets, local DNS/listener, and `resolvectl`/`nmcli` sockets. |
-| `CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE CAP_CHOWN` | yes | Exact daemon ledger (docs/PRIVILEGES.md): nft/SO_MARK, low-port DNS, cgroup/`resolv.conf` chown. |
-| `ProtectControlGroups=yes` | skipped | Daemon creates/chowns cgroup v2 directories for per-app rules. |
+| `CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE CAP_CHOWN` | yes | Exact daemon ledger (docs/PRIVILEGES.md): nft/SO_MARK, low-port DNS, `resolv.conf` restore ownership. |
+| `ProtectControlGroups=yes` | skipped | Daemon creates cgroup v2 directories and moves launcher PIDs into per-app groups. |
 | `PrivateNetwork=yes` | skipped | Kill switch/NFT, netlink monitoring and DNS/TLS need network sockets. |
 | `DynamicUser`/`User`/`Group` | skipped | Daemon owns root-run `/etc` resolver files and invokes root/Polkit helpers. |
 | `RuntimeDirectoryMode=0755` | yes | Socket contract: traversable runtime dir, socket 0666 with SO_PEERCRED uid allow-list gate. |

@@ -26,12 +26,12 @@ At startup the daemon calls `mw_priv_drop()` before any system side effect:
   below 1024, then cleared again. It is not inheritable/ambient. Runtime
   `set-dns` changes therefore still work. If the daemon was started without
   this capability (non-root), binding port 53 fails honestly.
-- `CAP_CHOWN` stays permitted/effective: it is needed by the launcher's
-  `launch-prep` cgroup handoff (`chown` of the per-profile leaf group to the
-  IPC caller's UID; the shared `<slug>-run` parent stays root-owned so later
-  profile/rule cgroup creation still works) and by `resolv.conf` restore when
-  the original resolver file's owner/group differs from root
-  (`src/net/resolvconf.c` `fchown`).
+- `CAP_CHOWN` stays permitted/effective: it is needed by `resolv.conf`
+  restore when the original resolver file's owner/group differs from root
+  (`src/net/resolvconf.c` `fchown`) and to reclaim legacy caller-owned
+  per-profile cgroup leaves to root:root 0755 during `launch-prep`. New
+  groups are created root-owned; the root daemon migrates the caller's PID
+  itself and the launcher no longer chowns groups.
 - `CAP_SYS_TIME` is **not** kept: timezone changes go through
   `timedatectl` (root/Polkit) and the daemon never sets the clock.
 - `CAP_DAC_OVERRIDE` is not kept. Root-owned `/etc`, `/run`, `/var` paths work
@@ -67,9 +67,11 @@ are listed here for owner decision; no helper was added in E4:
   `CAP_SYS_TIME`.
 - **Cgroups / launcher prep:** the packaged unit's `ExecStartPre=+mkdir`
   creates `/sys/fs/cgroup/<slug>-run` before capabilities are reduced, so the
-  daemon's root UID can create/chown profile groups beneath it; a future
-  non-root daemon would need a delegated cgroup subtree (`Delegate=yes`) or a
-  small helper owning `mkdir`/`chown`.
+  daemon's root UID can create profile groups beneath it and write the
+  launcher PID into `cgroup.procs` during `launch-prep`. Cgroup v2 containment
+  blocks unprivileged self-migration from the user slice into that root-owned
+  subtree; a future non-root daemon would need a delegated cgroup subtree
+  under the user slice (`Delegate=yes`) or a small privileged helper.
 - **Reconnect command:** the owner-configured reconnect argv currently runs
   as UID 0 from the daemon (with the reduced capability set and
   `no_new_privs`). Moving it to an unprivileged helper with an explicit

@@ -98,7 +98,7 @@ in `settings.conf` and have no UI control by design.
 | `--profiles PATH`, `--rules PATH`, `--apps PATH`, `--history PATH` | `/var/lib/<slug>/...` | data list files | table above |
 | `--config PATH` | `/var/lib/<slug>/settings.conf` | settings file | this document |
 | `--users PATH` | `/etc/<slug>/users.conf` | IPC uid allow-list | `docs/BEHAVIOR_BASELINE.md` §3 |
-| `--cgroup-root PATH` | `/sys/fs/cgroup` | per-app cgroup root | `docs/LAUNCHER.md` |
+| `--cgroup-root PATH` | `/sys/fs/cgroup` | per-app cgroup root (launcher accepts its copy for compatibility; daemon owns the tree) | `docs/LAUNCHER.md` |
 | `--fw-backend nft\|mock` | `nft` | firewall backend | `docs/FIREWALL.md` |
 | `--tz-backend linux\|mock` | `linux` | timezone backend | `docs/SHUTDOWN.md` |
 | `--resolvconf PATH`, `--nm-conf PATH` | `/etc/resolv.conf`, NetworkManager drop-in | test/container takeover overrides (need `--dns-takeover` or persisted takeover) | `docs/DNS.md` |

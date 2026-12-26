@@ -1,14 +1,14 @@
 /* steadipie-run: launch one command under a profile (Tier 2, F22, M9.1).
  *
  * The profile comes from the daemon over IPC (the daemon is the authority for
- * profiles and geo state); this program only turns it into environment
- * variables and joins the profile's cgroup group, which the daemon prepares
- * and hands to the calling user (M9.2, launch-prep). Nothing here needs
- * root: where the group cannot be prepared or joined the command still
- * launches with the profile environment and a warning says so. With --netns
- * (M9.3) the child additionally gets a private network namespace with only
- * loopback up — fully isolated, no external connectivity. The Apps screen
- * that drives this is M9.4. */
+ * profiles and geo state); this program turns it into environment variables
+ * and asks the daemon to migrate this process into the profile's cgroup group
+ * (M9.2, launch-prep). The forked command inherits cgroup membership. Nothing
+ * here needs root: where the daemon cannot prepare or migrate the group the
+ * command still launches with the profile environment and a warning says so.
+ * With --netns (M9.3) the child additionally gets a private network namespace
+ * with only loopback up — fully isolated, no external connectivity. The Apps
+ * screen that drives this is M9.4. */
 #define _GNU_SOURCE
 
 #include <mw/branding.h>
@@ -30,8 +30,6 @@
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
-
-#define MW_RUN_CGROUP_ROOT "/sys/fs/cgroup"
 
 /* One framed request, like the UI client's. Returns 1 on an ok reply, -1 on
  * a refusal, 0 when the daemon could not be reached or answered nonsense. */
@@ -253,50 +251,6 @@ static void usage(void)
             MW_PRODUCT_SLUG);
 }
 
-/* Best-effort: puts the caller in the profile group just before exec. Runs
- * in the child; a failure only loses the grouping, never the launch, but it
- * is said out loud because the firewall rules key on this group. */
-static void join_cgroup(const char *group_abs)
-{
-    char procs[640];
-    char pid_text[32];
-    int n, failed = 0, err = 0;
-    FILE *fp;
-
-    if (!group_abs[0])
-        return;
-    n = snprintf(procs, sizeof procs, "%s/cgroup.procs", group_abs);
-    if (n < 0 || (size_t)n >= sizeof procs) {
-        (void)dprintf(2, "%s-run: warning: cgroup path too long; "
-                         "launching without grouping\n",
-                      MW_PRODUCT_SLUG);
-        return;
-    }
-    fp = fopen(procs, "w");
-    if (!fp) {
-        (void)dprintf(2, "%s-run: warning: cannot join cgroup %s (%s); "
-                         "launching without grouping\n",
-                      MW_PRODUCT_SLUG, group_abs, strerror(errno));
-        return;
-    }
-    (void)snprintf(pid_text, sizeof pid_text, "%ld\n", (long)getpid());
-    if (fputs(pid_text, fp) == EOF) {
-        failed = 1;
-        err = errno;
-    }
-    if (fclose(fp) != 0 && (!failed || err == 0)) {
-        failed = 1;
-        err = errno;
-    }
-    if (failed) {
-        if (err == 0)
-            err = EIO;
-        (void)dprintf(2, "%s-run: warning: cannot join cgroup %s (%s); "
-                         "launching without grouping\n",
-                      MW_PRODUCT_SLUG, group_abs, strerror(err));
-    }
-}
-
 /* mkdir -p with 0700: browser profile directories hold history and
  * cookies, so they are not world-readable. Existing non-directories are
  * rejected and the final directory is opened without following a symlink
@@ -476,16 +430,12 @@ int main(int argc, char **argv)
     int bargc = 0;
     const char *const *browser_names = NULL;
     char socket_path[256];
-    char cgroup_root_buf[512];
-    char group_rel[MW_PROFILE_NAME_MAX + 64] = "";
-    char group_abs[640] = "";
     char tz_value[MW_TZ_ID_MAX];
     char geo_tz[MW_TZ_ID_MAX] = "";
     mw_profile_set profiles;
     mw_json_obj reply;
     const mw_profile *profile = NULL;
     const char *text;
-    const char *cgroup_root;
     int cmd_at, have_tz, netns = 0, status = 0, parsed;
     size_t i;
     pid_t pid;
@@ -656,51 +606,30 @@ int main(int argc, char **argv)
         fprintf(stderr, "%s-run: warning: no geo timezone known; "
                         "inheriting the system zone\n",
                 MW_PRODUCT_SLUG);
-    cgroup_root = MW_RUN_CGROUP_ROOT;
-    if (cgroup_root_opt) {
-        if (strlen(cgroup_root_opt) >= sizeof cgroup_root_buf) {
-            fprintf(stderr, "%s-run: cgroup root path too long\n",
-                    MW_PRODUCT_SLUG);
-            if (browser_fd >= 0)
-                (void)close(browser_fd);
-            return 2;
-        }
-        (void)snprintf(cgroup_root_buf, sizeof cgroup_root_buf, "%s",
-                       cgroup_root_opt);
-        cgroup_root = cgroup_root_buf;
-    } else {
-        (void)snprintf(cgroup_root_buf, sizeof cgroup_root_buf, "%s",
-                       MW_RUN_CGROUP_ROOT);
-        cgroup_root = cgroup_root_buf;
-    }
+    /* The daemon owns the cgroup root now (launch-prep migrates this process
+     * as root). --cgroup-root stays accepted for CLI compatibility. */
+    (void)cgroup_root_opt;
 
-    /* Ask the daemon to prepare (and hand over) this profile's cgroup group.
-     * Profile names cannot contain '"' or '\' (the profile format forbids
-     * them), so the name embeds safely. Any failure degrades to environment
-     * only, loudly. */
+    /* Ask the daemon to prepare this profile's cgroup group and move this
+     * process into it. The daemon runs as root because cgroup v2 containment
+     * stops an unprivileged process moving from its user slice into the
+     * root-owned product subtree. The forked command inherits membership.
+     * Any failure degrades to environment only, loudly. */
     {
         char prep[320];
+        int grouped = 0;
 
         if (snprintf(prep, sizeof prep,
                      "{\"" MW_IPC_F_ID "\":29,\"" MW_IPC_F_CMD "\":\"" MW_IPC_CMD_LAUNCH_PREP "\",\"" MW_IPC_F_PROFILE "\":\"%s\"}",
                      profile_name) < (int)sizeof prep &&
-            call_daemon(socket_path, prep, 29, &reply) == 1)
+            call_daemon(socket_path, prep, 29, &reply) == 1) {
             text = mw_json_str(&reply, MW_IPC_F_GROUP);
-        else
-            text = NULL;
-        if (text && text[0])
-            (void)snprintf(group_rel, sizeof group_rel, "%s", text);
-    }
-    if (!group_rel[0]) {
-        fprintf(stderr, "%s-run: warning: no cgroup group for profile "
-                        "'%s'; launching with environment only\n",
-                MW_PRODUCT_SLUG, profile_name);
-    } else if (snprintf(group_abs, sizeof group_abs, "%s/%s", cgroup_root,
-                        group_rel) >= (int)sizeof group_abs) {
-        fprintf(stderr, "%s-run: warning: cgroup path too long; launching "
-                        "with environment only\n",
-                MW_PRODUCT_SLUG);
-        group_abs[0] = '\0';
+            grouped = text && text[0];
+        }
+        if (!grouped)
+            fprintf(stderr, "%s-run: warning: no cgroup group for profile "
+                            "'%s'; launching with environment only\n",
+                    MW_PRODUCT_SLUG, profile_name);
     }
 
     pid = fork();
@@ -718,7 +647,6 @@ int main(int argc, char **argv)
                           MW_PRODUCT_SLUG, strerror(errno));
             _exit(1);
         }
-        join_cgroup(group_abs);
         if (netns && enter_netns() != 0)
             _exit(125);
         if (have_tz)

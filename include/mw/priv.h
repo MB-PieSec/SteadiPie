@@ -11,7 +11,9 @@
  *   - CAP_NET_ADMIN always (nft children, SO_MARK sockets, WireGuard peer query)
  *   - CAP_NET_BIND_SERVICE permitted, effective only while binding a low port
  *     (enabled by mw_priv_set_bind_service around the DNS listener bind)
- *   - CAP_CHOWN for launcher cgroup handoff
+ *   - CAP_CHOWN for resolv.conf restore when the original file owner/group
+ *     differs from root, and to reclaim legacy caller-owned profile cgroup
+ *     leaves to root:root 0755 before opening them
  * All other capabilities are removed from permitted/effective/inheritable and
  * (when possible) the bounding set; PR_SET_NO_NEW_PRIVS is set. The daemon's
  * NET_ADMIN is also added to the ambient set so non-root/test exec children

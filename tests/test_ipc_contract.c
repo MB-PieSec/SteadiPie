@@ -243,6 +243,22 @@ int main(int argc, char **argv)
     (void)snprintf(tzfile, sizeof tzfile, "%s/tz.current", dir);
     (void)snprintf(tzfail, sizeof tzfail, "%s/tz.fail", dir);
     MW_CHECK(mkdir(cg, 0755) == 0);
+    {
+        char run_parent[320], home_group[384], procs_path[420];
+        FILE *pf;
+
+        (void)snprintf(run_parent, sizeof run_parent, "%s/steadipie-run",
+                       cg);
+        (void)snprintf(home_group, sizeof home_group, "%s/home", run_parent);
+        (void)snprintf(procs_path, sizeof procs_path, "%s/cgroup.procs",
+                       home_group);
+        MW_CHECK(mkdir(run_parent, 0755) == 0);
+        MW_CHECK(mkdir(home_group, 0755) == 0);
+        pf = fopen(procs_path, "w");
+        MW_CHECK(pf != NULL);
+        if (pf)
+            (void)fclose(pf);
+    }
     MW_CHECK(write_text(prof, "home|||follow-ip||\n"));
     MW_CHECK(write_text(rules, "site|bank.example|profile|home\n"));
     MW_CHECK(write_text(apps, "browser|/bin/true||home|0\n"));
@@ -336,6 +352,24 @@ int main(int argc, char **argv)
             MW_CHECK(ok == 0);
             MW_CHECK(err != NULL && err[0] != '\0');
             MW_CHECK(code != NULL && code[0] != '\0');
+        }
+    }
+
+    /* launch-prep moved the peer process (this test) into the fake cgroup. */
+    {
+        char procs_path[420], line[64];
+        FILE *pf;
+
+        (void)snprintf(procs_path, sizeof procs_path,
+                       "%s/steadipie-run/home/cgroup.procs", cg);
+        pf = fopen(procs_path, "r");
+        MW_CHECK(pf != NULL);
+        if (pf) {
+            char *got = fgets(line, sizeof line, pf);
+
+            MW_CHECK(got != NULL);
+            MW_CHECK(got && strtoul(line, NULL, 10) == (unsigned long)getpid());
+            MW_CHECK(fclose(pf) == 0);
         }
     }
 

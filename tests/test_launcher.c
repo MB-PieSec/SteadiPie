@@ -1,7 +1,8 @@
 /* Per-app launcher (M9.1): argument parsing and profile->environment mapping
  * (pure), plus an end-to-end run against a real daemon proving the child
- * actually receives the profile's TZ/LANG. Cgroup creation is best effort
- * and warns on this host; only its absence/failure path is exercised. */
+ * actually receives the profile's TZ/LANG. The daemon migrates the launcher
+ * into a fake cgroup file during launch-prep; missing cgroup.procs degrades
+ * environment-only with a warning. */
 #define main launcher_main_unused
 #include "../src/launcher/main.c"
 #undef main
@@ -116,35 +117,6 @@ static int run_launcher_capture(char *const argv[], char *out, size_t cap,
 static int run_launcher(char *const argv[], char *out, size_t cap)
 {
     return run_launcher_capture(argv, out, cap, NULL, 0, 0);
-}
-
-/* Calls join_cgroup in a child with stderr captured, so the /dev/full
- * write/close failure warning can be asserted (BUG-057). */
-static int run_join_group(const char *group, char *err, size_t cap)
-{
-    int fds[2], status = 0;
-    pid_t pid;
-
-    if (pipe(fds) != 0)
-        return -1;
-    pid = fork();
-    if (pid == 0) {
-        (void)close(fds[0]);
-        (void)dup2(fds[1], STDERR_FILENO);
-        (void)close(fds[1]);
-        join_cgroup(group);
-        _exit(0);
-    }
-    (void)close(fds[1]);
-    if (pid < 0) {
-        (void)close(fds[0]);
-        return -1;
-    }
-    drain_fd(fds[0], err, cap);
-    (void)close(fds[0]);
-    while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
-        ;
-    return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
 }
 
 /* 1 when this host lets an unprivileged process create a user+net namespace
@@ -409,32 +381,13 @@ int main(int argc, char **argv)
         (void)rmdir(dir);
     }
 
-    /* join_cgroup (BUG-057): a successful open but failing write/close to
-     * cgroup.procs must warn loudly and still let the launch continue. */
-    {
-        char dir[] = MW_TEST_TMP_DIR "/joinfull-XXXXXX";
-        char group[PATH_MAX], procs[PATH_MAX + 32], err[512];
-
-        MW_CHECK(mkdtemp(dir) != NULL);
-        (void)snprintf(group, sizeof group, "%s/group", dir);
-        (void)snprintf(procs, sizeof procs, "%s/group/cgroup.procs", dir);
-        MW_CHECK(mkdir(group, 0700) == 0);
-        MW_CHECK(symlink("/dev/full", procs) == 0);
-        err[0] = '\0';
-        MW_CHECK(run_join_group(group, err, sizeof err) == 0);
-        MW_CHECK(strstr(err, "warning: cannot join cgroup") != NULL);
-        MW_CHECK(strstr(err, "launching without grouping") != NULL);
-        (void)unlink(procs);
-        (void)rmdir(group);
-        (void)rmdir(dir);
-    }
-
     /* End-to-end against a real daemon with two seeded profiles. */
     {
         char dir[] = MW_TEST_TMP_DIR "/launcher-XXXXXX";
         char socket_path[256], log_path[256], profiles_path[256];
         char rules_path[256], history_path[256], config_path[256];
-        char cgroup_root[256], work_group[384];
+        char cgroup_root[256], run_parent[320], work_group[384];
+        char work_procs[420];
         char out[8192];
         pid_t pid;
         int status_code = 0, i, rc;
@@ -449,8 +402,22 @@ int main(int argc, char **argv)
         (void)snprintf(config_path, sizeof config_path, "%s/settings.conf",
                        dir);
         (void)snprintf(cgroup_root, sizeof cgroup_root, "%s/cgroup", dir);
+        (void)snprintf(run_parent, sizeof run_parent, "%s/steadipie-run",
+                       cgroup_root);
         (void)snprintf(work_group, sizeof work_group,
                        "%s/steadipie-run/work", cgroup_root);
+        (void)snprintf(work_procs, sizeof work_procs, "%s/cgroup.procs",
+                       work_group);
+        MW_CHECK(mkdir(cgroup_root, 0755) == 0);
+        MW_CHECK(mkdir(run_parent, 0755) == 0);
+        MW_CHECK(mkdir(work_group, 0755) == 0);
+        {
+            FILE *fp = fopen(work_procs, "w");
+
+            MW_CHECK(fp != NULL);
+            if (fp)
+                (void)fclose(fp);
+        }
         {
             FILE *fp = fopen(profiles_path, "w");
 
@@ -507,16 +474,24 @@ int main(int argc, char **argv)
                 MW_CHECK(joined > 0);
             }
         }
-        /* system unsets TZ even when the parent exported one. */
+        /* system unsets TZ even when the parent exported one. plain has no
+         * fake cgroup.procs, so launch-prep fails and the launcher must warn
+         * and continue with environment only. */
         {
             char *argv[] = { MW_RUN_PATH, "--socket", socket_path, "plain",
                              "--", "/usr/bin/env", NULL };
+            char err[512];
 
             (void)setenv("TZ", "Parent/Zone", 1);
-            rc = run_launcher(argv, out, sizeof out);
+            err[0] = '\0';
+            rc = run_launcher_capture(argv, out, sizeof out, err, sizeof err,
+                                      0);
             MW_CHECK(rc == 0);
             MW_CHECK(strstr(out, "TZ=Parent/Zone") == NULL);
             MW_CHECK(strstr(out, "\nTZ=") == NULL && strncmp(out, "TZ=", 3));
+            MW_CHECK(strstr(err, "no cgroup group for profile 'plain'") !=
+                     NULL);
+            MW_CHECK(strstr(err, "launching with environment only") != NULL);
             (void)unsetenv("TZ");
         }
         /* Exit status propagates; unknown profile/command are errors. */

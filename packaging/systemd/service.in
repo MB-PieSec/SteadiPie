@@ -32,7 +32,9 @@ EnvironmentFile=-/etc/@MW_PRODUCT_SLUG@/daemon.conf
 # The cgroupfs root is root-owned 0555 and the unit drops CAP_DAC_OVERRIDE,
 # so create the shared per-app subtree before entering the daemon's reduced
 # capability set. Failure is non-fatal: per-app grouping stays off and the
-# daemon reports its own warning.
+# daemon reports its own warning. The root daemon creates profile groups and
+# migrates launcher PIDs into them (cgroup v2 containment blocks unprivileged
+# self-migration from the user slice).
 ExecStartPre=-+/usr/bin/mkdir -p -m 0755 /sys/fs/cgroup/@MW_PRODUCT_SLUG@-run
 ExecStart=@CMAKE_INSTALL_FULL_BINDIR@/@MW_PRODUCT_SLUG@-daemon $MW_DAEMON_ARGS
 
@@ -53,7 +55,8 @@ LogsDirectoryMode=0750
 # writes under /etc, and timedatectl timezone changes working. ProtectSystem
 # stays yes (not full or strict): ProtectSystem=full also mounts /etc
 # read-only, which breaks DNS takeover and restore. Deliberately skipped:
-# ProtectControlGroups=yes (the daemon creates/chowns cgroup v2 directories),
+# ProtectControlGroups=yes (the daemon creates cgroup v2 directories and moves
+# launcher PIDs into them for per-app rules),
 # PrivateNetwork=yes (netlink, nft and DNS listeners need the network), and
 # DynamicUser/User/Group (root owns /etc files and uses root/Polkit helpers).
 NoNewPrivileges=yes

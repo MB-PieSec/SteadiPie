@@ -285,9 +285,11 @@ and returns the validated directory fd instead of closing it. Firefox
 `user.js` is written with `openat` relative to that fd, and the browser
 profile argument is pinned via `/proc/self/fd/<N>` with the fd inherited
 across exec, so swapping the path after validation cannot redirect prefs or
-launch. A cgroup join whose write or close fails warns and continues
-ungrouped; a `waitpid` failure warns and exits 1 instead of reporting status
-0. `steadipie-hotkey` enables detectable auto-repeat and tracks the pressed
+launch. `launch-prep` migrates the launcher process into its profile cgroup in
+the root daemon (pidfd-pinned PID, peer UID check), so the forked child
+inherits membership; a preparation or migration failure warns and launches
+environment-only. A `waitpid` failure warns and exits 1 instead of reporting
+status 0. `steadipie-hotkey` enables detectable auto-repeat and tracks the pressed
 key state (with same-timestamp repeat-pair fallback), so holding the combo
 sends one panic request per physical press.
 
@@ -641,7 +643,7 @@ N bytes  JSON object body
   lifetime and the lock file is never unlinked (it may remain after clean
   exit).
 - `SO_PEERCRED` pid/uid/gid collected on Linux (`mw_ipc_ctx_peer`); peer uid
-  is used by `launch-prep` to chown the cgroup and is checked at accept,
+  is used by `launch-prep` to verify the migrated PID, and is checked at accept,
   before reading or parsing any frame, against root, the allow-list
   (`--users`, default `/etc/<slug>/users.conf` when present), or the daemon
   euid fallback when no strict users file exists. A strict users file must be
@@ -769,7 +771,7 @@ because the timezone change itself already succeeded.
 | `tz-set` | `zone` IANA id | none | `missing zone`, `cannot set timezone` |
 | `tz-restore` | none | none | `cannot restore timezone` |
 | `tz-settings` | at least one of `revert_on_exit` 0/1, `follow_profile` 0/1 (absent field unchanged) | none | `invalid timezone setting`; saves config |
-| `launch-prep` | `profile` (must exist; no `/`, and not `.`/`..`) | `group` path `"<slug>-run/<profile>"` | `missing profile`, `no such profile`, `profile cannot have a cgroup`, `cgroup path too long`, `cannot prepare cgroup`; chowns group and parent to peer uid |
+| `launch-prep` | `profile` (must exist; no `/`, and not `.`/`..`) | `group` path `"<slug>-run/<profile>"` | `missing profile`, `no such profile`, `profile cannot have a cgroup`, `cgroup path too long`, `cannot prepare cgroup`; creates root-owned group, reclaims legacy caller-owned group to root:root 0755, and moves the owning peer PID into `cgroup.procs` (pidfd-pinned, `/proc` owner checked); group and parent stay root-owned |
 
 #### Control / subscription
 
@@ -876,7 +878,8 @@ exemptions still load when flags are given.
 ### `steadipie-run`
 
 Options (any order, before `<profile>`): `--socket PATH`;
-`--cgroup-root PATH` (default `/sys/fs/cgroup`); `--netns` (private network
+`--cgroup-root PATH` (accepted for compatibility; daemon's flag selects the
+cgroup tree); `--netns` (private network
 namespace with loopback only); `--browser firefox|chromium` (optional `--`
 and command; remaining args go to browser); `--browser-root PATH` (requires
 `--browser`; rejected as a usage error otherwise). Positional

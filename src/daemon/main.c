@@ -56,6 +56,7 @@
 #include <sys/signalfd.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -64,6 +65,9 @@
 #define MW_USERS_MAX         256 /* IPC allow-list uids (TD2) */
 #define MW_CHECK_INTERVAL_MS 5000
 #define MW_EVENT_DELAY_MS    1000
+#ifndef SYS_pidfd_open
+#define SYS_pidfd_open       434 /* linux/*/unistd*.h, supported since 5.3 */
+#endif
 /* Ring of finished unsafe periods (M5.11). 32 lines keep the IPC reply far
  * below the JSON string limit. */
 #define MW_UNSAFE_MAX        32
@@ -3429,12 +3433,132 @@ static void handle_tz_settings(struct daemon *d, mw_ipc_conn *conn,
     reply_ok(d, conn, id);
 }
 
+/* Moves the IPC peer process into its profile cgroup. Cgroup v2 containment
+ * forbids an unprivileged process in the user session slice from migrating
+ * itself into the root-owned product subtree, so the root daemon performs
+ * the migration. The launcher forks after this reply; the child inherits the
+ * cgroup. pidfd pins the peer against PID reuse and /proc ownership confirms
+ * it belongs to the authenticated peer uid. Returns 0 or -1 with *err_out. */
+static int move_peer_into_cgroup(const char *parent_abs, const char *profile,
+                                 const mw_ipc_peer *peer, int *err_out)
+{
+    char pidbuf[32];
+    char procpath[64];
+    struct stat st, dst;
+    int parentfd = -1, dirfd = -1, procfd = -1, cfd = -1, pidfd = -1;
+    int n, saved = 0;
+    size_t len, done = 0;
+    ssize_t wrote;
+
+    *err_out = 0;
+    if (!parent_abs || !profile || !peer || peer->pid <= 0) {
+        *err_out = EINVAL;
+        return -1;
+    }
+    pidfd = (int)syscall(SYS_pidfd_open, (long)peer->pid, 0);
+    if (pidfd < 0) {
+        saved = errno;
+        goto fail;
+    }
+    n = snprintf(procpath, sizeof procpath, "/proc/%ld", (long)peer->pid);
+    if (n < 0 || (size_t)n >= sizeof procpath) {
+        saved = ENAMETOOLONG;
+        goto fail;
+    }
+    procfd = open(procpath, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+    if (procfd < 0) {
+        saved = errno;
+        goto fail;
+    }
+    if (fstat(procfd, &st) != 0) {
+        saved = errno;
+        goto fail;
+    }
+    if (st.st_uid != peer->uid) {
+        saved = EPERM;
+        goto fail;
+    }
+    parentfd = open(parent_abs, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+    if (parentfd < 0) {
+        saved = errno;
+        goto fail;
+    }
+    /* Old builds chowned profile groups to callers (possibly 0700). Reclaim
+     * through the parent before opening the leaf: a root daemon without
+     * CAP_DAC_OVERRIDE cannot open a caller-owned 0700 directory first. */
+    if (geteuid() == 0 &&
+        fchownat(parentfd, profile, 0, (gid_t)0, AT_SYMLINK_NOFOLLOW) != 0) {
+        saved = errno;
+        goto fail;
+    }
+    dirfd = openat(parentfd, profile,
+                   O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+    if (dirfd < 0) {
+        saved = errno;
+        goto fail;
+    }
+    if (fstat(dirfd, &dst) != 0) {
+        saved = errno;
+        goto fail;
+    }
+    if (geteuid() == 0 && (dst.st_mode & 07777) != 0755 &&
+        fchmod(dirfd, 0755) != 0) {
+        saved = errno;
+        goto fail;
+    }
+    cfd = openat(dirfd, "cgroup.procs",
+                 O_WRONLY | O_TRUNC | O_CLOEXEC | O_NOFOLLOW);
+    if (cfd < 0) {
+        saved = errno;
+        goto fail;
+    }
+    n = snprintf(pidbuf, sizeof pidbuf, "%ld\n", (long)peer->pid);
+    if (n < 0 || (size_t)n >= sizeof pidbuf) {
+        saved = EOVERFLOW;
+        goto fail;
+    }
+    len = (size_t)n;
+    while (done < len) {
+        wrote = write(cfd, pidbuf + done, len - done);
+        if (wrote < 0) {
+            if (errno == EINTR)
+                continue;
+            saved = errno;
+            goto fail;
+        }
+        if (wrote == 0) {
+            saved = EIO;
+            goto fail;
+        }
+        done += (size_t)wrote;
+    }
+    (void)close(cfd);
+    (void)close(dirfd);
+    (void)close(parentfd);
+    (void)close(procfd);
+    (void)close(pidfd);
+    return 0;
+fail:
+    if (cfd >= 0)
+        (void)close(cfd);
+    if (dirfd >= 0)
+        (void)close(dirfd);
+    if (parentfd >= 0)
+        (void)close(parentfd);
+    if (procfd >= 0)
+        (void)close(procfd);
+    if (pidfd >= 0)
+        (void)close(pidfd);
+    *err_out = saved;
+    return -1;
+}
+
 /* Prepares the cgroup group for one launcher run (M9.2): the group
- * <root>/<product>-run/<profile> is created if needed and handed to the
- * calling user (peer credentials), so steadipie-run can move its child into
- * it without root. The relative group path goes back for the nft rule and
- * for the launcher. A profile name that cannot be a path component (it may
- * contain '/') gets the environment only. */
+ * <root>/<product>-run/<profile> is created if needed and the calling
+ * launcher process (SO_PEERCRED pid) is migrated into it by the root daemon,
+ * so the forked child inherits membership without root. The relative group
+ * path goes back for the nft rule and for the launcher. A profile name that
+ * cannot be a path component (it may contain '/') gets environment only. */
 static void handle_launch_prep(struct daemon *d, mw_ipc_conn *conn,
                                const mw_json_obj *req, uint64_t id)
 {
@@ -3443,8 +3567,10 @@ static void handle_launch_prep(struct daemon *d, mw_ipc_conn *conn,
     char rel[MW_PROFILE_NAME_MAX + 64];
     char parent_abs[PATH_MAX];
     char group_abs[PATH_MAX];
+    const char *leaf;
     size_t i;
-    int found = 0;
+    int found = 0, syserr = 0;
+    mw_err prep_rc;
 
     if (!name) {
         reply_error(d, conn, id, "missing profile");
@@ -3471,11 +3597,20 @@ static void handle_launch_prep(struct daemon *d, mw_ipc_conn *conn,
         reply_error(d, conn, id, "cgroup path too long");
         return;
     }
-    if (ensure_cgroup_path(d, rel) != MW_OK ||
-        (chown(group_abs, peer->uid, (gid_t)-1) != 0)) {
+    prep_rc = ensure_cgroup_path(d, rel);
+    if (prep_rc != MW_OK) {
         log_line(d, MW_LOG_WARN,
                  "launcher: cannot prepare cgroup %s for uid %ld: %s", rel,
-                 (long)peer->uid, strerror(errno));
+                 (long)peer->uid, mw_strerror(prep_rc));
+        reply_error(d, conn, id, "cannot prepare cgroup");
+        return;
+    }
+    leaf = strrchr(rel, '/');
+    leaf = leaf ? leaf + 1 : rel;
+    if (move_peer_into_cgroup(parent_abs, leaf, peer, &syserr) != 0) {
+        log_line(d, MW_LOG_WARN,
+                 "launcher: cannot move pid %ld into cgroup %s for uid %ld: %s",
+                 (long)peer->pid, rel, (long)peer->uid, strerror(syserr));
         reply_error(d, conn, id, "cannot prepare cgroup");
         return;
     }
