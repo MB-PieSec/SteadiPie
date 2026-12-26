@@ -404,6 +404,40 @@ int main(void)
     click(ui, &d, text.rc_run);
     CHECK(d.reconnect.notice == NULL);
 
+    /* BUG-190: a successful Check now clears the old "no public IP" red
+     * alert; a settings save that only fixed IP-check endpoints also clears
+     * it, while a failed reputation save keeps its own alert. */
+    {
+        dashboard_state rd;
+        network_save_ctx save;
+
+        memset(&rd, 0, sizeof rd);
+        rd.reputation.notice = text.reputation_unavailable;
+        rd.reputation.notice_tone = CUI_TONE_DANGER;
+        rd.reputation.at = 7;
+        reputation_run_done(ui, &rd, 1, NULL, "/tmp/no-such-socket");
+        CHECK(rd.reputation.notice == NULL);
+        CHECK(rd.reputation.checking == 1);
+        CHECK(rd.reputation.check_from_at == 7);
+
+        memset(&save, 0, sizeof save);
+        save.had_settings = 1;
+        save.settings_rc = 1;
+        rd.reputation.checking = 0;
+        rd.reputation.notice = text.reputation_unavailable;
+        rd.reputation.notice_tone = CUI_TONE_DANGER;
+        network_save_done(ui, &rd, 1, &save, "/tmp/no-such-socket");
+        CHECK(rd.reputation.notice == NULL);
+
+        save.had_reputation = 1;
+        save.reputation_rc = 0;
+        rd.reputation.notice = text.reputation_unavailable;
+        rd.reputation.notice_tone = CUI_TONE_DANGER;
+        rd.reputation.dirty = 1;
+        network_save_done(ui, &rd, 1, &save, "/tmp/no-such-socket");
+        CHECK(rd.reputation.notice == text.reputation_unavailable);
+    }
+
     /* BUG-090: load the settings groups from the shared fake daemon and
      * draw every tab with the parsed state. */
     {

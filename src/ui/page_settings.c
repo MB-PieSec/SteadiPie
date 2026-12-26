@@ -360,6 +360,7 @@ static void reputation_run_done(cui_ctx *ui, dashboard_state *dashboard,
     (void)arg;
     (void)socket_path;
     if (rc == 1) {
+        rep->notice = NULL;
         rep->checking = 1;
         rep->check_from_at = rep->at;
     } else {
@@ -493,6 +494,9 @@ static void network_save_done(cui_ctx *ui, dashboard_state *dashboard,
                           ctx->geo_message, geo->error_notice,
                           sizeof geo->error_notice);
     }
+    if (ctx->had_settings && ctx->settings_rc == 1 &&
+        (!ctx->had_reputation || ctx->reputation_rc == 1))
+        rep->notice = NULL; /* stale "no public IP" alert after fixing endpoints */
     if (ctx->had_reputation && ctx->reputation_rc == 1 &&
         !reputation_same(rep, &ctx->reputation)) {
         rep->notice = NULL;
