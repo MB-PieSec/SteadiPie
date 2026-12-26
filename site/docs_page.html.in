@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>@DOC_TITLE@</title>
+  <meta name="description" content="@DOC_DESCRIPTION@">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self'; style-src 'self'; font-src 'self'; script-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta name="referrer" content="no-referrer">
+  <meta name="theme-color" content="#080b12">
+  <link rel="icon" href="../assets/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="../styles.css">
+  <link rel="stylesheet" href="docs.css">
+  <script src="../site.js" defer></script>
+</head>
+<body class="docs-page">
+  <a class="skip-link" href="#docs-main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="../index.html" aria-label="@MW_PRODUCT_NAME@ home">
+        <img src="../assets/logo-mark.svg" width="28" height="28" alt="">
+        <span>@MW_PRODUCT_NAME@</span>
+      </a>
+      <nav class="nav" aria-label="Primary">
+        <a href="../index.html#leaks">Leak paths</a>
+        <a href="../index.html#checks">Checks</a>
+        <a href="../index.html#features">Features</a>
+        <a href="index.html" aria-current="page">Docs</a>
+        <a href="../index.html#download">Download</a>
+      </nav>
+      <div class="header-actions">
+        <a class="nav-quiet" href="https://github.com/MB-PieSec/@MW_PRODUCT_NAME@">GitHub</a>
+        <a class="button button-small" href="../index.html#download">Install</a>
+      </div>
+      <button class="menu-toggle" type="button" aria-expanded="false" aria-controls="mobile-menu">Menu</button>
+    </div>
+    <nav class="mobile-menu container" id="mobile-menu" aria-label="Mobile" hidden>
+      <a href="../index.html#leaks">Leak paths</a>
+      <a href="../index.html#checks">Checks</a>
+      <a href="../index.html#features">Features</a>
+      <a href="index.html">Docs</a>
+      <a href="../index.html#limits">Limits</a>
+      <a href="../index.html#download">Download</a>
+      <a href="https://github.com/MB-PieSec/@MW_PRODUCT_NAME@">GitHub</a>
+    </nav>
+  </header>
+
+  <div class="docs-layout container">
+    <aside class="docs-sidebar" id="docs-sidebar">
+      <button class="docs-menu-toggle" type="button" aria-expanded="false" aria-controls="docs-nav">Browse docs</button>
+      <nav class="docs-nav" id="docs-nav" aria-label="Documentation">
+        @DOC_SIDEBAR@
+      </nav>
+    </aside>
+
+    <main class="docs-main" id="docs-main">
+      <nav class="docs-breadcrumb" aria-label="Breadcrumb">@DOC_BREADCRUMB@</nav>
+      <article class="docs-content prose">
+        @DOC_CONTENT@
+      </article>
+      @DOC_PAGER@
+    </main>
+  </div>
+
+  <footer class="site-footer docs-footer">
+    <div class="container footer-legal docs-footer-inner">
+      <p>@MW_PRODUCT_NAME@ @PROJECT_VERSION@ Beta · @MW_PACKAGE_LICENSE@ · No telemetry</p>
+      <p><a href="../index.html">Home</a> · <a href="index.html">Docs</a> · <a href="https://github.com/MB-PieSec/@MW_PRODUCT_NAME@">Source</a></p>
+    </div>
+  </footer>
+</body>
+</html>

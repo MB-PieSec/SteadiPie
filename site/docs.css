@@ -1,0 +1,488 @@
+/* Documentation pages */
+
+.nav a[aria-current="page"] {
+  color: var(--text);
+}
+
+.docs-layout {
+  display: grid;
+  grid-template-columns: 248px minmax(0, 820px);
+  gap: 64px;
+  align-items: start;
+  padding-block: 48px 96px;
+}
+
+.docs-sidebar {
+  position: sticky;
+  top: 96px;
+  max-height: calc(100vh - 120px);
+  overflow-y: auto;
+  padding-right: 8px;
+}
+
+.docs-menu-toggle {
+  display: none;
+  align-items: center;
+  width: 100%;
+  min-height: 44px;
+  padding: 0 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  color: var(--text);
+  font: 500 14px/1 var(--sans);
+  cursor: pointer;
+}
+
+.docs-group + .docs-group {
+  margin-top: 24px;
+}
+
+.docs-group-title {
+  margin: 0 0 8px 12px;
+  color: var(--text-muted);
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.docs-nav a {
+  display: block;
+  margin-left: -12px;
+  padding: 6px 12px;
+  border-left: 2px solid transparent;
+  color: var(--text-secondary);
+  font-size: 14px;
+  line-height: 1.45;
+  text-decoration: none;
+  transition: color 140ms var(--ease), border-color 140ms var(--ease);
+}
+
+.docs-nav a:hover {
+  color: var(--text);
+}
+
+.docs-nav a[aria-current="page"] {
+  border-left-color: var(--accent);
+  color: var(--text);
+}
+
+.docs-main {
+  min-width: 0;
+}
+
+.docs-breadcrumb {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 24px;
+  color: var(--text-muted);
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 20px;
+}
+
+.docs-breadcrumb a {
+  color: var(--text-secondary);
+  text-decoration: none;
+}
+
+.docs-breadcrumb a:hover {
+  color: var(--text);
+}
+
+.docs-breadcrumb span[aria-current="page"] {
+  color: var(--text);
+}
+
+.prose {
+  color: var(--text-secondary);
+  font-size: 16px;
+  line-height: 1.75;
+}
+
+.prose > :first-child {
+  margin-top: 0;
+}
+
+.prose h1,
+.prose h2,
+.prose h3,
+.prose h4,
+.prose h5,
+.prose h6 {
+  color: var(--text);
+  font-weight: 500;
+  scroll-margin-top: 96px;
+  text-wrap: balance;
+}
+
+.prose h1 {
+  margin: 0 0 24px;
+  font-size: clamp(2.25rem, 4vw, 3rem);
+  line-height: 1.08;
+  letter-spacing: -0.03em;
+}
+
+.prose h2 {
+  margin: 48px 0 16px;
+  padding-top: 24px;
+  border-top: 1px solid var(--border);
+  font-size: clamp(1.5rem, 2.4vw, 1.875rem);
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+}
+
+.prose h3 {
+  margin: 32px 0 12px;
+  font-size: 1.2rem;
+  line-height: 1.35;
+  letter-spacing: -0.01em;
+}
+
+.prose h4 {
+  margin: 24px 0 8px;
+  font-size: 1rem;
+  line-height: 1.45;
+}
+
+.prose p {
+  margin: 0 0 16px;
+}
+
+.prose strong {
+  color: var(--text);
+  font-weight: 500;
+}
+
+.prose a {
+  color: var(--text);
+  text-decoration: underline;
+  text-decoration-color: rgba(238, 242, 247, 0.28);
+  text-underline-offset: 3px;
+  transition: color 140ms var(--ease), text-decoration-color 140ms var(--ease);
+}
+
+.prose a:hover {
+  color: var(--accent);
+  text-decoration-color: var(--accent);
+}
+
+.prose code {
+  padding: 2px 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface-raised);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 0.84em;
+  overflow-wrap: anywhere;
+}
+
+.prose pre {
+  margin: 24px 0;
+  padding: 16px 20px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg-deep);
+  color: #d5dde8;
+  font-family: var(--mono);
+  font-size: 13px;
+  line-height: 1.65;
+  overflow-x: auto;
+  white-space: pre;
+}
+
+.prose pre[data-lang]::before {
+  content: attr(data-lang);
+  display: block;
+  margin-bottom: 10px;
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 1;
+}
+
+.prose pre code {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: inherit;
+  overflow-wrap: normal;
+}
+
+.prose ul,
+.prose ol {
+  margin: 0 0 20px;
+  padding-left: 24px;
+}
+
+.prose li {
+  margin: 8px 0;
+}
+
+.prose li > p {
+  margin: 0 0 8px;
+}
+
+.prose li > p:last-child {
+  margin-bottom: 0;
+}
+
+.prose li > ul,
+.prose li > ol {
+  margin-top: 8px;
+  margin-bottom: 0;
+}
+
+.prose hr {
+  margin: 40px 0;
+  border: 0;
+  border-top: 1px solid var(--border);
+}
+
+.prose blockquote {
+  margin: 24px 0;
+  padding: 2px 0 2px 20px;
+  border-left: 2px solid var(--accent);
+  color: var(--text-secondary);
+}
+
+.prose blockquote > :last-child {
+  margin-bottom: 0;
+}
+
+.callout {
+  margin: 24px 0;
+  padding: 16px 20px;
+  border: 1px solid var(--border);
+  border-left: 2px solid var(--accent);
+  border-radius: 0 12px 12px 0;
+  background: var(--surface);
+}
+
+.callout-title {
+  margin: 0 0 6px;
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.callout > :last-child {
+  margin-bottom: 0;
+}
+
+.table-wrap {
+  margin: 24px 0;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  overflow-x: auto;
+}
+
+.prose table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+  line-height: 1.55;
+}
+
+.prose th,
+.prose td {
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+}
+
+.prose th {
+  background: var(--surface);
+  color: var(--text);
+  font-weight: 500;
+}
+
+.prose tr:last-child td {
+  border-bottom: 0;
+}
+
+.prose td code,
+.prose th code {
+  white-space: nowrap;
+  overflow-wrap: normal;
+}
+
+.prose img {
+  max-width: 100%;
+  height: auto;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.prose [align="center"] {
+  text-align: center;
+}
+
+.prose img[width="96"] {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.prose img[width="49%"] {
+  display: inline-block;
+  width: calc(50% - 10px);
+  margin: 4px;
+  vertical-align: top;
+}
+
+.docs-pager {
+  display: flex;
+  justify-content: space-between;
+  gap: 24px;
+  margin-top: 56px;
+  padding-top: 24px;
+  border-top: 1px solid var(--border);
+}
+
+.docs-pager a {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-width: 48%;
+  color: var(--text-secondary);
+  text-decoration: none;
+}
+
+.docs-pager span {
+  color: var(--text-muted);
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 16px;
+}
+
+.docs-pager strong {
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 500;
+  transition: color 140ms var(--ease);
+}
+
+.docs-pager a:hover strong {
+  color: var(--accent);
+}
+
+.docs-pager .next {
+  margin-left: auto;
+  text-align: right;
+}
+
+.docs-footer {
+  padding-block: 24px;
+}
+
+.docs-footer-inner {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+}
+
+.docs-footer a {
+  color: var(--text-secondary);
+  text-decoration: none;
+}
+
+.docs-footer a:hover {
+  color: var(--text);
+}
+
+@media (max-width: 1040px) {
+  .docs-layout {
+    grid-template-columns: 216px minmax(0, 1fr);
+    gap: 40px;
+  }
+}
+
+@media (max-width: 880px) {
+  .docs-layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 24px;
+    padding-block: 32px 72px;
+  }
+
+  .docs-sidebar {
+    position: static;
+    max-height: none;
+    overflow: visible;
+    padding-right: 0;
+  }
+
+  .docs-menu-toggle {
+    display: flex;
+  }
+
+  .docs-nav {
+    display: none;
+    margin-top: 12px;
+    padding: 16px;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: var(--surface);
+  }
+
+  .docs-sidebar.is-open .docs-nav {
+    display: block;
+  }
+
+  .docs-nav a {
+    margin-left: 0;
+  }
+
+  .docs-group-title {
+    margin-left: 12px;
+  }
+
+  .prose pre {
+    padding: 14px 16px;
+    font-size: 12px;
+  }
+
+  .prose img[width="49%"] {
+    width: 100%;
+    margin: 8px 0;
+  }
+
+  .docs-pager {
+    flex-direction: column;
+    gap: 16px;
+  }
+
+  .docs-pager a {
+    max-width: 100%;
+  }
+
+  .docs-pager .next {
+    margin-left: 0;
+    text-align: left;
+  }
+}
+
+@media (max-width: 560px) {
+  .prose {
+    font-size: 15px;
+  }
+
+  .prose table {
+    font-size: 13px;
+  }
+
+  .prose th,
+  .prose td {
+    padding: 8px 10px;
+  }
+
+  .callout {
+    padding: 14px 16px;
+  }
+}

@@ -1,17 +1,55 @@
 #!/usr/bin/env python3
-"""Build the static landing page from site/ into an output directory.
+"""Build the static landing page and hosted docs into an output directory.
 
-Product name, slug, version and license come from CMakeLists.txt so the page
+Product name, slug, version and license come from CMakeLists.txt so the site
 contains no hardcoded product literals. No third-party build tools needed.
 
 Usage: scripts/build_site.py [output-dir]   (default: build/site)
 """
+import html
 import pathlib
+import posixpath
 import re
 import shutil
 import sys
+import urllib.parse
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(ROOT / "scripts"))
+from site_markdown import MarkdownRenderer  # noqa: E402
+
+# (source Markdown, output slug, sidebar label, sidebar group)
+DOC_PAGES = [
+    ("README.md", "index", "Overview", "Start here"),
+    ("docs/INSTALL_TEST.md", "install-test", "Install and acceptance test", "Start here"),
+    ("docs/RECOVERY.md", "recovery", "Recovery guide", "Start here"),
+    ("docs/SETTINGS_MATRIX.md", "settings-matrix", "Settings matrix", "Start here"),
+    ("CHANGELOG.md", "changelog", "Changelog", "Start here"),
+    ("SECURITY.md", "security", "Security policy", "Start here"),
+    ("docs/FIREWALL.md", "firewall", "Firewall", "Protection and features"),
+    ("docs/DNS.md", "dns", "DNS", "Protection and features"),
+    ("docs/IP_ENDPOINTS.md", "ip-endpoints", "IP-check endpoints", "Protection and features"),
+    ("docs/GEO.md", "geo", "Geo lookup", "Protection and features"),
+    ("docs/LEAKCHECK.md", "leakcheck", "Leak self-test", "Protection and features"),
+    ("docs/REPUTATION.md", "reputation", "IP reputation", "Protection and features"),
+    ("docs/LAUNCHER.md", "launcher", "Per-app launcher", "Protection and features"),
+    ("docs/BROWSER.md", "browser", "Browser modes", "Protection and features"),
+    ("extension/README.md", "extension", "Browser extension", "Protection and features"),
+    ("docs/NATIVE_HOST.md", "native-host", "Native messaging host", "Protection and features"),
+    ("docs/HOTKEY.md", "hotkey", "Panic hotkey", "Protection and features"),
+    ("docs/SHUTDOWN.md", "shutdown", "Shutdown and crash", "Protection and features"),
+    ("docs/THREAT_MODEL.md", "threat-model", "Threat model", "Reference"),
+    ("docs/DIAGNOSTICS.md", "diagnostics", "Diagnostics", "Reference"),
+    ("docs/IPC_PROTOCOL.md", "ipc-protocol", "IPC protocol", "Reference"),
+    ("docs/PRIVILEGES.md", "privileges", "Privileges", "Reference"),
+    ("docs/PERFORMANCE.md", "performance", "Performance", "Reference"),
+    ("docs/ERROR_CATALOG.md", "error-catalog", "Error catalog", "Reference"),
+    ("docs/DURABILITY.md", "durability", "Durability", "Reference"),
+    ("docs/UI_CONNECTION.md", "ui-connection", "UI connection", "Reference"),
+    ("docs/LEFTOVER_CLEANUP.md", "leftover-cleanup", "Old-name cleanup", "Reference"),
+    ("docs/WINDOWS.md", "windows", "Windows build", "Reference"),
+]
 
 
 def cmake_value(text, pattern, label):
@@ -19,6 +57,177 @@ def cmake_value(text, pattern, label):
     if not match:
         raise SystemExit(f"build_site: cannot read {label} from CMakeLists.txt")
     return match.group(1)
+
+
+def make_resolver(entry_path, out, product):
+    """Return a link/image resolver and asset copier for one docs page."""
+    entry_dir = posixpath.dirname(entry_path)
+    docs_by_path = {p: (slug, label) for p, slug, label, _ in DOC_PAGES}
+    repo_base = f"https://github.com/MB-PieSec/{product}"
+
+    image_suffixes = (".png", ".svg", ".jpg", ".jpeg", ".webp", ".gif")
+
+    def copy_image(rel_path):
+        if not rel_path.lower().endswith(image_suffixes):
+            return None
+        if rel_path == "packaging/desktop/icon.svg":
+            target = pathlib.Path("icon.svg")
+        elif rel_path.startswith("docs/screenshots/"):
+            target = pathlib.Path("screenshots") / pathlib.Path(rel_path).name
+        else:
+            return None
+        dest = out / "assets" / target
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / rel_path, dest)
+        return "../assets/" + target.as_posix()
+
+    def resolve(target, is_image=False):
+        target = (target or "").strip()
+        if not target:
+            return None
+        if target.startswith("#"):
+            return target
+        lower = target.lower()
+        if lower.startswith(("javascript:", "data:", "vbscript:")):
+            return None
+        if target.startswith(("http://", "https://", "mailto:")):
+            return None if is_image else target
+        if target.startswith("//"):
+            return None
+        raw_path, _, frag = target.partition("#")
+        raw_path = raw_path.split("?", 1)[0]
+        decoded = urllib.parse.unquote(raw_path)
+        candidates = []
+        if entry_dir:
+            candidates.append(posixpath.normpath(posixpath.join(entry_dir, decoded)))
+        candidates.append(posixpath.normpath(decoded))
+        for rel in candidates:
+            if rel.startswith(".."):
+                continue
+            if rel in docs_by_path:
+                if is_image:
+                    return None
+                slug, _ = docs_by_path[rel]
+                return f"{slug}.html" + (f"#{frag}" if frag else "")
+            full = ROOT / rel
+            if full.is_file():
+                if rel.lower().endswith(image_suffixes):
+                    asset = copy_image(rel)
+                    if asset:
+                        return asset
+                if is_image:
+                    return None
+                return f"{repo_base}/blob/main/{rel}" + (f"#{frag}" if frag else "")
+            if full.is_dir():
+                if is_image:
+                    return None
+                return f"{repo_base}/tree/main/{rel}" + (f"#{frag}" if frag else "")
+        return None
+
+    return resolve
+
+
+def sidebar_html(active_slug):
+    groups = {}
+    for _, slug, label, group in DOC_PAGES:
+        groups.setdefault(group, []).append((slug, label))
+    parts = []
+    for group, pages in groups.items():
+        links = []
+        for slug, label in pages:
+            current = ' aria-current="page"' if slug == active_slug else ""
+            links.append(f'<a href="{slug}.html"{current}>{html.escape(label)}</a>')
+        parts.append(
+            '<div class="docs-group">'
+            f'<p class="docs-group-title">{html.escape(group)}</p>'
+            + "".join(links)
+            + "</div>"
+        )
+    return "".join(parts)
+
+
+def breadcrumb_html(entry):
+    _, slug, label, _ = entry
+    sep = '<span aria-hidden="true">/</span>'
+    if slug == "index":
+        return f'<a href="../index.html">Home</a>{sep}<span aria-current="page">Docs</span>'
+    return (
+        f'<a href="../index.html">Home</a>{sep}<a href="index.html">Docs</a>{sep}'
+        f'<span aria-current="page">{html.escape(label)}</span>'
+    )
+
+
+def pager_html(index):
+    prev_entry = DOC_PAGES[index - 1] if index > 0 else None
+    next_entry = DOC_PAGES[index + 1] if index + 1 < len(DOC_PAGES) else None
+    parts = []
+    if prev_entry:
+        parts.append(
+            f'<a class="prev" href="{prev_entry[1]}.html"><span>Previous</span>'
+            f"<strong>{html.escape(prev_entry[2])}</strong></a>"
+        )
+    if next_entry:
+        parts.append(
+            f'<a class="next" href="{next_entry[1]}.html"><span>Next</span>'
+            f"<strong>{html.escape(next_entry[2])}</strong></a>"
+        )
+    if not parts:
+        return ""
+    return (
+        '<nav class="docs-pager" aria-label="Documentation pages">'
+        + "".join(parts)
+        + "</nav>"
+    )
+
+
+def first_paragraph(body):
+    match = re.search(r"<p(?:\s[^>]*)?>(.*?)</p>", body, re.S)
+    if not match:
+        return ""
+    text = html.unescape(re.sub(r"<[^>]+>", " ", match.group(1)))
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def build_docs(out, product, version, license_id, replacements):
+    template = (ROOT / "site" / "docs_page.html.in").read_text()
+    docs_out = out / "docs"
+    shutil.rmtree(docs_out, ignore_errors=True)
+    shutil.rmtree(out / "assets" / "screenshots", ignore_errors=True)
+    docs_out.mkdir(parents=True)
+    shutil.copyfile(ROOT / "site" / "docs.css", docs_out / "docs.css")
+
+    for index, entry in enumerate(DOC_PAGES):
+        rel_path, slug, nav, _ = entry
+        source = ROOT / rel_path
+        if not source.is_file():
+            raise SystemExit(f"build_site: missing docs source {rel_path}")
+        renderer = MarkdownRenderer(make_resolver(rel_path, out, product))
+        body, headings = renderer.render(source.read_text())
+        title = (
+            f"{product} documentation"
+            if slug == "index"
+            else f"{nav} — {product} docs"
+        )
+        desc = first_paragraph(body) or f"{product} {version} Beta documentation."
+        if len(desc) > 160:
+            desc = desc[:157].rsplit(" ", 1)[0] + "…"
+
+        fields = {
+            **replacements,
+            "@DOC_TITLE@": html.escape(title, quote=True),
+            "@DOC_DESCRIPTION@": html.escape(desc, quote=True),
+            "@DOC_SIDEBAR@": sidebar_html(slug),
+            "@DOC_BREADCRUMB@": breadcrumb_html(entry),
+            "@DOC_PAGER@": pager_html(index),
+            "@DOC_CONTENT@": body,
+        }
+        page = template
+        for key, value in fields.items():
+            page = page.replace(key, value)
+        leftover = re.search(r"@[A-Z][A-Z0-9_]+@", page)
+        if leftover:
+            raise SystemExit(f"build_site: unresolved docs placeholder {leftover.group(0)} in {rel_path}")
+        (docs_out / f"{slug}.html").write_text(page)
 
 
 def main():
@@ -40,13 +249,13 @@ def main():
         "@MW_PACKAGE_LICENSE@": license_id,
     }
 
-    html = (ROOT / "site" / "index.html.in").read_text()
+    html_text = (ROOT / "site" / "index.html.in").read_text()
     for key, value in replacements.items():
-        html = html.replace(key, value)
-    leftover = re.search(r"@[A-Z][A-Z0-9_]+@", html)
+        html_text = html_text.replace(key, value)
+    leftover = re.search(r"@[A-Z][A-Z0-9_]+@", html_text)
     if leftover:
         raise SystemExit(f"build_site: unresolved placeholder {leftover.group(0)}")
-    (out / "index.html").write_text(html)
+    (out / "index.html").write_text(html_text)
 
     logo = (ROOT / "packaging" / "desktop" / "logo-mark-light.svg.in").read_text()
     logo = logo.replace("@MW_PRODUCT_NAME@", product)
@@ -64,6 +273,7 @@ def main():
     shutil.copytree(ROOT / "site" / "fonts", out / "fonts",
                     dirs_exist_ok=True)
     (out / ".nojekyll").write_text("")
+    build_docs(out, product, version, license_id, replacements)
     print(out)
 
 

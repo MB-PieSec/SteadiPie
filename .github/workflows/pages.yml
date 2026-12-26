@@ -6,9 +6,15 @@ on:
     paths:
       - ".github/workflows/pages.yml"
       - "CMakeLists.txt"
+      - "README.md"
+      - "CHANGELOG.md"
+      - "SECURITY.md"
       - "site/**"
       - "scripts/build_site.py"
-      - "docs/screenshots/dashboard-protected-dark.png"
+      - "scripts/site_markdown.py"
+      - "docs/*.md"
+      - "docs/screenshots/*.png"
+      - "extension/README.md"
       - "packaging/desktop/icon.svg"
       - "packaging/desktop/logo-mark-light.svg.in"
   workflow_dispatch:

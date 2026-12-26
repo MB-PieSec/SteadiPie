@@ -1,18 +1,144 @@
 #!/usr/bin/env python3
-"""Static landing-page checks: generated HTML, local assets, release links,
-CSP, and no hardcoded product name in the source template or builder."""
+"""Static site checks: landing page, hosted docs, links, anchors, CSP and copy."""
+import html
+import importlib.util
 import pathlib
 import re
 import subprocess
 import sys
 import tempfile
+import urllib.parse
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
+sys.dont_write_bytecode = True
+
+EXPECTED_DOC_SLUGS = {
+    "index", "install-test", "recovery", "settings-matrix", "changelog",
+    "security", "firewall", "dns", "ip-endpoints", "geo", "leakcheck",
+    "reputation", "launcher", "browser", "extension", "native-host", "hotkey",
+    "shutdown", "threat-model", "diagnostics", "ipc-protocol", "privileges",
+    "performance", "error-catalog", "durability", "ui-connection",
+    "leftover-cleanup", "windows",
+}
+EXCLUDED_DOC_SLUGS = {
+    "behavior-baseline", "bug-index", "progress", "soak", "ui-tests",
+}
+CODE_BLOCK_RE = re.compile(r"<pre\b.*?</pre>|<code\b.*?</code>", re.S)
 
 
-def fail(message):
-    print("FAIL:", message)
-    return 1
+def strip_code(text):
+    return CODE_BLOCK_RE.sub("", text)
+
+
+def ids_for(page_path, cache):
+    if page_path not in cache:
+        cache[page_path] = set(
+            re.findall(r'\bid="([^"]+)"', strip_code(page_path.read_text()))
+        )
+    return cache[page_path]
+
+
+def check_links(page_path, errors, cache):
+    page = strip_code(page_path.read_text())
+    for attr in ("href", "src"):
+        for raw in re.findall(rf'\b{attr}="([^"]*)"', page):
+            url = html.unescape(raw).strip()
+            if not url or url.startswith(("https://", "http://", "mailto:", "tel:")):
+                continue
+            if url.startswith("//"):
+                errors.append(f"{page_path.name}: protocol-relative URL {url}")
+                continue
+            path_part, _, frag = url.partition("#")
+            path_part = path_part.split("?", 1)[0]
+            if path_part.startswith("/"):
+                errors.append(f"{page_path.name}: root-absolute URL breaks project Pages: {url}")
+                continue
+            target = page_path if not path_part else (page_path.parent / path_part).resolve()
+            if path_part and not target.is_file():
+                errors.append(f"{page_path.name}: broken local link {url}")
+                continue
+            if frag and target.is_file() and target.suffix == ".html":
+                anchor = urllib.parse.unquote(frag)
+                if anchor not in ids_for(target, cache):
+                    errors.append(f"{page_path.name}: missing anchor #{anchor} in {target.name}")
+
+
+def check_css_assets(out, errors):
+    for css in (out / "styles.css", out / "docs" / "docs.css"):
+        if not css.is_file():
+            errors.append(f"missing stylesheet: {css.name}")
+            continue
+        text = css.read_text()
+        if re.search(r"@import\s|url\(\s*[\"']?https?://", text, re.I):
+            errors.append(f"{css.name}: remote CSS import or URL")
+        for rel in re.findall(r"url\(\s*[\"']?([^\"')]+)", text):
+            if not (css.parent / rel).resolve().is_file():
+                errors.append(f"{css.name}: missing asset {rel}")
+
+
+def markdown_checks(errors):
+    spec = importlib.util.spec_from_file_location(
+        "site_markdown", ROOT / "scripts" / "site_markdown.py"
+    )
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    def resolve(target, is_image=False):
+        if target.startswith(("http://", "https://")) and is_image:
+            return None
+        return target
+
+    sample = """# Title Here
+
+## Duplicate
+## Duplicate
+
+**bold** *em* `a <b>` [link](other.html) [query](https://example.com/?a=1&region=us) <https://example.com>
+<p><a href="https://example.com/?a=1&region=us">raw query</a></p>
+
+> [!WARNING]
+> Careful
+
+| A | B |
+|---|---|
+| `x \\| y` | [site](https://example.com) |
+
+- one
+  - nested
+"""
+    body, headings = mod.MarkdownRenderer(resolve).render(sample)
+    for needle in (
+        'id="title-here"', 'id="duplicate"', 'id="duplicate-1"',
+        "<strong>bold</strong>", "<em>em</em>", "<code>a &lt;b&gt;</code>",
+        'href="other.html"', 'href="https://example.com"',
+        'class="callout callout-warning"', 'class="table-wrap"',
+        "<code>x | y</code>", "<ul><li><p>nested</p></li></ul>",
+        'href="https://example.com/?a=1&amp;region=us"',
+    ):
+        if needle not in body:
+            errors.append(f"markdown renderer missing expected output: {needle}")
+    if body.count('href="https://example.com/?a=1&amp;region=us"') != 2:
+        errors.append("markdown renderer broke a query-string link")
+    if "®ion" in body:
+        errors.append("markdown renderer corrupted query-string ampersand")
+    if len(headings) != 3:
+        errors.append("markdown renderer heading count mismatch")
+
+    risky = """<div align="center">
+<!-- hidden comment -->
+<script>alert(1)</script>
+<img/src="https://evil.example/x.png" onerror="alert(1)">
+<svg/onload="alert(1)"></svg>
+<a href="java&#x09;script:alert(1)">x</a>
+<a href="javascript:alert(1)">x</a>
+</div>"""
+    body, _ = mod.MarkdownRenderer(resolve).render(risky)
+    for bad in (
+        "<script", "evil.example", "javascript:", "<!--", "hidden comment",
+        "onerror", "onload", "<svg", "alert(1)",
+    ):
+        if bad in body:
+            errors.append(f"markdown raw HTML sanitizer kept {bad}")
 
 
 def main():
@@ -23,65 +149,74 @@ def main():
     version = re.search(r"^project\([^)]*\bVERSION\s+([0-9.]+)", cmake, re.M).group(1)
     license_id = re.search(r'^set\(MW_PACKAGE_LICENSE "([^"]+)"', cmake, re.M).group(1)
 
-    for rel in ("site/index.html.in", "scripts/build_site.py"):
+    for rel in (
+        "site/index.html.in", "site/docs_page.html.in", "scripts/build_site.py",
+        "scripts/site_markdown.py",
+    ):
         source = (ROOT / rel).read_text()
         if product in source or slug in source:
             errors.append(f"{rel} hardcodes the product name or slug")
 
+    markdown_checks(errors)
+
     with tempfile.TemporaryDirectory() as td:
         out = pathlib.Path(td) / "site"
-        run = subprocess.run([sys.executable, str(ROOT / "scripts" / "build_site.py"),
-                              str(out)], capture_output=True, text=True)
+        run = subprocess.run(
+            [sys.executable, str(ROOT / "scripts" / "build_site.py"), str(out)],
+            capture_output=True, text=True,
+        )
         if run.returncode != 0:
             errors.append(f"build_site.py failed: {run.stderr.strip()}")
         else:
             html_path = out / "index.html"
             if not html_path.is_file():
                 errors.append("generated index.html missing")
-                html = ""
+                html_text = ""
             else:
-                html = html_path.read_text()
-            if re.search(r"@[A-Z][A-Z0-9_]+@", html):
+                html_text = html_path.read_text()
+            if re.search(r"@[A-Z][A-Z0-9_]+@", html_text):
                 errors.append("unresolved template placeholder in generated HTML")
-            if f"<title>{product}" not in html:
+            if f"<title>{product}" not in html_text:
                 errors.append("page title does not name the product")
-            if f"{version} Beta · Linux" not in html:
+            if f"{version} Beta · Linux" not in html_text:
                 errors.append("page does not show the current version and Linux label")
-            if license_id not in html:
+            if license_id not in html_text:
                 errors.append("page does not show the package license")
 
-            csp = re.search(r'http-equiv="Content-Security-Policy" content="([^"]+)"',
-                            html)
+            csp = re.search(
+                r'http-equiv="Content-Security-Policy" content="([^"]+)"', html_text)
             if not csp or "default-src 'self'" not in csp.group(1) or \
                     "connect-src 'none'" not in csp.group(1):
                 errors.append("restrictive same-origin CSP missing")
-            if "http://" in html:
-                errors.append("insecure http:// URL in page")
-            for pattern in (r'<link[^>]+href="https?://',
-                            r'<script[^>]+src="https?://',
-                            r'<img[^>]+src="https?://',
-                            r'@import\s+url\(', r'url\(\s*["\']?https?://'):
-                if re.search(pattern, html, re.I):
-                    errors.append("page loads a remote resource")
-            if re.search(r'\son[a-z]+\s*=', html, re.I):
-                errors.append("inline event handler in page")
-            if re.search(r'<script[^>]*>[^<]+</script>', html, re.I):
-                errors.append("inline script in page")
+            if "http://" in html_text:
+                errors.append("insecure http:// URL in landing page")
+            for pattern in (
+                r'<link[^>]+href="https?://', r'<script[^>]+src="https?://',
+                r'<img[^>]+src="https?://', r'@import\s+url\(',
+                r'url\(\s*["\']?https?://',
+            ):
+                if re.search(pattern, html_text, re.I):
+                    errors.append("landing page loads a remote resource")
+            checked = strip_code(html_text)
+            if re.search(r"\son[a-z]+\s*=", checked, re.I):
+                errors.append("inline event handler in landing page")
+            if re.search(r"<script[^>]*>[^<]+</script>", checked, re.I):
+                errors.append("inline script in landing page")
 
-            for asset in ("styles.css", "site.js", "assets/logo-mark.svg",
-                          "assets/icon.svg", "assets/dashboard-protected-dark.png",
-                          "fonts/Inter-Regular.ttf", "fonts/Inter-Medium.ttf",
-                          "fonts/GeistMono-Regular.ttf",
-                          "fonts/LICENSE-Inter.txt", "fonts/LICENSE-Geist.txt",
-                          ".nojekyll"):
+            for asset in (
+                "styles.css", "site.js", "assets/logo-mark.svg", "assets/icon.svg",
+                "assets/dashboard-protected-dark.png", "fonts/Inter-Regular.ttf",
+                "fonts/Inter-Medium.ttf", "fonts/GeistMono-Regular.ttf",
+                "fonts/LICENSE-Inter.txt", "fonts/LICENSE-Geist.txt",
+                ".nojekyll", "docs/docs.css",
+            ):
                 if not (out / asset).is_file():
                     errors.append(f"missing generated asset: {asset}")
 
-            for rel in re.findall(r'(?:src|href)="([^"#]+)"', html):
-                if rel.startswith(("https://", "http://", "mailto:")):
-                    continue
-                if not (out / rel).is_file():
-                    errors.append(f"broken local link: {rel}")
+            shots = sorted((ROOT / "docs" / "screenshots").glob("*.png"))
+            for shot in shots:
+                if not (out / "assets" / "screenshots" / shot.name).is_file():
+                    errors.append(f"missing docs screenshot: {shot.name}")
 
             base = (f"https://github.com/MB-PieSec/{product}/releases/download/"
                     f"v{version}/")
@@ -91,22 +226,26 @@ def main():
                 f"{base}{slug}-{version}-1-x86_64.pkg.tar.zst",
                 f"{base}SHA256SUMS",
                 f"https://github.com/MB-PieSec/{product}/releases/tag/v{version}",
-                f"https://github.com/MB-PieSec/{product}/blob/main/docs/RECOVERY.md",
+                "docs/index.html", "docs/recovery.html", "docs/install-test.html",
+                "docs/leakcheck.html", "docs/threat-model.html",
+                "docs/security.html", "docs/changelog.html",
             )
             for url in expected:
-                if url not in html:
+                if f'href="{url}"' not in html_text:
                     errors.append(f"missing required link: {url}")
 
-            text = re.sub(r"<[^>]+>", " ", html)
-            text = re.sub(r"\s+", " ", text)
+            text = re.sub(r"\s+", " ",
+                          re.sub(r"<[^>]+>", " ", strip_code(html_text)))
             for phrase in ("Not a VPN", "Not an IP spoofer",
                            "Not anonymity software", "No telemetry"):
                 if phrase not in text:
                     errors.append(f"missing honesty copy: {phrase}")
-            for claim in ("zero leaks", "encrypted tunnel", "always armed",
-                          "military-grade", "anonymous browsing", "undetectable",
-                          "100% secure", "supercharge", "seamless", "revolutionary",
-                          "game-changing"):
+            for claim in (
+                "zero leaks", "encrypted tunnel", "always armed",
+                "military-grade", "anonymous browsing", "undetectable",
+                "100% secure", "supercharge", "seamless", "revolutionary",
+                "game-changing", "leak-free",
+            ):
                 if claim in text.lower():
                     errors.append(f"forbidden marketing claim: {claim}")
             if "example output" not in text:
@@ -117,6 +256,70 @@ def main():
                 errors.append("unpacked browser extension limitation missing")
             if "Packages are unsigned" not in text:
                 errors.append("unsigned package warning missing")
+
+            docs_dir = out / "docs"
+            actual_slugs = {p.stem for p in docs_dir.glob("*.html")}
+            if actual_slugs != EXPECTED_DOC_SLUGS:
+                errors.append(
+                    "docs page set mismatch: missing="
+                    f"{sorted(EXPECTED_DOC_SLUGS - actual_slugs)} "
+                    f"extra={sorted(actual_slugs - EXPECTED_DOC_SLUGS)}"
+                )
+            for excluded in EXCLUDED_DOC_SLUGS:
+                if (docs_dir / f"{excluded}.html").exists():
+                    errors.append(f"internal doc was published: {excluded}")
+
+            for page in sorted(docs_dir.glob("*.html")):
+                page_html = page.read_text()
+                if re.search(r"@[A-Z][A-Z0-9_]+@", page_html):
+                    errors.append(f"{page.name}: unresolved placeholder")
+                if "http://" in page_html:
+                    errors.append(f"{page.name}: insecure http:// URL")
+                if "default-src 'self'" not in page_html or \
+                        "connect-src 'none'" not in page_html:
+                    errors.append(f"{page.name}: restrictive CSP missing")
+                if page_html.count("<h1 ") != 1:
+                    errors.append(f"{page.name}: expected exactly one h1")
+                if f'href="{page.name}" aria-current="page"' not in page_html:
+                    errors.append(f"{page.name}: missing active sidebar link")
+                clean = strip_code(page_html)
+                for pattern in (
+                    r'<link[^>]+href="https?://', r'<script[^>]+src="https?://',
+                    r'<img[^>]+src="https?://', r'@import\s+url\(',
+                    r"url\(\s*[\"']?https?://",
+                ):
+                    if re.search(pattern, clean, re.I):
+                        errors.append(f"{page.name}: loads a remote resource")
+                if re.search(r"\son[a-z]+\s*=", clean, re.I):
+                    errors.append(f"{page.name}: inline event handler")
+                if re.search(r"<script[^>]*>[^<]+</script>", clean, re.I):
+                    errors.append(f"{page.name}: inline script")
+
+            cache = {}
+            for page in sorted([html_path, *docs_dir.glob("*.html")]):
+                if page.is_file():
+                    check_links(page, errors, cache)
+
+            index_doc = (docs_dir / "index.html").read_text()
+            for needle in (
+                "What it does", "CLI quick reference", 'href="recovery.html"',
+                'src="../assets/icon.svg"', 'src="../assets/screenshots/rules-dark.png"',
+                f'href="https://github.com/MB-PieSec/{product}/blob/main/docs/UI_TESTS.md"',
+            ):
+                if needle not in index_doc:
+                    errors.append(f"docs index missing: {needle}")
+            if "badge.svg" in index_doc:
+                errors.append("docs index kept remote CI badge image")
+            for slug_name, phrase in (
+                ("recovery", f"{slug}ctl disarm"),
+                ("threat-model", "What it does NOT protect against"),
+                ("windows", "Windows build"),
+                ("error-catalog", "Daemon error catalog"),
+                ("extension", "WebRTC policy"),
+            ):
+                if phrase not in (docs_dir / f"{slug_name}.html").read_text():
+                    errors.append(f"docs/{slug_name}.html missing expected content")
+            check_css_assets(out, errors)
 
     if errors:
         for error in errors:

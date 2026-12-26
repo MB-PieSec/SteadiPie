@@ -28,6 +28,7 @@
         <a href="#leaks">Leak paths</a>
         <a href="#checks">Checks</a>
         <a href="#features">Features</a>
+        <a href="docs/index.html">Docs</a>
         <a href="#download">Download</a>
       </nav>
       <div class="header-actions">
@@ -40,6 +41,7 @@
       <a href="#leaks">Leak paths</a>
       <a href="#checks">Checks</a>
       <a href="#features">Features</a>
+      <a href="docs/index.html">Docs</a>
       <a href="#limits">Limits</a>
       <a href="#download">Download</a>
       <a href="https://github.com/MB-PieSec/@MW_PRODUCT_NAME@">GitHub</a>
@@ -117,7 +119,7 @@
           <p class="kicker">Verification</p>
           <h2>Do not trust a green icon. Run the checks.</h2>
           <p><code>@MW_PRODUCT_SLUG@ctl selftest</code> checks public IP, IPv6, DNS, timezone and kill switch. Browser ICE candidates and <code>Accept-Language</code> report as skip because the daemon cannot measure them. The kill-switch drill uses a mock firewall backend and never touches your real firewall.</p>
-          <a class="text-link" href="https://github.com/MB-PieSec/@MW_PRODUCT_NAME@/blob/main/docs/LEAKCHECK.md">How the self-test works <span aria-hidden="true">→</span></a>
+          <a class="text-link" href="docs/leakcheck.html">How the self-test works <span aria-hidden="true">→</span></a>
         </div>
 
         <div class="check-panel" role="group" aria-label="Example leak self-test output">
@@ -229,7 +231,7 @@
 
         <div class="install-notes">
           <p>Packages are unsigned. Verify them against <a href="https://github.com/MB-PieSec/@MW_PRODUCT_NAME@/releases/download/v@PROJECT_VERSION@/SHA256SUMS">SHA256SUMS</a> before installing. The service starts disarmed and contacts no endpoint until you choose one in Settings.</p>
-          <p>@MW_PRODUCT_NAME@ can change firewall, DNS and timezone state. Read the <a href="https://github.com/MB-PieSec/@MW_PRODUCT_NAME@/blob/main/docs/RECOVERY.md">recovery guide</a> and the <a href="https://github.com/MB-PieSec/@MW_PRODUCT_NAME@/blob/main/docs/INSTALL_TEST.md">install checklist</a> first.</p>
+          <p>@MW_PRODUCT_NAME@ can change firewall, DNS and timezone state. Read the <a href="docs/recovery.html">recovery guide</a> and the <a href="docs/install-test.html">install checklist</a> first.</p>
         </div>
       </div>
     </section>
@@ -249,19 +251,19 @@
           <h2>Project</h2>
           <a href="https://github.com/MB-PieSec/@MW_PRODUCT_NAME@">Source code</a>
           <a href="https://github.com/MB-PieSec/@MW_PRODUCT_NAME@/releases/tag/v@PROJECT_VERSION@">Release @PROJECT_VERSION@</a>
-          <a href="https://github.com/MB-PieSec/@MW_PRODUCT_NAME@/blob/main/CHANGELOG.md">Changelog</a>
+          <a href="docs/changelog.html">Changelog</a>
         </div>
         <div>
           <h2>Trust</h2>
-          <a href="https://github.com/MB-PieSec/@MW_PRODUCT_NAME@/blob/main/SECURITY.md">Security policy</a>
-          <a href="https://github.com/MB-PieSec/@MW_PRODUCT_NAME@/blob/main/docs/THREAT_MODEL.md">Threat model</a>
-          <a href="https://github.com/MB-PieSec/@MW_PRODUCT_NAME@/blob/main/docs/RECOVERY.md">Recovery guide</a>
+          <a href="docs/security.html">Security policy</a>
+          <a href="docs/threat-model.html">Threat model</a>
+          <a href="docs/recovery.html">Recovery guide</a>
         </div>
         <div>
           <h2>Documentation</h2>
-          <a href="https://github.com/MB-PieSec/@MW_PRODUCT_NAME@/blob/main/README.md">README</a>
-          <a href="https://github.com/MB-PieSec/@MW_PRODUCT_NAME@/blob/main/docs/INSTALL_TEST.md">Install test</a>
-          <a href="https://github.com/MB-PieSec/@MW_PRODUCT_NAME@/blob/main/docs/LEAKCHECK.md">Leak self-test</a>
+          <a href="docs/index.html">All docs</a>
+          <a href="docs/install-test.html">Install test</a>
+          <a href="docs/leakcheck.html">Leak self-test</a>
         </div>
       </nav>
     </div>
