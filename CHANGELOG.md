@@ -3,6 +3,25 @@
 All notable changes to SteadiPie are recorded here. Versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.3.3] - 2026-12-26
+
+### Fixed
+
+- Linux cgroup v2 per-app launcher: the root daemon now migrates the calling
+  launcher process into `/sys/fs/cgroup/steadipie-run/<profile>` during
+  `launch-prep` (cgroup v2 containment forbids unprivileged self-migration),
+  so the forked child inherits membership. Legacy caller-owned profile
+  groups are reclaimed root-owned 0755; launcher failures still warn and
+  launch environment-only (BUG-189).
+- IP reputation UI: a successful **Check now** or IP-check endpoint save clears
+  the stale red "no public IP known yet" notice; failed reputation saves keep
+  their alert (BUG-190).
+- IP/reputation state: changing or removing IP-check endpoints now clears the
+  cached public IP, geo and reputation verdict, ignores/cancels stale fetches,
+  and re-syncs rules. IP changes and `set-reputation` clear old verdicts;
+  cached verdicts are shown only when their checked IP matches the current
+  known IP. The Settings spinner follows daemon `running` state (BUG-191).
+
 ## [0.3.2] - 2026-12-25
 
 ### Added
