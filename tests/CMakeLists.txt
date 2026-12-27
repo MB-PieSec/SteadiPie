@@ -69,6 +69,10 @@ add_executable(test_json test_json.c)
 target_link_libraries(test_json PRIVATE mw_common mw_hardening)
 add_test(NAME json COMMAND test_json)
 
+add_executable(test_daemon_core test_daemon_core.c)
+target_link_libraries(test_daemon_core PRIVATE mw_common mw_hardening)
+add_test(NAME daemon_core COMMAND test_daemon_core)
+
 add_executable(test_netmon test_netmon.c)
 target_link_libraries(test_netmon PRIVATE mw_common mw_hardening)
 add_test(NAME netmon COMMAND test_netmon)

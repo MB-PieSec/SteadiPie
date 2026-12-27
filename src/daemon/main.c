@@ -7,6 +7,9 @@
 #include <mw/apps.h>
 #include <mw/branding.h>
 #include <mw/config.h>
+#include <mw/daemon_core.h>
+#include <mw/event_loop.h>
+#include <mw/net_job.h>
 #include <mw/priv.h>
 #include <mw/dns.h>
 #include <mw/dnsquery.h>
@@ -210,31 +213,8 @@ struct pending_ipc {
     int subscribed;
 };
 
-enum net_job_kind {
-    NET_JOB_IP = 1,
-    NET_JOB_GEO,
-    NET_JOB_REP
-};
-
-struct net_job_result {
-    mw_err rc;
-    mw_public_ip ip;
-    mw_geo geo;
-    mw_reputation_result rep;
-};
-
 /* Private request channel (stdin pipe): keeps user-configured URLs and the
  * public IP out of the worker's world-readable /proc/<pid>/cmdline. */
-struct net_job_request {
-    int kind;
-    int count;
-    char ip[MW_IP_TEXT_MAX];
-    char items[8][MW_ENDPOINT_URL_MAX];
-};
-
-#define MW_NET_JOB_IP_TIMEOUT_MS  60000
-#define MW_NET_JOB_GEO_TIMEOUT_MS 20000
-#define MW_NET_JOB_REP_TIMEOUT_MS 60000
 
 struct daemon {
     char endpoint_text[MW_ENDPOINT_MAX][MW_ENDPOINT_URL_MAX];
@@ -387,7 +367,7 @@ struct daemon {
     pid_t check_pid;          /* in-flight worker child pid, 0 when none */
     int check_fd;             /* worker result pipe read end, -1 when none */
     int check_running;        /* worker child active */
-    int check_kind;           /* enum net_job_kind of the active worker */
+    int check_kind;           /* mw_net_job_kind of the active worker */
     unsigned check_gen;       /* geo/reputation generation snapshot */
     int64_t check_deadline;   /* monotonic kill/reap deadline for the worker */
     int check_reschedule;     /* link/route event arrived during the check */
@@ -397,11 +377,8 @@ struct daemon {
     unsigned rep_gen;         /* bumped when reputation settings change */
     int geo_pending;          /* deferred geo worker request */
     int rep_pending;          /* deferred reputation worker request */
-    /* IPC-requested clean service stop (Dashboard service switch). The
-     * handler queues the reply first; the loop exits once it has flushed (or
-     * a short deadline passes) and runs the normal clean-stop cleanup. */
-    int service_stop_requested;
-    int64_t service_stop_deadline;
+    /* Platform-neutral stop/service-stop state and command dispatch. */
+    mw_daemon_core core;
     int64_t ks_retry_at;      /* retry failed pause-expiry firewall sync */
     int64_t ks_resync_retry_at; /* retry pending ksctl firewall resync */
     int ks_resync_retry_logged; /* suppress repeated pending retry failures */
@@ -1810,7 +1787,7 @@ static void handle_settings(struct daemon *d, mw_ipc_conn *conn,
          * kill switch fail-closed; cancel stale GEO/REP workers whose
          * generations were just bumped (results would be ignored anyway). */
         if (d->endpoint_count > 0 ||
-            (d->check_running && d->check_kind != NET_JOB_IP)) {
+            (d->check_running && d->check_kind != MW_NET_JOB_IP)) {
             int resched = d->check_reschedule;
 
             net_job_cancel(d);
@@ -2060,12 +2037,11 @@ static void handle_reconnect_settings(struct daemon *d, mw_ipc_conn *conn,
 static void handle_service_stop(struct daemon *d, mw_ipc_conn *conn,
                                 uint64_t id)
 {
-    if (d->service_stop_requested) {
+    if (mw_daemon_core_service_stop_requested(&d->core)) {
         reply_error(d, conn, id, "service stop already requested");
         return;
     }
-    d->service_stop_requested = 1;
-    d->service_stop_deadline = mono_ms() + 500;
+    mw_daemon_core_request_service_stop(&d->core, mono_ms());
     log_line(d, MW_LOG_WARN,
              "background service stop requested over ipc by pid %ld",
              (long)mw_ipc_conn_peer(conn)->pid);
@@ -4321,6 +4297,207 @@ static size_t pending_for_uid(const struct daemon *d, uid_t uid)
     return count;
 }
 
+static void handle_subscribe(struct daemon *d, mw_ipc_conn *conn,
+                             uint64_t id)
+{
+    char buf[128];
+    size_t i;
+    int n;
+    long peer = (long)mw_ipc_conn_peer(conn)->pid;
+
+    for (i = 0; i < MW_IPC_PENDING; i++) {
+        if (d->pending[i].conn == conn && !d->pending[i].subscribed)
+            break;
+    }
+    if (i == MW_IPC_PENDING) {
+        reply_error_code(d, conn, id, MW_IPC_CODE_TOO_MANY_SUBSCRIBERS,
+                         MW_IPC_ERR_TOO_MANY_SUBSCRIBERS);
+        return;
+    }
+    n = snprintf(buf, sizeof buf,
+                 "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK "\":1,"
+                 "\"" MW_IPC_F_SUBSCRIBED "\":1}",
+                 (unsigned long long)id);
+    if (n <= 0 || (size_t)n >= sizeof buf) {
+        reply_error(d, conn, id, "subscribe reply too large");
+        return;
+    }
+    {
+        mw_err send_rc = mw_ipc_conn_send(conn, buf, (size_t)n);
+
+        /* MW_ERR_BUSY means the ack was not queued: never mark the client
+         * subscribed without it. */
+        if (send_rc != MW_OK && send_rc != MW_ERR_TIMEOUT) {
+            log_line(d, MW_LOG_WARN, "ipc: subscribe ack not queued: %s",
+                     mw_strerror(send_rc));
+            return;
+        }
+    }
+    {
+        size_t p;
+
+        for (p = 0; p < MW_IPC_PENDING; p++) {
+            if (d->pending[p].conn == conn) {
+                d->pending[p].subscribed = 1;
+                if (mw_ipc_conn_has_pending_output(conn))
+                    d->pending[p].output_deadline =
+                        mono_ms() + MW_IPC_OUTPUT_TIMEOUT_MS;
+                break;
+            }
+        }
+        if (p == MW_IPC_PENDING)
+            return;
+    }
+    log_line(d, MW_LOG_INFO, "ipc: subscriber pid %ld", peer);
+}
+
+#define CMD_REQ(tag, fn)                                                       \
+    static int cmd_##tag(void *ctx, const char *cmd, mw_ipc_conn *conn,        \
+                         const mw_json_obj *req, uint64_t id)                  \
+    {                                                                          \
+        (void)cmd;                                                             \
+        fn((struct daemon *)ctx, conn, req, id);                               \
+        return 1;                                                              \
+    }
+#define CMD_ID(tag, fn)                                                        \
+    static int cmd_##tag(void *ctx, const char *cmd, mw_ipc_conn *conn,        \
+                         const mw_json_obj *req, uint64_t id)                  \
+    {                                                                          \
+        (void)cmd;                                                             \
+        (void)req;                                                             \
+        fn((struct daemon *)ctx, conn, id);                                    \
+        return 1;                                                              \
+    }
+
+CMD_REQ(hello, reply_hello)
+CMD_ID(status, reply_status)
+CMD_ID(events, reply_events)
+CMD_REQ(events_export, reply_events_export)
+CMD_ID(unsafe_periods, reply_unsafe_periods)
+CMD_REQ(selftest, reply_selftest)
+CMD_ID(settings, reply_settings)
+CMD_REQ(set_settings, handle_settings)
+CMD_ID(kill_switch_settings, reply_kill_switch_settings)
+CMD_REQ(set_kill_switch, handle_kill_switch_settings)
+CMD_ID(reconnect_settings, reply_reconnect_settings)
+CMD_REQ(set_reconnect, handle_reconnect_settings)
+CMD_ID(reconnect_run, handle_reconnect_run)
+CMD_ID(profiles, reply_profiles)
+CMD_REQ(set_profiles, handle_profiles)
+CMD_ID(rules, reply_rules)
+CMD_REQ(set_rules, handle_rules)
+CMD_ID(apps, reply_apps)
+CMD_REQ(set_apps, handle_apps)
+CMD_REQ(browser_context, handle_browser_context)
+CMD_REQ(site_visit, handle_site_visit)
+CMD_ID(browser_status, reply_browser_status)
+CMD_REQ(set_browser_mode, handle_set_browser_mode)
+CMD_ID(history_status, reply_history)
+CMD_ID(tz_status, reply_tz_status)
+CMD_REQ(tz_set, handle_tz_set)
+CMD_ID(tz_restore, handle_tz_restore)
+CMD_REQ(tz_settings, handle_tz_settings)
+CMD_REQ(launch_prep, handle_launch_prep)
+CMD_ID(site_mismatches, reply_mismatch)
+CMD_ID(lock_history, handle_history_lock)
+CMD_REQ(history_sites, reply_sites)
+CMD_REQ(forget_site, handle_forget)
+CMD_ID(wipe_history, handle_history_wipe)
+CMD_REQ(site_action, handle_site_action)
+CMD_ID(dns_settings, reply_dns_settings)
+CMD_REQ(set_dns, handle_dns_settings)
+CMD_ID(geo_settings, reply_geo_settings)
+CMD_REQ(set_geo, handle_geo_settings)
+CMD_ID(reputation_settings, reply_reputation_settings)
+CMD_REQ(set_reputation, handle_reputation_settings)
+CMD_ID(reputation_run, handle_reputation_run)
+CMD_ID(appearance_settings, reply_appearance_settings)
+CMD_REQ(set_appearance, handle_appearance_settings)
+CMD_ID(service_stop, handle_service_stop)
+CMD_ID(subscribe, handle_subscribe)
+
+static int cmd_unlock_history(void *ctx, const char *cmd,
+                              mw_ipc_conn *conn, const mw_json_obj *req,
+                              uint64_t id)
+{
+    (void)cmd;
+    handle_history_pass((struct daemon *)ctx, conn, req, id, 0);
+    return 1;
+}
+
+static int cmd_create_history(void *ctx, const char *cmd,
+                              mw_ipc_conn *conn, const mw_json_obj *req,
+                              uint64_t id)
+{
+    (void)cmd;
+    handle_history_pass((struct daemon *)ctx, conn, req, id, 1);
+    return 1;
+}
+
+static int cmd_ks(void *ctx, const char *cmd, mw_ipc_conn *conn,
+                  const mw_json_obj *req, uint64_t id)
+{
+    handle_ks_command((struct daemon *)ctx, conn, req, cmd, id);
+    return 1;
+}
+
+#undef CMD_REQ
+#undef CMD_ID
+
+static const mw_daemon_cmd daemon_cmds[] = {
+    { MW_IPC_CMD_HELLO, cmd_hello },
+    { MW_IPC_CMD_STATUS, cmd_status },
+    { MW_IPC_CMD_EVENTS, cmd_events },
+    { MW_IPC_CMD_EVENTS_EXPORT, cmd_events_export },
+    { MW_IPC_CMD_UNSAFE_PERIODS, cmd_unsafe_periods },
+    { MW_IPC_CMD_SELFTEST, cmd_selftest },
+    { MW_IPC_CMD_SETTINGS, cmd_settings },
+    { MW_IPC_CMD_SET_SETTINGS, cmd_set_settings },
+    { MW_IPC_CMD_KILL_SWITCH_SETTINGS, cmd_kill_switch_settings },
+    { MW_IPC_CMD_SET_KILL_SWITCH, cmd_set_kill_switch },
+    { MW_IPC_CMD_RECONNECT_SETTINGS, cmd_reconnect_settings },
+    { MW_IPC_CMD_SET_RECONNECT, cmd_set_reconnect },
+    { MW_IPC_CMD_RECONNECT_RUN, cmd_reconnect_run },
+    { MW_IPC_CMD_PROFILES, cmd_profiles },
+    { MW_IPC_CMD_SET_PROFILES, cmd_set_profiles },
+    { MW_IPC_CMD_RULES, cmd_rules },
+    { MW_IPC_CMD_SET_RULES, cmd_set_rules },
+    { MW_IPC_CMD_APPS, cmd_apps },
+    { MW_IPC_CMD_SET_APPS, cmd_set_apps },
+    { MW_IPC_CMD_BROWSER_CONTEXT, cmd_browser_context },
+    { MW_IPC_CMD_SITE_VISIT, cmd_site_visit },
+    { MW_IPC_CMD_BROWSER_STATUS, cmd_browser_status },
+    { MW_IPC_CMD_SET_BROWSER_MODE, cmd_set_browser_mode },
+    { MW_IPC_CMD_HISTORY_STATUS, cmd_history_status },
+    { MW_IPC_CMD_TZ_STATUS, cmd_tz_status },
+    { MW_IPC_CMD_TZ_SET, cmd_tz_set },
+    { MW_IPC_CMD_TZ_RESTORE, cmd_tz_restore },
+    { MW_IPC_CMD_TZ_SETTINGS, cmd_tz_settings },
+    { MW_IPC_CMD_LAUNCH_PREP, cmd_launch_prep },
+    { MW_IPC_CMD_SITE_MISMATCHES, cmd_site_mismatches },
+    { MW_IPC_CMD_UNLOCK_HISTORY, cmd_unlock_history },
+    { MW_IPC_CMD_CREATE_HISTORY, cmd_create_history },
+    { MW_IPC_CMD_LOCK_HISTORY, cmd_lock_history },
+    { MW_IPC_CMD_HISTORY_SITES, cmd_history_sites },
+    { MW_IPC_CMD_FORGET_SITE, cmd_forget_site },
+    { MW_IPC_CMD_WIPE_HISTORY, cmd_wipe_history },
+    { MW_IPC_CMD_SITE_ACTION, cmd_site_action },
+    { MW_IPC_CMD_DNS_SETTINGS, cmd_dns_settings },
+    { MW_IPC_CMD_SET_DNS, cmd_set_dns },
+    { MW_IPC_CMD_GEO_SETTINGS, cmd_geo_settings },
+    { MW_IPC_CMD_SET_GEO, cmd_set_geo },
+    { MW_IPC_CMD_REPUTATION_SETTINGS, cmd_reputation_settings },
+    { MW_IPC_CMD_SET_REPUTATION, cmd_set_reputation },
+    { MW_IPC_CMD_REPUTATION_RUN, cmd_reputation_run },
+    { MW_IPC_CMD_APPEARANCE_SETTINGS, cmd_appearance_settings },
+    { MW_IPC_CMD_SET_APPEARANCE, cmd_set_appearance },
+    { MW_IPC_CMD_SUBSCRIBE, cmd_subscribe },
+    { MW_IPC_CMD_SERVICE_STOP, cmd_service_stop },
+    { MW_IPC_CMD_PAUSE, cmd_ks },
+    { MW_IPC_CMD_RESUME, cmd_ks },
+    { MW_IPC_CMD_PANIC, cmd_ks },
+};
+
 static int handle_conn(struct daemon *d, mw_ipc_conn *conn,
                        const void *body, size_t len)
 {
@@ -4328,8 +4505,6 @@ static int handle_conn(struct daemon *d, mw_ipc_conn *conn,
     mw_err rc;
     uint64_t id = 0;
     const char *cmd;
-    char buf[128];
-    int n;
     long peer = (long)mw_ipc_conn_peer(conn)->pid;
 
     /* Accepted peers were already authorized at accept; keep this check as
@@ -4355,249 +4530,10 @@ static int handle_conn(struct daemon *d, mw_ipc_conn *conn,
                          MW_IPC_ERR_MISSING_CMD);
         return 0;
     }
-    if (strcmp(cmd, MW_IPC_CMD_HELLO) == 0) {
-        reply_hello(d, conn, &req, id);
+    if (mw_daemon_dispatch(daemon_cmds,
+                           sizeof daemon_cmds / sizeof daemon_cmds[0],
+                           cmd, d, conn, &req, id))
         return 0;
-    }
-    if (strcmp(cmd, MW_IPC_CMD_STATUS) == 0) {
-        reply_status(d, conn, id);
-        return 0;
-    }
-    if (strcmp(cmd, MW_IPC_CMD_EVENTS) == 0) {
-        reply_events(d, conn, id);
-        return 0;
-    }
-    if (strcmp(cmd, MW_IPC_CMD_EVENTS_EXPORT) == 0) {
-        reply_events_export(d, conn, &req, id);
-        return 0;
-    }
-    if (strcmp(cmd, MW_IPC_CMD_UNSAFE_PERIODS) == 0) {
-        reply_unsafe_periods(d, conn, id);
-        return 0;
-    }
-    if (strcmp(cmd, MW_IPC_CMD_SELFTEST) == 0) {
-        reply_selftest(d, conn, &req, id);
-        return 0;
-    }
-    if (strcmp(cmd, MW_IPC_CMD_SETTINGS) == 0) {
-        reply_settings(d, conn, id);
-        return 0;
-    }
-    if (strcmp(cmd, MW_IPC_CMD_SET_SETTINGS) == 0) {
-        handle_settings(d, conn, &req, id);
-        return 0;
-    }
-    if (strcmp(cmd, MW_IPC_CMD_KILL_SWITCH_SETTINGS) == 0) {
-        reply_kill_switch_settings(d, conn, id);
-        return 0;
-    }
-    if (strcmp(cmd, MW_IPC_CMD_SET_KILL_SWITCH) == 0) {
-        handle_kill_switch_settings(d, conn, &req, id);
-        return 0;
-    }
-    if (strcmp(cmd, MW_IPC_CMD_RECONNECT_SETTINGS) == 0) {
-        reply_reconnect_settings(d, conn, id);
-        return 0;
-    }
-    if (strcmp(cmd, MW_IPC_CMD_SET_RECONNECT) == 0) {
-        handle_reconnect_settings(d, conn, &req, id);
-        return 0;
-    }
-    if (strcmp(cmd, MW_IPC_CMD_RECONNECT_RUN) == 0) {
-        handle_reconnect_run(d, conn, id);
-        return 0;
-    }
-    if (strcmp(cmd, MW_IPC_CMD_PROFILES) == 0) {
-        reply_profiles(d, conn, id);
-        return 0;
-    }
-    if (strcmp(cmd, MW_IPC_CMD_SET_PROFILES) == 0) {
-        handle_profiles(d, conn, &req, id);
-        return 0;
-    }
-    if (strcmp(cmd, MW_IPC_CMD_RULES) == 0) {
-        reply_rules(d, conn, id);
-        return 0;
-    }
-    if (strcmp(cmd, MW_IPC_CMD_SET_RULES) == 0) {
-        handle_rules(d, conn, &req, id);
-        return 0;
-    }
-    if (strcmp(cmd, MW_IPC_CMD_APPS) == 0) {
-        reply_apps(d, conn, id);
-        return 0;
-    }
-    if (strcmp(cmd, MW_IPC_CMD_SET_APPS) == 0) {
-        handle_apps(d, conn, &req, id);
-        return 0;
-    }
-    if (strcmp(cmd, MW_IPC_CMD_BROWSER_CONTEXT) == 0) {
-        handle_browser_context(d, conn, &req, id);
-        return 0;
-    }
-    if (strcmp(cmd, MW_IPC_CMD_SITE_VISIT) == 0) {
-        handle_site_visit(d, conn, &req, id);
-        return 0;
-    }
-    if (strcmp(cmd, MW_IPC_CMD_BROWSER_STATUS) == 0) {
-        reply_browser_status(d, conn, id);
-        return 0;
-    }
-    if (strcmp(cmd, MW_IPC_CMD_SET_BROWSER_MODE) == 0) {
-        handle_set_browser_mode(d, conn, &req, id);
-        return 0;
-    }
-    if (strcmp(cmd, MW_IPC_CMD_HISTORY_STATUS) == 0) {
-        reply_history(d, conn, id);
-        return 0;
-    }
-    if (strcmp(cmd, MW_IPC_CMD_TZ_STATUS) == 0) {
-        reply_tz_status(d, conn, id);
-        return 0;
-    }
-    if (strcmp(cmd, MW_IPC_CMD_TZ_SET) == 0) {
-        handle_tz_set(d, conn, &req, id);
-        return 0;
-    }
-    if (strcmp(cmd, MW_IPC_CMD_TZ_RESTORE) == 0) {
-        handle_tz_restore(d, conn, id);
-        return 0;
-    }
-    if (strcmp(cmd, MW_IPC_CMD_TZ_SETTINGS) == 0) {
-        handle_tz_settings(d, conn, &req, id);
-        return 0;
-    }
-    if (strcmp(cmd, MW_IPC_CMD_LAUNCH_PREP) == 0) {
-        handle_launch_prep(d, conn, &req, id);
-        return 0;
-    }
-    if (strcmp(cmd, MW_IPC_CMD_SITE_MISMATCHES) == 0) {
-        reply_mismatch(d, conn, id);
-        return 0;
-    }
-    if (strcmp(cmd, MW_IPC_CMD_UNLOCK_HISTORY) == 0) {
-        handle_history_pass(d, conn, &req, id, 0);
-        return 0;
-    }
-    if (strcmp(cmd, MW_IPC_CMD_CREATE_HISTORY) == 0) {
-        handle_history_pass(d, conn, &req, id, 1);
-        return 0;
-    }
-    if (strcmp(cmd, MW_IPC_CMD_LOCK_HISTORY) == 0) {
-        handle_history_lock(d, conn, id);
-        return 0;
-    }
-    if (strcmp(cmd, MW_IPC_CMD_HISTORY_SITES) == 0) {
-        reply_sites(d, conn, &req, id);
-        return 0;
-    }
-    if (strcmp(cmd, MW_IPC_CMD_FORGET_SITE) == 0) {
-        handle_forget(d, conn, &req, id);
-        return 0;
-    }
-    if (strcmp(cmd, MW_IPC_CMD_WIPE_HISTORY) == 0) {
-        handle_history_wipe(d, conn, id);
-        return 0;
-    }
-    if (strcmp(cmd, MW_IPC_CMD_SITE_ACTION) == 0) {
-        handle_site_action(d, conn, &req, id);
-        return 0;
-    }
-    if (strcmp(cmd, MW_IPC_CMD_DNS_SETTINGS) == 0) {
-        reply_dns_settings(d, conn, id);
-        return 0;
-    }
-    if (strcmp(cmd, MW_IPC_CMD_SET_DNS) == 0) {
-        handle_dns_settings(d, conn, &req, id);
-        return 0;
-    }
-    if (strcmp(cmd, MW_IPC_CMD_GEO_SETTINGS) == 0) {
-        reply_geo_settings(d, conn, id);
-        return 0;
-    }
-    if (strcmp(cmd, MW_IPC_CMD_SET_GEO) == 0) {
-        handle_geo_settings(d, conn, &req, id);
-        return 0;
-    }
-    if (strcmp(cmd, MW_IPC_CMD_REPUTATION_SETTINGS) == 0) {
-        reply_reputation_settings(d, conn, id);
-        return 0;
-    }
-    if (strcmp(cmd, MW_IPC_CMD_SET_REPUTATION) == 0) {
-        handle_reputation_settings(d, conn, &req, id);
-        return 0;
-    }
-    if (strcmp(cmd, MW_IPC_CMD_REPUTATION_RUN) == 0) {
-        handle_reputation_run(d, conn, id);
-        return 0;
-    }
-    if (strcmp(cmd, MW_IPC_CMD_APPEARANCE_SETTINGS) == 0) {
-        reply_appearance_settings(d, conn, id);
-        return 0;
-    }
-    if (strcmp(cmd, MW_IPC_CMD_SET_APPEARANCE) == 0) {
-        handle_appearance_settings(d, conn, &req, id);
-        return 0;
-    }
-    if (strcmp(cmd, MW_IPC_CMD_SUBSCRIBE) == 0) {
-        size_t i;
-
-        for (i = 0; i < MW_IPC_PENDING; i++) {
-            if (d->pending[i].conn == conn && !d->pending[i].subscribed)
-                break;
-        }
-        if (i == MW_IPC_PENDING) {
-            reply_error_code(d, conn, id,
-                             MW_IPC_CODE_TOO_MANY_SUBSCRIBERS,
-                             MW_IPC_ERR_TOO_MANY_SUBSCRIBERS);
-            return 0;
-        }
-        n = snprintf(buf, sizeof buf, "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK "\":1,\"" MW_IPC_F_SUBSCRIBED "\":1}",
-                     (unsigned long long)id);
-        if (n <= 0 || (size_t)n >= sizeof buf) {
-            reply_error(d, conn, id, "subscribe reply too large");
-            return 0;
-        }
-        {
-            mw_err send_rc = mw_ipc_conn_send(conn, buf, (size_t)n);
-
-            /* MW_ERR_BUSY means the ack was not queued: never mark the
-             * client subscribed without it. */
-            if (send_rc != MW_OK && send_rc != MW_ERR_TIMEOUT) {
-                log_line(d, MW_LOG_WARN,
-                         "ipc: subscribe ack not queued: %s",
-                         mw_strerror(send_rc));
-                return 0;
-            }
-        }
-        {
-            size_t p;
-
-            for (p = 0; p < MW_IPC_PENDING; p++) {
-                if (d->pending[p].conn == conn) {
-                    d->pending[p].subscribed = 1;
-                    if (mw_ipc_conn_has_pending_output(conn))
-                        d->pending[p].output_deadline =
-                            mono_ms() + MW_IPC_OUTPUT_TIMEOUT_MS;
-                    break;
-                }
-            }
-            if (p == MW_IPC_PENDING)
-                return 0;
-        }
-        log_line(d, MW_LOG_INFO, "ipc: subscriber pid %ld", peer);
-        return 0;
-    }
-    if (strcmp(cmd, MW_IPC_CMD_SERVICE_STOP) == 0) {
-        handle_service_stop(d, conn, id);
-        return 0;
-    }
-    if (strcmp(cmd, MW_IPC_CMD_PAUSE) == 0 || strcmp(cmd, MW_IPC_CMD_RESUME) == 0 ||
-        strcmp(cmd, MW_IPC_CMD_PANIC) == 0) {
-        handle_ks_command(d, conn, &req, cmd, id);
-        return 0;
-    }
-
     log_line(d, MW_LOG_WARN, "ipc: unknown command from pid %ld", peer);
     reply_error_code(d, conn, id, MW_IPC_CODE_UNKNOWN_COMMAND,
                      MW_IPC_ERR_UNKNOWN_COMMAND);
@@ -4843,96 +4779,66 @@ static void apply_ip_result(struct daemon *d, const char *reason, mw_err rc,
 /* Hidden worker entry point: exec'd as a fresh single-threaded process so
  * libcurl/DNS initialization never inherits a lock held by the watchdog
  * thread at fork time. The job request arrives on stdin (never argv), and
- * one struct net_job_result is written to stdout. */
-static int net_job_worker_main(void)
-{
-    struct net_job_request req;
-    struct net_job_result res;
-    size_t off = 0, got = 0;
-    mw_err rc = MW_ERR_INVALID;
-    int ok = 0;
+ * one mw_net_job_result is written to stdout. */
+struct net_job_worker_io {
+    int in_fd;
+    int out_fd;
+};
 
-    (void)prctl(PR_SET_PDEATHSIG, SIGKILL);
-    if (getppid() == 1)
-        return 1;
-    memset(&req, 0, sizeof req);
-    while (got < sizeof req) {
-        ssize_t r = read(STDIN_FILENO, (char *)&req + got, sizeof req - got);
+static int worker_read_exact(void *ctx, void *buf, size_t len)
+{
+    struct net_job_worker_io *fds = ctx;
+    size_t got = 0;
+
+    while (got < len) {
+        ssize_t r = read(fds->in_fd, (char *)buf + got, len - got);
 
         if (r < 0 && errno == EINTR)
             continue;
         if (r <= 0)
-            break;
+            return 0;
         got += (size_t)r;
     }
-    if (got != sizeof req)
-        return 2;
-    for (off = 0; off < 8; off++)
-        req.items[off][sizeof req.items[off] - 1] = '\0';
-    req.ip[sizeof req.ip - 1] = '\0';
-    memset(&res, 0, sizeof res);
-    off = 0;
-    if (req.kind == NET_JOB_IP && req.count >= 1 &&
-        req.count <= MW_ENDPOINT_MAX) {
-        const char *urls[MW_ENDPOINT_MAX];
-        int i;
+    return 1;
+}
 
-        for (i = 0; i < req.count; i++)
-            urls[i] = req.items[i];
-        rc = mw_ipcheck_fetch(urls, (size_t)req.count, &res.ip);
-        ok = 1;
-    } else if (req.kind == NET_JOB_GEO && req.items[0][0] && req.ip[0]) {
-        rc = mw_geo_fetch(req.items[0], req.ip, &res.geo);
-        ok = 1;
-    } else if (req.kind == NET_JOB_REP && req.ip[0] && req.count >= 1 &&
-               req.count <= MW_REPUTATION_SOURCES_MAX) {
-        const char *urls[MW_REPUTATION_SOURCES_MAX];
-        int i;
+static int worker_write_exact(void *ctx, const void *buf, size_t len)
+{
+    struct net_job_worker_io *fds = ctx;
+    size_t done = 0;
 
-        for (i = 0; i < req.count; i++)
-            urls[i] = req.items[i];
-        rc = mw_reputation_check(urls, (size_t)req.count, req.ip, &res.rep);
-        ok = 1;
-    }
-    if (!ok)
-        return 2;
-    res.rc = rc;
-    while (off < sizeof res) {
-        ssize_t w = write(STDOUT_FILENO, (const char *)&res + off,
-                          sizeof res - off);
+    while (done < len) {
+        ssize_t w = write(fds->out_fd, (const char *)buf + done, len - done);
 
         if (w < 0 && errno == EINTR)
             continue;
         if (w <= 0)
-            break;
-        off += (size_t)w;
+            return 0;
+        done += (size_t)w;
     }
-    return off == sizeof res ? 0 : 1;
+    return 1;
 }
 
-static int net_job_timeout_ms(int kind)
+static int net_job_worker_main(void)
 {
-    const char *override = getenv("MW_TEST_NET_JOB_TIMEOUT_MS");
+    struct net_job_worker_io fds = { STDIN_FILENO, STDOUT_FILENO };
+    mw_net_job_io io = { &fds, worker_read_exact, worker_write_exact };
+    mw_err rc;
 
-    if (override && override[0]) {
-        char *end = NULL;
-        long v;
-
-        errno = 0;
-        v = strtol(override, &end, 10);
-        if (errno == 0 && end && *end == '\0' && v > 0 && v <= 600000)
-            return (int)v;
-    }
-    return kind == NET_JOB_GEO ? MW_NET_JOB_GEO_TIMEOUT_MS :
-           kind == NET_JOB_REP ? MW_NET_JOB_REP_TIMEOUT_MS :
-                                 MW_NET_JOB_IP_TIMEOUT_MS;
+    (void)prctl(PR_SET_PDEATHSIG, SIGKILL);
+    if (getppid() == 1)
+        return 1;
+    rc = mw_net_job_worker_run(&io);
+    if (rc == MW_OK)
+        return 0;
+    return rc == MW_ERR_INVALID ? 2 : 1;
 }
 
 static int net_job_start(struct daemon *d, int kind, unsigned gen,
                          const char *const *args, size_t argc,
                          const char *reason)
 {
-    struct net_job_request req;
+    mw_net_job_request req;
     char *wargv[3];
     int in_pipe[2], out_pipe[2];
     ssize_t written = 0;
@@ -4940,38 +4846,11 @@ static int net_job_start(struct daemon *d, int kind, unsigned gen,
     size_t i;
     int n;
 
-    if (!d || d->check_running || argc > 8)
+    if (!d || d->check_running)
         return 0;
-    memset(&req, 0, sizeof req);
-    req.kind = kind;
-    if (kind == NET_JOB_GEO) {
-        if (argc != 2 || strlen(args[0]) >= sizeof req.items[0] ||
-            strlen(args[1]) >= sizeof req.ip)
-            return 0;
-        (void)snprintf(req.items[0], sizeof req.items[0], "%s", args[0]);
-        (void)snprintf(req.ip, sizeof req.ip, "%s", args[1]);
-    } else if (kind == NET_JOB_REP) {
-        if (argc < 2 || argc > MW_REPUTATION_SOURCES_MAX + 1 ||
-            strlen(args[0]) >= sizeof req.ip)
-            return 0;
-        (void)snprintf(req.ip, sizeof req.ip, "%s", args[0]);
-        req.count = (int)argc - 1;
-        for (i = 0; i + 1 < argc; i++) {
-            if (strlen(args[i + 1]) >= sizeof req.items[0])
-                return 0;
-            (void)snprintf(req.items[i], sizeof req.items[i], "%s",
-                           args[i + 1]);
-        }
-    } else {
-        if (argc < 1 || argc > MW_ENDPOINT_MAX)
-            return 0;
-        req.count = (int)argc;
-        for (i = 0; i < argc; i++) {
-            if (strlen(args[i]) >= sizeof req.items[0])
-                return 0;
-            (void)snprintf(req.items[i], sizeof req.items[i], "%s", args[i]);
-        }
-    }
+    if (mw_net_job_request_build((mw_net_job_kind)kind, args, argc,
+                                 &req) != MW_OK)
+        return 0;
     if (pipe(in_pipe) != 0)
         return 0;
     for (i = 0; i < 2; i++) {
@@ -5037,7 +4916,8 @@ static int net_job_start(struct daemon *d, int kind, unsigned gen,
     d->check_running = 1;
     d->check_kind = kind;
     d->check_gen = gen;
-    d->check_deadline = mono_ms() + net_job_timeout_ms(kind);
+    d->check_deadline = mono_ms() +
+                        mw_net_job_timeout_ms((mw_net_job_kind)kind);
     n = snprintf(d->check_reason, sizeof d->check_reason, "%s", reason);
     if (n < 0 || (size_t)n >= sizeof d->check_reason)
         (void)snprintf(d->check_reason, sizeof d->check_reason, "%s", "check");
@@ -5057,7 +4937,7 @@ static int ip_check_spawn(struct daemon *d, const char *reason)
         return 0;
     for (i = 0; i < d->endpoint_count; i++)
         args[i] = d->endpoints[i];
-    return net_job_start(d, NET_JOB_IP, d->ip_gen, args, d->endpoint_count,
+    return net_job_start(d, MW_NET_JOB_IP, d->ip_gen, args, d->endpoint_count,
                          reason);
 }
 
@@ -5070,7 +4950,7 @@ static int spawn_geo_job(struct daemon *d)
         return 0;
     args[0] = d->geo_url_text;
     args[1] = d->state.ip.address;
-    return net_job_start(d, NET_JOB_GEO, d->geo_gen, args, 2, "geo");
+    return net_job_start(d, MW_NET_JOB_GEO, d->geo_gen, args, 2, "geo");
 }
 
 static int spawn_rep_job(struct daemon *d)
@@ -5085,7 +4965,7 @@ static int spawn_rep_job(struct daemon *d)
     args[0] = d->state.ip.address;
     for (i = 0; i < d->reputation_count; i++)
         args[i + 1] = d->reputation_urls[i];
-    return net_job_start(d, NET_JOB_REP, d->rep_gen, args,
+    return net_job_start(d, MW_NET_JOB_REP, d->rep_gen, args,
                          d->reputation_count + 1, "reputation");
 }
 
@@ -5107,7 +4987,7 @@ static void net_job_kick(struct daemon *d)
 
 static void net_job_finish(struct daemon *d, int timeout_kill)
 {
-    struct net_job_result res;
+    mw_net_job_result res;
     char reason[sizeof d->check_reason];
     size_t off = 0;
     int status = 0;
@@ -5150,7 +5030,7 @@ static void net_job_finish(struct daemon *d, int timeout_kill)
     }
     /* Keep check_running set during dispatch so fetch_geo/fetch_reputation
      * only queue follow-ups instead of spawning them re-entrantly. */
-    if (kind == NET_JOB_IP) {
+    if (kind == MW_NET_JOB_IP) {
         if (gen == d->ip_gen)
             apply_ip_result(d, reason, res.rc, &res.ip);
         else if (res.rc != MW_OK)
@@ -5161,14 +5041,14 @@ static void net_job_finish(struct daemon *d, int timeout_kill)
         } else {
             d->next_check = mono_ms() + d->check_interval_ms;
         }
-    } else if (kind == NET_JOB_GEO) {
+    } else if (kind == MW_NET_JOB_GEO) {
         if (gen == d->geo_gen)
             apply_geo_result(d, res.rc, &res.geo);
         if (d->check_reschedule) {
             d->check_reschedule = 0;
             d->next_check = mono_ms() + MW_EVENT_DELAY_MS;
         }
-    } else if (kind == NET_JOB_REP) {
+    } else if (kind == MW_NET_JOB_REP) {
         if (gen == d->rep_gen)
             apply_reputation_result(d, res.rc, &res.rep);
         if (d->check_reschedule) {
@@ -6941,7 +6821,7 @@ static void reply_reputation_settings(struct daemon *d, mw_ipc_conn *conn,
     unsigned long long age = 0;
     int current = reputation_current(d);
     int running = d->rep_pending ||
-                  (d->check_running && d->check_kind == NET_JOB_REP &&
+                  (d->check_running && d->check_kind == MW_NET_JOB_REP &&
                    d->check_gen == d->rep_gen);
     const char *state = reputation_name(d);
     size_t used, i;
@@ -7024,7 +6904,7 @@ static void handle_reputation_settings(struct daemon *d, mw_ipc_conn *conn,
              (unsigned long long)enabled, (unsigned long long)count);
     if (!persist_config_reply(d, conn, id))
         return;
-    if (d->check_running && d->check_kind == NET_JOB_REP) {
+    if (d->check_running && d->check_kind == MW_NET_JOB_REP) {
         int resched = d->check_reschedule;
 
         net_job_cancel(d);
@@ -7495,7 +7375,8 @@ static int stop_firewall(struct daemon *d)
                  " (run '%sctl disarm' to remove)", MW_PRODUCT_SLUG);
         return 1;
     }
-    kind = systemd_stop_job_kind(d->service_stop_requested);
+    kind = systemd_stop_job_kind(
+        mw_daemon_core_service_stop_requested(&d->core));
     if (kind == STOP_JOB_RESTART) {
         log_line(d, MW_LOG_INFO,
                  "kill switch: rules stay in place for systemd restart");
@@ -7636,8 +7517,6 @@ int main(int argc, char **argv)
     int signal_fd = -1;
     int lock_fd = -1;
     int exit_code = EXIT_SUCCESS;
-    int stop_requested = 0;
-    int netmon_index = -1;
     struct watchdog_thread watchdog;
     int i;
     mw_err rc;
@@ -7646,6 +7525,7 @@ int main(int argc, char **argv)
     memset(&watchdog, 0, sizeof watchdog);
 
     memset(&d, 0, sizeof d);
+    mw_daemon_core_init(&d.core);
     d.check_fd = -1;
     d.runtime_dir_fd = -1;
     d.resolvconf.dir_fd = -1;
@@ -8560,18 +8440,22 @@ int main(int argc, char **argv)
     }
 
     for (;;) {
-        struct pollfd fds[5 + MW_IPC_PENDING];
+        mw_event_loop loop;
         int pending_index[MW_IPC_PENDING];
         int pending_fdi[MW_IPC_PENDING];
-        nfds_t nfds = 0;
-        nfds_t pending_nfds = 0;
+        size_t pending_nfds = 0;
         int timeout = -1;
+        int signal_index = -1;
+        int ipc_index = -1;
+        int netmon_index = -1;
         int dns_index = -1;
         int check_index = -1;
         int check_fd_polled = -1;
         pid_t check_pid_polled = 0;
-        int rc;
+        unsigned ready_count = 0;
+        mw_err wait_rc;
         size_t pi;
+        int setup_failed = 0;
 
         /* Before waiting: the commands handled in the previous pass have
          * already changed the kill switch state, so each transition is
@@ -8586,55 +8470,65 @@ int main(int argc, char **argv)
         retry_dns_takeover(&d);
         net_job_expire(&d);
 
-        fds[nfds].fd = signal_fd;
-        fds[nfds].events = POLLIN;
-        fds[nfds].revents = 0;
-        nfds++;
-
-        fds[nfds].fd = mw_ipc_server_fd(d.server);
-        fds[nfds].events = POLLIN;
-        fds[nfds].revents = 0;
-        nfds++;
-
+        mw_event_loop_init(&loop);
+        if (mw_event_loop_add_fd(&loop, signal_fd, MW_LOOP_READ,
+                                 &signal_index) != MW_OK ||
+            mw_event_loop_add_fd(&loop, mw_ipc_server_fd(d.server),
+                                 MW_LOOP_READ, &ipc_index) != MW_OK) {
+            log_line(&d, MW_LOG_ERROR, "event loop: cannot add source");
+            exit_code = EXIT_FAILURE;
+            break;
+        }
         if (d.netmon) {
-            netmon_index = (int)nfds;
-            fds[nfds].fd = mw_netmon_fd(d.netmon);
-            fds[nfds].events = POLLIN;
-            fds[nfds].revents = 0;
-            nfds++;
+            if (mw_event_loop_add_fd(&loop, mw_netmon_fd(d.netmon),
+                                     MW_LOOP_READ, &netmon_index) != MW_OK) {
+                log_line(&d, MW_LOG_ERROR, "event loop: cannot add source");
+                exit_code = EXIT_FAILURE;
+                break;
+            }
+        } else {
+            netmon_index = -1;
         }
 
         if (d.dns) {
-            dns_index = (int)nfds;
-            fds[nfds].fd = mw_dns_fd(d.dns);
-            fds[nfds].events = POLLIN;
-            fds[nfds].revents = 0;
-            nfds++;
+            if (mw_event_loop_add_fd(&loop, mw_dns_fd(d.dns), MW_LOOP_READ,
+                                     &dns_index) != MW_OK) {
+                log_line(&d, MW_LOG_ERROR, "event loop: cannot add source");
+                exit_code = EXIT_FAILURE;
+                break;
+            }
         }
         if (d.check_running && d.check_fd >= 0) {
-            check_index = (int)nfds;
             check_fd_polled = d.check_fd;
             check_pid_polled = d.check_pid;
-            fds[nfds].fd = d.check_fd;
-            fds[nfds].events = POLLIN;
-            fds[nfds].revents = 0;
-            nfds++;
+            if (mw_event_loop_add_fd(&loop, d.check_fd, MW_LOOP_READ,
+                                     &check_index) != MW_OK) {
+                log_line(&d, MW_LOG_ERROR, "event loop: cannot add source");
+                exit_code = EXIT_FAILURE;
+                break;
+            }
         }
         for (pi = 0; pi < MW_IPC_PENDING; pi++) {
+            unsigned events;
+
             if (!d.pending[pi].conn)
                 continue;
+            events = mw_ipc_conn_has_pending_output(d.pending[pi].conn)
+                         ? MW_LOOP_WRITE : MW_LOOP_READ;
+            if (mw_event_loop_add_fd(&loop,
+                                     mw_ipc_conn_fd(d.pending[pi].conn),
+                                     events, &pending_fdi[pending_nfds]) !=
+                MW_OK) {
+                log_line(&d, MW_LOG_ERROR, "event loop: cannot add source");
+                setup_failed = 1;
+                break;
+            }
             pending_index[pending_nfds] = (int)pi;
-            pending_fdi[pending_nfds] = (int)nfds;
-            fds[nfds].fd = mw_ipc_conn_fd(d.pending[pi].conn);
-            if (mw_ipc_conn_has_pending_output(d.pending[pi].conn))
-                fds[nfds].events = POLLOUT;
-            else
-                /* Subscribers are push-only after subscribe: POLLIN here is
-                 * only to notice a peer close or reject an extra frame. */
-                fds[nfds].events = POLLIN;
-            fds[nfds].revents = 0;
-            nfds++;
             pending_nfds++;
+        }
+        if (setup_failed) {
+            exit_code = EXIT_FAILURE;
+            break;
         }
 
         if (d.endpoint_count > 0 && !d.check_running) {
@@ -8701,10 +8595,10 @@ int main(int argc, char **argv)
             (timeout < 0 || timeout > (int)watchdog.poll_cap_ms))
             timeout = (int)watchdog.poll_cap_ms;
 
-        rc = poll(fds, nfds, timeout);
-        if (rc < 0) {
-            if (errno == EINTR)
-                continue;
+        wait_rc = mw_event_loop_wait(&loop, timeout, &ready_count);
+        if (wait_rc == MW_ERR_BUSY)
+            continue;
+        if (wait_rc != MW_OK) {
             log_line(&d, MW_LOG_ERROR, "poll failed");
             exit_code = EXIT_FAILURE;
             break;
@@ -8713,7 +8607,7 @@ int main(int argc, char **argv)
          * status/rearm request or periodic check sees the disabled state and
          * no state-transition handler can reapply the rules first. */
         (void)honor_local_disarm(&d);
-        if (rc == 0) {
+        if (ready_count == 0) {
             int64_t now = mono_ms();
 
             net_job_expire(&d);
@@ -8729,19 +8623,19 @@ int main(int argc, char **argv)
             continue;
         }
 
-        if (fds[0].revents & POLLIN) {
+        if (mw_event_loop_revents(&loop, signal_index) & MW_LOOP_READ) {
             struct signalfd_siginfo si;
             ssize_t got = read(signal_fd, &si, sizeof si);
 
             if (got == (ssize_t)sizeof si) {
                 log_line(&d, MW_LOG_INFO, "received signal %u, stopping",
                          (unsigned)si.ssi_signo);
-                stop_requested = 1;
+                mw_daemon_core_request_stop(&d.core);
                 break;
             }
         }
 
-        if (fds[1].revents & POLLIN) {
+        if (mw_event_loop_revents(&loop, ipc_index) & MW_LOOP_READ) {
             mw_ipc_conn *conn = NULL;
 
             if (mw_ipc_server_accept(d.server, &conn) == MW_OK) {
@@ -8789,11 +8683,13 @@ int main(int argc, char **argv)
             mw_ipc_conn *conn = d.pending[slot].conn;
             const void *body = NULL;
             size_t len = 0;
+            unsigned rev;
             mw_err er;
 
             if (!conn) /* reaped or closed earlier in this pass */
                 continue;
-            if (fds[pending_fdi[pi]].revents & POLLOUT) {
+            rev = mw_event_loop_revents(&loop, pending_fdi[pi]);
+            if (rev & MW_LOOP_WRITE) {
                 er = mw_ipc_conn_flush(conn);
                 if (er == MW_OK && !mw_ipc_conn_has_pending_output(conn)) {
                     d.pending[slot].output_deadline = 0;
@@ -8812,13 +8708,11 @@ int main(int argc, char **argv)
                     continue;
                 }
             }
-            if (fds[pending_fdi[pi]].revents &
-                (POLLIN | POLLERR | POLLHUP | POLLNVAL)) {
+            if (rev & (MW_LOOP_READ | MW_LOOP_ERROR)) {
                 if (d.pending[slot].subscribed) {
                     /* The subscribe command is the only request on this
                      * connection; never parse a second frame from it. */
-                    if (fds[pending_fdi[pi]].revents &
-                        (POLLERR | POLLHUP | POLLNVAL))
+                    if (rev & MW_LOOP_ERROR)
                         log_line(&d, MW_LOG_INFO, "ipc: subscriber closed");
                     else
                         log_line(&d, MW_LOG_WARN,
@@ -8833,8 +8727,7 @@ int main(int argc, char **argv)
                  * reply is still queued: its one-frame output queue would
                  * reject it. Still drop a hung-up/failed connection. */
                 if (mw_ipc_conn_has_pending_output(conn)) {
-                    if (!(fds[pending_fdi[pi]].revents &
-                          (POLLERR | POLLHUP | POLLNVAL)))
+                    if (!(rev & MW_LOOP_ERROR))
                         continue;
                     mw_ipc_conn_close(conn);
                     d.pending[slot].conn = NULL;
@@ -8861,14 +8754,14 @@ int main(int argc, char **argv)
             }
         }
 
-        if (fds[1].revents & (POLLERR | POLLHUP | POLLNVAL)) {
+        if (mw_event_loop_revents(&loop, ipc_index) & MW_LOOP_ERROR) {
             log_line(&d, MW_LOG_ERROR, "ipc: listening socket failed");
             exit_code = EXIT_FAILURE;
             break;
         }
 
         if (netmon_index >= 0 &&
-            (fds[netmon_index].revents & POLLIN)) {
+            (mw_event_loop_revents(&loop, netmon_index) & MW_LOOP_READ)) {
             unsigned events = 0;
 
             if (mw_netmon_poll(d.netmon, &events) != MW_OK) {
@@ -8893,7 +8786,8 @@ int main(int argc, char **argv)
             }
         }
 
-        if (dns_index >= 0 && (fds[dns_index].revents & POLLIN)) {
+        if (dns_index >= 0 &&
+            (mw_event_loop_revents(&loop, dns_index) & MW_LOOP_READ)) {
             /* One datagram per wake-up keeps a DNS flood from starving the
              * rest of the loop; the socket stays readable, so poll returns. */
             if (mw_dns_handle(d.dns) != MW_OK) {
@@ -8909,11 +8803,12 @@ int main(int argc, char **argv)
         if (check_index >= 0 && d.check_running &&
             d.check_fd == check_fd_polled &&
             d.check_pid == check_pid_polled &&
-            (fds[check_index].revents & (POLLIN | POLLHUP | POLLERR))) {
+            (mw_event_loop_revents(&loop, check_index) &
+             (MW_LOOP_READ | MW_LOOP_ERROR))) {
             net_job_finish(&d, 0);
         }
 
-        if (d.service_stop_requested) {
+        if (mw_daemon_core_service_stop_requested(&d.core)) {
             int reply_pending = 0;
 
             for (pi = 0; pi < MW_IPC_PENDING; pi++)
@@ -8922,8 +8817,9 @@ int main(int argc, char **argv)
                     reply_pending = 1;
                     break;
                 }
-            if (!reply_pending || mono_ms() >= d.service_stop_deadline) {
-                stop_requested = 1;
+            if (mw_daemon_core_service_stop_due(&d.core, mono_ms(),
+                                                reply_pending)) {
+                mw_daemon_core_request_stop(&d.core);
                 break;
             }
         }
@@ -8969,7 +8865,8 @@ int main(int argc, char **argv)
     {
         /* Fatal internal exits fail closed: only a requested signal stop
          * applies the clean-stop disarm/restart policy. */
-        int kept = stop_requested ? stop_firewall(&d) : 0;
+        int kept = mw_daemon_core_stop_requested(&d.core)
+                       ? stop_firewall(&d) : 0;
 
         mw_dns_close(d.dns);
         dns_active_clear(&d);

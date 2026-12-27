@@ -147,6 +147,9 @@ add_library(mw_common STATIC
     src/common/exec.c
     src/common/tls.c
     src/daemon/ipc_linux.c
+    src/daemon/core.c
+    src/daemon/event_loop_linux.c
+    src/daemon/net_job.c
     src/net/netmon_linux.c
     src/net/gwmon.c
     src/net/ipcheck.c
@@ -261,6 +264,8 @@ if(WIN32)
         src/core/history.c
         src/core/tz.c
         src/daemon/ipc_win32.c
+        src/daemon/core.c
+        src/daemon/net_job.c
         src/net/ip_parse.c
         src/net/netmon_win32.c
         src/net/gwmon_win32.c
