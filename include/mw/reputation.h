@@ -2,6 +2,7 @@
 #define MW_REPUTATION_H
 
 #include <mw/err.h>
+#include <mw/http.h>
 #include <mw/ipc_proto.h>
 #include <mw/ipcheck.h>
 #include <stddef.h>
@@ -55,5 +56,9 @@ mw_err mw_reputation_parse(const char *body, size_t len,
  * answered; otherwise the last fetch error, with out filled as unknown. */
 mw_err mw_reputation_check(const char *const *templates, size_t count,
                            const char *ip, mw_reputation_result *out);
+/* Cancellable form used by the Windows daemon workers. */
+mw_err mw_reputation_check_cancel(const char *const *templates, size_t count,
+                                  const char *ip, mw_reputation_result *out,
+                                  mw_cancel_fn cancelled, void *cancel_ctx);
 
 #endif /* MW_REPUTATION_H */

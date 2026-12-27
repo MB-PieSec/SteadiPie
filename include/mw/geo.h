@@ -2,6 +2,7 @@
 #define MW_GEO_H
 
 #include <mw/err.h>
+#include <mw/http.h>
 #include <mw/ipc_proto.h>
 #include <stddef.h>
 
@@ -36,5 +37,9 @@ mw_err mw_geo_parse(const char *body, size_t len, mw_geo *out);
 /* Expands the first "{ip}" in an https:// template, fetches it, and parses
  * the reply. The template must start with https:// and contain {ip}. */
 mw_err mw_geo_fetch(const char *url_template, const char *ip, mw_geo *out);
+/* Cancellable form used by the Windows daemon workers. */
+mw_err mw_geo_fetch_cancel(const char *url_template, const char *ip,
+                           mw_geo *out, mw_cancel_fn cancelled,
+                           void *cancel_ctx);
 
 #endif /* MW_GEO_H */

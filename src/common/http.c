@@ -436,22 +436,33 @@ static size_t on_body(char *ptr, size_t size, size_t nmemb, void *userdata)
     return n;
 }
 
+struct progress_ctx {
+    mw_cancel_fn cancelled;
+    void *cancel_ctx;
+};
+
 /* libcurl calls this periodically (about once a second) during a transfer,
  * including connect/TLS stalls, so the watchdog heartbeat stays fresh while
- * a slow but bounded endpoint is being checked. Returning 0 never aborts. */
+ * a slow but bounded endpoint is being checked. A cancel callback that
+ * returns nonzero aborts the transfer. */
 static int on_progress(void *clientp, curl_off_t dltotal, curl_off_t dlnow,
                        curl_off_t ultotal, curl_off_t ulnow)
 {
-    (void)clientp;
+    const struct progress_ctx *pc = clientp;
+
     (void)dltotal;
     (void)dlnow;
     (void)ultotal;
     (void)ulnow;
     mw_hb_tick();
+    if (pc && pc->cancelled && pc->cancelled(pc->cancel_ctx))
+        return 1;
     return 0;
 }
 
-mw_err mw_http_get(const char *url, char *buf, size_t cap, size_t *len)
+static mw_err http_get_impl(const char *url, char *buf, size_t cap,
+                            size_t *len, mw_cancel_fn cancelled,
+                            void *cancel_ctx)
 {
     struct sink sink;
     struct curl_slist *resolve = NULL;
@@ -465,12 +476,17 @@ mw_err mw_http_get(const char *url, char *buf, size_t cap, size_t *len)
     CURLcode cres;
     long status = 0;
     mw_err rc;
+    struct progress_ctx progress;
 
     if (!url || !buf || cap == 0 || !len)
         return MW_ERR_INVALID;
     mw_hb_tick();
     *len = 0;
     buf[0] = '\0';
+    if (cancelled && cancelled(cancel_ctx))
+        return MW_ERR_IO;
+    progress.cancelled = cancelled;
+    progress.cancel_ctx = cancel_ctx;
     if (strncmp(url, "https://", 8) != 0)
         return MW_ERR_INVALID;
 #ifdef _WIN32
@@ -533,7 +549,7 @@ mw_err mw_http_get(const char *url, char *buf, size_t cap, size_t *len)
     MW_HTTP_SETOPT(curl, CURLOPT_NOSIGNAL, 1L);
     MW_HTTP_SETOPT(curl, CURLOPT_NOPROGRESS, 0L);
     MW_HTTP_SETOPT(curl, CURLOPT_XFERINFOFUNCTION, on_progress);
-    MW_HTTP_SETOPT(curl, CURLOPT_XFERINFODATA, NULL);
+    MW_HTTP_SETOPT(curl, CURLOPT_XFERINFODATA, &progress);
     /* Ignore http_proxy/https_proxy: a proxy would add a party the user did
      * not choose and could rewrite the answer. */
     MW_HTTP_SETOPT(curl, CURLOPT_PROXY, "");
@@ -601,6 +617,17 @@ perform:
     win_free_ca_blob(&ca_blob);
 #endif
     return rc;
+}
+
+mw_err mw_http_get(const char *url, char *buf, size_t cap, size_t *len)
+{
+    return http_get_impl(url, buf, cap, len, NULL, NULL);
+}
+
+mw_err mw_http_get_cancel(const char *url, char *buf, size_t cap, size_t *len,
+                          mw_cancel_fn cancelled, void *cancel_ctx)
+{
+    return http_get_impl(url, buf, cap, len, cancelled, cancel_ctx);
 }
 
 mw_err mw_http_post(const char *url, const char *content_type,

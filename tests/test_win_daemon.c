@@ -84,6 +84,17 @@ struct fake_state {
     int dns_open_fail;
     char last_v4[64];
     char last_v6[64];
+    volatile LONG geo_calls;
+    volatile LONG geo_db_calls;
+    volatile LONG rep_calls;
+    volatile LONG geo_cancelled;
+    volatile LONG rep_cancelled;
+    int geo_fail;
+    int geo_db_open_fail;
+    int rep_fail;
+    int rep_flagged;
+    int geo_delay_ms;
+    int rep_delay_ms;
 };
 
 static struct fake_state *g_fake;
@@ -431,6 +442,141 @@ static mw_err fake_dns_set_allow(void *ctx, void *dns,
     return MW_OK;
 }
 
+static void fake_geo_fill(struct fake_state *s, int offline,
+                          const char *url, mw_geo *out)
+{
+    memset(out, 0, sizeof *out);
+    if (s->geo_fail)
+        return;
+    if (offline) {
+        (void)snprintf(out->country, sizeof out->country, "DE");
+        (void)snprintf(out->region, sizeof out->region, "Berlin");
+        (void)snprintf(out->city, sizeof out->city, "Berlin");
+        (void)snprintf(out->timezone, sizeof out->timezone, "Europe/Berlin");
+        out->lat = 52.52;
+        out->lon = 13.405;
+        out->has_coords = 1;
+    } else if (url && strstr(url, "geo-a.test")) {
+        (void)snprintf(out->country, sizeof out->country, "US");
+        (void)snprintf(out->region, sizeof out->region, "New York");
+        (void)snprintf(out->city, sizeof out->city, "New York");
+        (void)snprintf(out->timezone, sizeof out->timezone,
+                       "America/New_York");
+        out->lat = 40.7128;
+        out->lon = -74.0060;
+        out->has_coords = 1;
+    } else {
+        (void)snprintf(out->country, sizeof out->country, "NL");
+        (void)snprintf(out->region, sizeof out->region, "North Holland");
+        (void)snprintf(out->city, sizeof out->city, "Amsterdam");
+        (void)snprintf(out->timezone, sizeof out->timezone,
+                       "Europe/Amsterdam");
+        out->lat = 52.3676;
+        out->lon = 4.9041;
+        out->has_coords = 1;
+    }
+}
+
+static mw_err fake_geo_fetch(void *ctx, const char *url_template,
+                             const char *ip, mw_geo *out,
+                             mw_cancel_fn cancelled, void *cancel_ctx)
+{
+    struct fake_state *s = ctx;
+    int elapsed = 0;
+
+    (void)ip;
+    if (!s || !out)
+        return MW_ERR_INVALID;
+    InterlockedIncrement(&s->geo_calls);
+    while (elapsed < s->geo_delay_ms) {
+        if (cancelled && cancelled(cancel_ctx)) {
+            InterlockedIncrement(&s->geo_cancelled);
+            return MW_ERR_IO;
+        }
+        Sleep(10);
+        elapsed += 10;
+    }
+    if (cancelled && cancelled(cancel_ctx)) {
+        InterlockedIncrement(&s->geo_cancelled);
+        return MW_ERR_IO;
+    }
+    if (s->geo_fail)
+        return MW_ERR_IO;
+    fake_geo_fill(s, 0, url_template, out);
+    return MW_OK;
+}
+
+static mw_err fake_geo_db_open(void *ctx, const char *path, void **out)
+{
+    struct fake_state *s = ctx;
+
+    if (!s || !path || !path[0] || !out)
+        return MW_ERR_INVALID;
+    *out = NULL;
+    if (s->geo_db_open_fail || strcmp(path, "missing.mmdb") == 0)
+        return MW_ERR_IO;
+    *out = (void *)(uintptr_t)0x1234;
+    InterlockedIncrement(&s->geo_db_calls);
+    return MW_OK;
+}
+
+static void fake_geo_db_close(void *ctx, void *db)
+{
+    (void)ctx;
+    (void)db;
+}
+
+static mw_err fake_geo_db_lookup(void *ctx, void *db, const char *ip,
+                                 mw_geo *out)
+{
+    struct fake_state *s = ctx;
+
+    if (!s || !db || !ip || !out)
+        return MW_ERR_INVALID;
+    InterlockedIncrement(&s->geo_db_calls);
+    fake_geo_fill(s, 1, NULL, out);
+    if (s->geo_fail)
+        return MW_ERR_IO;
+    return MW_OK;
+}
+
+static mw_err fake_reputation_check(void *ctx, const char *const *templates,
+                                    size_t count, const char *ip,
+                                    mw_reputation_result *out,
+                                    mw_cancel_fn cancelled,
+                                    void *cancel_ctx)
+{
+    struct fake_state *s = ctx;
+    int elapsed = 0;
+
+    if (!s || !templates || !out)
+        return MW_ERR_INVALID;
+    InterlockedIncrement(&s->rep_calls);
+    while (elapsed < s->rep_delay_ms) {
+        if (cancelled && cancelled(cancel_ctx)) {
+            InterlockedIncrement(&s->rep_cancelled);
+            return MW_ERR_IO;
+        }
+        Sleep(10);
+        elapsed += 10;
+    }
+    if (cancelled && cancelled(cancel_ctx)) {
+        InterlockedIncrement(&s->rep_cancelled);
+        return MW_ERR_IO;
+    }
+    memset(out, 0, sizeof *out);
+    out->state = MW_REPUTATION_UNKNOWN;
+    (void)snprintf(out->ip, sizeof out->ip, "%s", ip);
+    if (s->rep_fail)
+        return MW_ERR_IO;
+    (void)count;
+    out->state = s->rep_flagged ? MW_REPUTATION_FLAGGED :
+                                  MW_REPUTATION_CLEAN;
+    (void)snprintf(out->detail, sizeof out->detail, "%s",
+                   s->rep_flagged ? "Fake flagged 90" : "Fake clean 95");
+    return MW_OK;
+}
+
 static const mw_win_daemon_ops fake_ops = {
     .fw_backend = "mock",
     .fetch_ip = fake_fetch_ip,
@@ -453,6 +599,11 @@ static const mw_win_daemon_ops fake_ops = {
     .dns_rules_truth = fake_dns_rules_truth,
     .dns_set_history = fake_dns_set_history,
     .dns_set_allow = fake_dns_set_allow,
+    .geo_fetch = fake_geo_fetch,
+    .geo_db_open = fake_geo_db_open,
+    .geo_db_close = fake_geo_db_close,
+    .geo_db_lookup = fake_geo_db_lookup,
+    .reputation_check = fake_reputation_check,
 };
 
 static void fake_reset(struct fake_state *s)
@@ -1841,6 +1992,366 @@ int main(int argc, char **argv)
         MW_CHECK(fetch_count(&fake) > fetches);
     }
 
+    /* Geo derivation settings, online/offline fetch paths and reputation. */
+    {
+        long long geo_before, rep_before;
+        const char *geo_url = "https://geo.test/lookup/{ip}";
+        const char *rep_a = "https://rep.test/ip/{ip}";
+        const char *rep_b = "https://rep2.test/check/{ip}";
+        int i;
+
+        MW_CHECK(request_ok(d, "{\"id\":200,\"cmd\":\"geo-settings\"}",
+                            sid, 0, reply, sizeof reply));
+        MW_CHECK(read_int_field(reply, "mode", &nv) && nv == 0);
+        MW_CHECK(json_str_eq(reply, "url", ""));
+        MW_CHECK(json_str_eq(reply, "path", ""));
+        MW_CHECK(request_ok(d,
+                            "{\"id\":201,\"cmd\":\"reputation-settings\"}",
+                            sid, 0, reply, sizeof reply));
+        MW_CHECK(read_int_field(reply, "enabled", &nv) && nv == 0);
+        MW_CHECK(read_int_field(reply, "count", &nv) && nv == 0);
+        MW_CHECK(json_str_eq(reply, "result", "off"));
+        MW_CHECK(!request_ok(d,
+                             "{\"id\":202,\"cmd\":\"set-geo\",\"mode\":1,"
+                             "\"url\":\"http://geo.test/{ip}\",\"path\":\"\"}",
+                             sid, 0, reply, sizeof reply));
+        MW_CHECK(json_str_eq(reply, "error",
+                             "cannot change geo source"));
+        MW_CHECK(!request_ok(d,
+                             "{\"id\":203,\"cmd\":\"set-geo\",\"mode\":1,"
+                             "\"url\":\"https://geo.test/no-ip\",\"path\":\"\"}",
+                             sid, 0, reply, sizeof reply));
+        MW_CHECK(!request_ok(d,
+                             "{\"id\":204,\"cmd\":\"set-geo\",\"mode\":2,"
+                             "\"url\":\"\",\"path\":\"missing.mmdb\"}",
+                             sid, 0, reply, sizeof reply));
+        MW_CHECK(json_str_eq(reply, "error",
+                             "cannot change geo source"));
+        MW_CHECK(!request_ok(d,
+                             "{\"id\":205,\"cmd\":\"set-geo\",\"mode\":3,"
+                             "\"url\":\"\",\"path\":\"\"}",
+                             sid, 0, reply, sizeof reply));
+        MW_CHECK(json_str_eq(reply, "error", "invalid geo settings"));
+        MW_CHECK(!request_ok(d,
+                             "{\"id\":206,\"cmd\":\"set-geo\",\"mode\":0,"
+                             "\"url\":\"\",\"path\":\"\"}",
+                             other, 0, reply, sizeof reply));
+        MW_CHECK(json_str_eq(reply, "code", "command_not_allowed"));
+
+        /* Enable DNS so exempt-host synchronization is observable. */
+        MW_CHECK(request_ok(d,
+                            "{\"id\":207,\"cmd\":\"set-dns\",\"enabled\":1,"
+                            "\"mode\":0,\"takeover\":0,"
+                            "\"listen\":\"127.0.0.1:5353\","
+                            "\"upstream\":\"203.0.113.9:53\","
+                            "\"doh\":\"\",\"dot\":\"\"}",
+                            sid, 0, reply, sizeof reply));
+
+        geo_before = fake.geo_calls;
+        {
+            char req[256];
+
+            (void)snprintf(req, sizeof req,
+                           "{\"id\":208,\"cmd\":\"set-geo\",\"mode\":1,"
+                           "\"url\":\"%s\",\"path\":\"\"}", geo_url);
+            MW_CHECK(request_ok(d, req, sid, 0, reply, sizeof reply));
+        }
+        MW_CHECK(wait_status_str(d, sid, &fake, "country", "NL"));
+        MW_CHECK(fake.geo_calls > geo_before);
+        MW_CHECK(request_ok(d, "{\"id\":209,\"cmd\":\"status\"}", sid, 0,
+                            reply, sizeof reply));
+        MW_CHECK(json_str_eq(reply, "region", "North Holland"));
+        MW_CHECK(json_str_eq(reply, "city", "Amsterdam"));
+        MW_CHECK(json_str_eq(reply, "timezone", "Europe/Amsterdam"));
+        MW_CHECK(json_str_eq(reply, "loc", "52.367600,4.904100"));
+        MW_CHECK(json_str_eq(reply, "dns_rules_truth", "match"));
+        MW_CHECK(exempt_has(&fake, "geo.test"));
+        MW_CHECK(request_ok(d, "{\"id\":210,\"cmd\":\"geo-settings\"}",
+                            sid, 0, reply, sizeof reply));
+        MW_CHECK(read_int_field(reply, "mode", &nv) && nv == 1);
+        MW_CHECK(json_str_eq(reply, "url", geo_url));
+        MW_CHECK(request_ok(d,
+                            "{\"id\":211,\"cmd\":\"browser-context\","
+                            "\"host\":\"example.com\"}",
+                            sid, 0, reply, sizeof reply));
+        MW_CHECK(json_str_eq(reply, "country", "NL"));
+        MW_CHECK(json_str_eq(reply, "tz", "Europe/Amsterdam"));
+        MW_CHECK(json_str_eq(reply, "profile", "home"));
+        MW_CHECK(!json_str_eq(reply, "lat", ""));
+        MW_CHECK(!json_str_eq(reply, "lon", ""));
+        MW_CHECK(request_ok(d, "{\"id\":212,\"cmd\":\"browser-status\"}",
+                            sid, 0, reply, sizeof reply));
+        MW_CHECK(json_str_eq(reply, "country", "NL"));
+        MW_CHECK(json_str_eq(reply, "region", "North Holland"));
+        MW_CHECK(json_str_eq(reply, "city", "Amsterdam"));
+        MW_CHECK(json_str_eq(reply, "timezone", "Europe/Amsterdam"));
+        MW_CHECK(json_str_eq(reply, "lat", "52.3676"));
+        MW_CHECK(json_str_eq(reply, "lon", "4.9041"));
+
+        /* Offline source opens before swapping and fills the same fields. */
+        MW_CHECK(request_ok(d,
+                            "{\"id\":213,\"cmd\":\"set-geo\",\"mode\":2,"
+                            "\"url\":\"\",\"path\":\"fake.mmdb\"}",
+                            sid, 0, reply, sizeof reply));
+        MW_CHECK(request_ok(d, "{\"id\":214,\"cmd\":\"status\"}", sid, 0,
+                            reply, sizeof reply));
+        MW_CHECK(json_str_eq(reply, "country", "DE"));
+        MW_CHECK(json_str_eq(reply, "city", "Berlin"));
+        MW_CHECK(json_str_eq(reply, "timezone", "Europe/Berlin"));
+        MW_CHECK(request_ok(d, "{\"id\":215,\"cmd\":\"geo-settings\"}",
+                            sid, 0, reply, sizeof reply));
+        MW_CHECK(read_int_field(reply, "mode", &nv) && nv == 2);
+        MW_CHECK(json_str_eq(reply, "path", "fake.mmdb"));
+
+        /* Offline lookup failure also clears stale derived fields. */
+        fake.geo_fail = 1;
+        MW_CHECK(request_ok(d,
+                            "{\"id\":2160,\"cmd\":\"set-geo\",\"mode\":2,"
+                            "\"url\":\"\",\"path\":\"fake.mmdb\"}",
+                            sid, 0, reply, sizeof reply));
+        MW_CHECK(request_ok(d, "{\"id\":2161,\"cmd\":\"status\"}", sid, 0,
+                            reply, sizeof reply));
+        MW_CHECK(!json_str_eq(reply, "country", "DE"));
+        fake.geo_fail = 0;
+
+        /* A settings change cancels the old online fetch and discards its
+         * result; only the new source's country lands. */
+        fake.geo_delay_ms = 5000;
+        geo_before = fake.geo_calls;
+        MW_CHECK(request_ok(d,
+                            "{\"id\":2162,\"cmd\":\"set-geo\",\"mode\":1,"
+                            "\"url\":\"https://geo-a.test/{ip}\","
+                            "\"path\":\"\"}",
+                            sid, 0, reply, sizeof reply));
+        for (i = 0; i < 100 && fake.geo_calls == geo_before; i++)
+            Sleep(5);
+        MW_CHECK(fake.geo_calls > geo_before);
+        MW_CHECK(request_ok(d,
+                            "{\"id\":2163,\"cmd\":\"set-geo\",\"mode\":1,"
+                            "\"url\":\"https://geo-b.test/{ip}\","
+                            "\"path\":\"\"}",
+                            sid, 0, reply, sizeof reply));
+        fake.geo_delay_ms = 0;
+        MW_CHECK(wait_status_str(d, sid, &fake, "country", "NL"));
+        for (i = 0; i < 100 && fake.geo_cancelled == 0; i++) {
+            Sleep(5);
+            mw_win_daemon_tick(d, (int64_t)fake.mono);
+        }
+        MW_CHECK(fake.geo_cancelled > 0);
+
+        /* Failed geo lookup clears stale data and its result still runs. */
+        fake.geo_fail = 1;
+        geo_before = fake.geo_calls;
+        MW_CHECK(request_ok(d,
+                            "{\"id\":216,\"cmd\":\"set-geo\",\"mode\":1,"
+                            "\"url\":\"https://geo.test/lookup/{ip}\","
+                            "\"path\":\"\"}",
+                            sid, 0, reply, sizeof reply));
+        for (i = 0; i < 100 && fake.geo_calls == geo_before; i++) {
+            mw_win_daemon_tick(d, (int64_t)fake.mono);
+            Sleep(5);
+        }
+        MW_CHECK(fake.geo_calls > geo_before);
+        for (i = 0; i < 100; i++) {
+            mw_win_daemon_tick(d, (int64_t)fake.mono);
+            MW_CHECK(request_ok(d, "{\"id\":217,\"cmd\":\"status\"}", sid,
+                                0, reply, sizeof reply));
+            if (!json_str_eq(reply, "country", "NL"))
+                break;
+            Sleep(10);
+        }
+        MW_CHECK(!json_str_eq(reply, "country", "NL"));
+        fake.geo_fail = 0;
+        MW_CHECK(request_ok(d,
+                            "{\"id\":218,\"cmd\":\"set-geo\",\"mode\":0,"
+                            "\"url\":\"\",\"path\":\"\"}",
+                            sid, 0, reply, sizeof reply));
+        MW_CHECK(request_ok(d, "{\"id\":219,\"cmd\":\"geo-settings\"}",
+                            sid, 0, reply, sizeof reply));
+        MW_CHECK(read_int_field(reply, "mode", &nv) && nv == 0);
+        MW_CHECK(!exempt_has(&fake, "geo.test"));
+
+        /* Reputation settings validation, async run, flagged and stale-IP
+         * clearing. */
+        MW_CHECK(!request_ok(d,
+                             "{\"id\":220,\"cmd\":\"set-reputation\","
+                             "\"enabled\":1,\"count\":0}",
+                             sid, 0, reply, sizeof reply));
+        MW_CHECK(json_str_eq(reply, "error",
+                             "invalid reputation settings"));
+        MW_CHECK(!request_ok(d,
+                             "{\"id\":221,\"cmd\":\"set-reputation\","
+                             "\"enabled\":1,\"count\":1,"
+                             "\"url0\":\"http://rep.test/{ip}\"}",
+                             sid, 0, reply, sizeof reply));
+        MW_CHECK(json_str_eq(reply, "error",
+                             "invalid reputation source"));
+        MW_CHECK(!request_ok(d,
+                             "{\"id\":222,\"cmd\":\"set-reputation\","
+                             "\"enabled\":1,\"count\":5,"
+                             "\"url0\":\"https://rep.test/{ip}\"}",
+                             sid, 0, reply, sizeof reply));
+        MW_CHECK(!request_ok(d,
+                             "{\"id\":223,\"cmd\":\"reputation-run\"}",
+                             sid, 0, reply, sizeof reply));
+        MW_CHECK(json_str_eq(reply, "error",
+                             "reputation check is off"));
+        {
+            char req[1200];
+
+            (void)snprintf(req, sizeof req,
+                           "{\"id\":224,\"cmd\":\"set-reputation\","
+                           "\"enabled\":1,\"count\":2,"
+                           "\"url0\":\"%s\",\"url1\":\"%s\"}",
+                           rep_a, rep_b);
+            MW_CHECK(request_ok(d, req, sid, 0, reply, sizeof reply));
+        }
+        MW_CHECK(exempt_has(&fake, "rep.test"));
+        MW_CHECK(exempt_has(&fake, "rep2.test"));
+        rep_before = fake.rep_calls;
+        for (i = 0; i < 100; i++) {
+            mw_win_daemon_tick(d, (int64_t)fake.mono);
+            MW_CHECK(request_ok(d,
+                                "{\"id\":225,\"cmd\":\"reputation-settings\"}",
+                                sid, 0, reply, sizeof reply));
+            if (json_str_eq(reply, "result", "clean"))
+                break;
+            Sleep(10);
+        }
+        MW_CHECK(fake.rep_calls > rep_before);
+        MW_CHECK(read_int_field(reply, "enabled", &nv) && nv == 1);
+        MW_CHECK(read_int_field(reply, "count", &nv) && nv == 2);
+        MW_CHECK(json_str_eq(reply, "url0", rep_a));
+        MW_CHECK(json_str_eq(reply, "url1", rep_b));
+        MW_CHECK(json_str_eq(reply, "detail", "Fake clean 95"));
+        MW_CHECK(json_str_eq(reply, "ip", "198.51.100.7"));
+        MW_CHECK(read_int_field(reply, "checked", &nv) && nv == 1);
+        MW_CHECK(read_int_field(reply, "running", &nv) && nv == 0);
+        MW_CHECK(request_ok(d, "{\"id\":226,\"cmd\":\"status\"}", sid, 0,
+                            reply, sizeof reply));
+        MW_CHECK(json_str_eq(reply, "reputation", "clean"));
+
+        fake.rep_flagged = 1;
+        MW_CHECK(request_ok(d, "{\"id\":227,\"cmd\":\"reputation-run\"}",
+                            sid, 0, reply, sizeof reply));
+        MW_CHECK(json_str_eq(reply, "result", "started"));
+        for (i = 0; i < 100; i++) {
+            mw_win_daemon_tick(d, (int64_t)fake.mono);
+            MW_CHECK(request_ok(d,
+                                "{\"id\":228,\"cmd\":\"reputation-settings\"}",
+                                sid, 0, reply, sizeof reply));
+            if (json_str_eq(reply, "result", "flagged"))
+                break;
+            Sleep(10);
+        }
+        MW_CHECK(json_str_eq(reply, "detail", "Fake flagged 90"));
+        MW_CHECK(request_ok(d, "{\"id\":229,\"cmd\":\"status\"}", sid, 0,
+                            reply, sizeof reply));
+        MW_CHECK(json_str_eq(reply, "reputation", "flagged"));
+        MW_CHECK(json_str_eq(reply, "reputation_detail", "Fake flagged 90"));
+
+        /* A failed check yields unknown, not a stale clean verdict. */
+        fake.rep_fail = 1;
+        MW_CHECK(request_ok(d, "{\"id\":2290,\"cmd\":\"reputation-run\"}",
+                            sid, 0, reply, sizeof reply));
+        for (i = 0; i < 100; i++) {
+            mw_win_daemon_tick(d, (int64_t)fake.mono);
+            MW_CHECK(request_ok(d,
+                                "{\"id\":2291,\"cmd\":\"reputation-settings\"}",
+                                sid, 0, reply, sizeof reply));
+            if (json_str_eq(reply, "result", "unknown") &&
+                json_str_eq(reply, "ip", "198.51.100.7"))
+                break;
+            Sleep(10);
+        }
+        MW_CHECK(json_str_eq(reply, "result", "unknown"));
+        fake.rep_fail = 0;
+
+        /* Changing sources cancels the in-flight check; the new list runs. */
+        fake.rep_flagged = 0;
+        fake.rep_delay_ms = 5000;
+        rep_before = fake.rep_calls;
+        MW_CHECK(request_ok(d,
+                            "{\"id\":2292,\"cmd\":\"set-reputation\","
+                            "\"enabled\":1,\"count\":1,"
+                            "\"url0\":\"https://rep.test/ip/{ip}\"}",
+                            sid, 0, reply, sizeof reply));
+        for (i = 0; i < 100 && fake.rep_calls == rep_before; i++)
+            Sleep(5);
+        MW_CHECK(fake.rep_calls > rep_before);
+        MW_CHECK(request_ok(d,
+                            "{\"id\":2293,\"cmd\":\"set-reputation\","
+                            "\"enabled\":1,\"count\":2,"
+                            "\"url0\":\"https://rep.test/ip/{ip}\","
+                            "\"url1\":\"https://rep2.test/check/{ip}\"}",
+                            sid, 0, reply, sizeof reply));
+        fake.rep_delay_ms = 0;
+        for (i = 0; i < 100; i++) {
+            mw_win_daemon_tick(d, (int64_t)fake.mono);
+            MW_CHECK(request_ok(d,
+                                "{\"id\":2294,\"cmd\":\"reputation-settings\"}",
+                                sid, 0, reply, sizeof reply));
+            if (json_str_eq(reply, "result", "clean"))
+                break;
+            Sleep(10);
+        }
+        MW_CHECK(fake.rep_cancelled > 0);
+        MW_CHECK(json_str_eq(reply, "result", "clean"));
+        MW_CHECK(read_int_field(reply, "count", &nv) && nv == 2);
+
+        /* IP changes clear the old verdict and trigger a fresh check. */
+        fake.rep_flagged = 0;
+        fake.ip[11] = '8';
+        fake.mono += 3000;
+        MW_CHECK(wait_status_ip(d, sid, &fake, "198.51.100.8"));
+        for (i = 0; i < 100; i++) {
+            mw_win_daemon_tick(d, (int64_t)fake.mono);
+            MW_CHECK(request_ok(d,
+                                "{\"id\":230,\"cmd\":\"reputation-settings\"}",
+                                sid, 0, reply, sizeof reply));
+            if (json_str_eq(reply, "result", "clean") &&
+                json_str_eq(reply, "ip", "198.51.100.8"))
+                break;
+            Sleep(10);
+        }
+        MW_CHECK(json_str_eq(reply, "result", "clean"));
+        MW_CHECK(json_str_eq(reply, "ip", "198.51.100.8"));
+        fake.ip[11] = '7';
+        fake.mono += 3000;
+        MW_CHECK(wait_status_ip(d, sid, &fake, "198.51.100.7"));
+
+        MW_CHECK(request_ok(d,
+                            "{\"id\":231,\"cmd\":\"set-reputation\","
+                            "\"enabled\":0,\"count\":2,"
+                            "\"url0\":\"https://rep.test/ip/{ip}\","
+                            "\"url1\":\"https://rep2.test/check/{ip}\"}",
+                            sid, 0, reply, sizeof reply));
+        MW_CHECK(request_ok(d,
+                            "{\"id\":232,\"cmd\":\"reputation-settings\"}",
+                            sid, 0, reply, sizeof reply));
+        MW_CHECK(read_int_field(reply, "enabled", &nv) && nv == 0);
+        MW_CHECK(read_int_field(reply, "count", &nv) && nv == 2);
+        MW_CHECK(json_str_eq(reply, "result", "off"));
+        MW_CHECK(request_ok(d,
+                            "{\"id\":233,\"cmd\":\"set-reputation\","
+                            "\"enabled\":1,\"count\":2,"
+                            "\"url0\":\"https://rep.test/ip/{ip}\","
+                            "\"url1\":\"https://rep2.test/check/{ip}\"}",
+                            sid, 0, reply, sizeof reply));
+        MW_CHECK(config_value_is(config_path, "geo_mode", "0"));
+        MW_CHECK(config_value_is(config_path, "reputation_enabled", "1"));
+        MW_CHECK(config_value_is(config_path, "reputation_count", "2"));
+        MW_CHECK(config_value_is(config_path, "reputation_url1",
+                                 "https://rep2.test/check/{ip}"));
+
+        MW_CHECK(request_ok(d,
+                            "{\"id\":234,\"cmd\":\"set-dns\",\"enabled\":0,"
+                            "\"mode\":0,\"takeover\":0,"
+                            "\"listen\":\"\",\"upstream\":\"\","
+                            "\"doh\":\"\",\"dot\":\"\"}",
+                            sid, 0, reply, sizeof reply));
+    }
+
     /* Service stop lifecycle and clean-stop hooks. */
     MW_CHECK(request_ok(d, "{\"id\":80,\"cmd\":\"service-stop\"}", sid, 0,
                         reply, sizeof reply));
@@ -1907,6 +2418,17 @@ int main(int argc, char **argv)
     MW_CHECK(read_int_field(reply, "theme", &nv) && nv == 2);
     MW_CHECK(read_int_field(reply, "accent", &nv) && nv == 3);
     MW_CHECK(read_int_field(reply, "reduce_motion", &nv) && nv == 1);
+    MW_CHECK(request_ok(d, "{\"id\":196,\"cmd\":\"geo-settings\"}", sid, 0,
+                        reply, sizeof reply));
+    MW_CHECK(read_int_field(reply, "mode", &nv) && nv == 0);
+    MW_CHECK(request_ok(d,
+                        "{\"id\":197,\"cmd\":\"reputation-settings\"}",
+                        sid, 0, reply, sizeof reply));
+    MW_CHECK(read_int_field(reply, "enabled", &nv) && nv == 1);
+    MW_CHECK(read_int_field(reply, "count", &nv) && nv == 2);
+    MW_CHECK(json_str_eq(reply, "url1", "https://rep2.test/check/{ip}"));
+    MW_CHECK(json_str_eq(reply, "result", "unknown"));
+    MW_CHECK(read_int_field(reply, "checked", &nv) && nv == 0);
     MW_CHECK(request_ok(d,
                         "{\"id\":195,\"cmd\":\"history-status\"}", sid, 0,
                         reply, sizeof reply));
@@ -2297,6 +2819,29 @@ int main(int argc, char **argv)
         MW_CHECK(read_int_field(reply, "endpoint_count", &nv) && nv == 1);
         MW_CHECK(json_str_eq(reply, "endpoint0",
                              "https://example.test/ip"));
+        /* Geo/reputation settings roll back when persistence fails. */
+        MW_CHECK(!request_ok(d,
+                             "{\"id\":1620,\"cmd\":\"set-geo\",\"mode\":1,"
+                             "\"url\":\"https://geo.test/{ip}\","
+                             "\"path\":\"\"}",
+                             sid, 0, reply, sizeof reply));
+        MW_CHECK(json_str_eq(reply, "error", "cannot save settings"));
+        MW_CHECK(request_ok(d, "{\"id\":1621,\"cmd\":\"geo-settings\"}",
+                            sid, 0, reply, sizeof reply));
+        MW_CHECK(read_int_field(reply, "mode", &nv) && nv == 0);
+        MW_CHECK(json_str_eq(reply, "url", ""));
+        MW_CHECK(!request_ok(d,
+                             "{\"id\":1622,\"cmd\":\"set-reputation\","
+                             "\"enabled\":1,\"count\":1,"
+                             "\"url0\":\"https://rep.test/{ip}\"}",
+                             sid, 0, reply, sizeof reply));
+        MW_CHECK(json_str_eq(reply, "error", "cannot save settings"));
+        MW_CHECK(request_ok(d,
+                            "{\"id\":1623,\"cmd\":\"reputation-settings\"}",
+                            sid, 0, reply, sizeof reply));
+        MW_CHECK(read_int_field(reply, "enabled", &nv) && nv == 0);
+        MW_CHECK(read_int_field(reply, "count", &nv) && nv == 0);
+        MW_CHECK(json_str_eq(reply, "result", "off"));
         remove_dir(config_path);
         fake.mono += 6000;
         mw_win_daemon_tick(d, (int64_t)fake.mono);

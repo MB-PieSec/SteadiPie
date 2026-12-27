@@ -514,11 +514,23 @@ block rule), and reopen the unlocked resolver/history hooks on DNS swaps/IP
 updates. WP11b-4 adds `browser-context` (rule-matched/fallback profile, custom timezone
 mapped to IANA for the browser, locale, stable per-profile/IP seed, browser
 mode), `browser-status` (mode, extension counters/last-seen, current IP/family/
-tunnel, profile/tz/locale snapshot; geo-derived country/region/city/timezone/
-coords remain empty until WP11b-5), and site-visit/browser-context activity
+tunnel, profile/tz/locale snapshot), and site-visit/browser-context activity
 counters. `set-browser-mode` persistence and browser-mode gating were added
-in WP11b-3; WP11b-4 adds their tests. Geo derivation/settings and reputation
-follow in WP11b-5.
+in WP11b-3; WP11b-4 adds their tests.
+
+WP11b-5 adds `geo-settings`/`set-geo` (off, online https `{ip}` template, or
+offline MaxMind MMDB opened before swapping and reopened at startup) and
+`reputation-settings`/`set-reputation`/`reputation-run` over the existing
+portable `geo.c`/`geodb.c`/`reputation.c`/HTTP layer. Geo and reputation
+fetches run on worker threads so status/IPC stay responsive; injectable ops
+let Wine tests exercise fake lookups instead of the network. Settings persist
+in `settings.conf`, geo/reputation service hosts join the resolver exempt set
+and site-visit exemptions, IP or endpoint changes clear stale geo/reputation
+state and start fresh lookups, and `status`/`browser-context`/`browser-status`
+carry country/region/city/timezone/coordinates (with deterministic per-profile
+jitter in browser-context) and the aggregate reputation verdict/detail. Failed
+lookups clear stale geo data honestly; failed persistence rolls settings back.
+Leak self-test and diagnostics follow in WP11b-6.
 
 ## Named-pipe IPC, timezone and service (M12.3)
 
@@ -665,12 +677,12 @@ native app build.
 
 ## What is deliberately not there yet
 
-- The WP11a/WP11b-1..WP11b-4 daemon covers protection/state IPC (IP monitor,
+- The WP11a/WP11b-1..WP11b-5 daemon covers protection/state IPC (IP monitor,
   kill switch, DNS takeover, timezone, reconnect, pause/resume/panic, service
   stop), profiles, rules, apps, appearance, event log/export, unsafe periods,
-  local-disarm marker parity, site history/site memory and browser context/
-  status. Geo/reputation, leak self-test and diagnostics remain WP11b-5..
-  WP11b-6; the full framed UI remains WP12. The standalone
+  local-disarm marker parity, site history/site memory, browser context/
+  status, geo derivation and IP reputation. Leak self-test and diagnostics
+  remain WP11b-6; the full framed UI remains WP12. The standalone
   `steadipie-win-fw.exe` tool is still available for local WFP dry-run/recovery.
 - No Windows UI beyond the service/timezone window; the full framed UI
   stays Linux-only until WP12.

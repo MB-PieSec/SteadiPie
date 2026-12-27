@@ -13,6 +13,7 @@
 #include <mw/dns.h>
 #include <mw/file_io.h>
 #include <mw/fw.h>
+#include <mw/geodb.h>
 #include <mw/mem.h>
 #include <mw/mono.h>
 #include <mw/profile.h>
@@ -50,11 +51,82 @@ struct ip_job {
     HANDLE thread;
 };
 
+struct geo_job {
+    const mw_win_daemon_ops *ops;
+    void *ctx;
+    char url[MW_GEO_URL_MAX];
+    char ip[MW_IP_TEXT_MAX];
+    unsigned gen;
+    volatile LONG cancelled;
+    mw_err rc;
+    mw_geo geo;
+    HANDLE done;
+    HANDLE thread;
+};
+
+struct rep_job {
+    const mw_win_daemon_ops *ops;
+    void *ctx;
+    char urls[MW_REPUTATION_SOURCES_MAX][MW_REPUTATION_URL_MAX];
+    const char *ptrs[MW_REPUTATION_SOURCES_MAX];
+    size_t count;
+    char ip[MW_IP_TEXT_MAX];
+    unsigned gen;
+    volatile LONG cancelled;
+    mw_err rc;
+    mw_reputation_result result;
+    HANDLE done;
+    HANDLE thread;
+};
+
 static DWORD WINAPI ip_job_thread(LPVOID arg)
 {
     struct ip_job *j = arg;
 
     j->rc = j->ops->fetch_ip(j->ctx, j->ptrs, j->count, &j->ip);
+    SetEvent(j->done);
+    return 0;
+}
+
+static int geo_job_was_cancelled(void *ctx)
+{
+    struct geo_job *j = ctx;
+
+    return InterlockedCompareExchange(&j->cancelled, 0, 0) != 0;
+}
+
+static int rep_job_was_cancelled(void *ctx)
+{
+    struct rep_job *j = ctx;
+
+    return InterlockedCompareExchange(&j->cancelled, 0, 0) != 0;
+}
+
+static DWORD WINAPI geo_job_thread(LPVOID arg)
+{
+    struct geo_job *j = arg;
+
+    if (j->ops->geo_fetch)
+        j->rc = j->ops->geo_fetch(j->ctx, j->url, j->ip, &j->geo,
+                                  geo_job_was_cancelled, j);
+    else
+        j->rc = MW_ERR_UNSUPPORTED;
+    SetEvent(j->done);
+    return 0;
+}
+
+static DWORD WINAPI rep_job_thread(LPVOID arg)
+{
+    struct rep_job *j = arg;
+
+    j->result.state = MW_REPUTATION_UNKNOWN;
+    (void)snprintf(j->result.ip, sizeof j->result.ip, "%s", j->ip);
+    if (j->ops->reputation_check)
+        j->rc = j->ops->reputation_check(j->ctx, j->ptrs, j->count, j->ip,
+                                         &j->result, rep_job_was_cancelled,
+                                         j);
+    else
+        j->rc = MW_ERR_UNSUPPORTED;
     SetEvent(j->done);
     return 0;
 }
@@ -414,6 +486,22 @@ mw_err daemon_persist(mw_win_daemon *d)
     (void)snprintf(nbuf, sizeof nbuf, "%d", d->dns_takeover);
     set_cfg_str(cfg, "dns_takeover", nbuf);
 
+    (void)snprintf(nbuf, sizeof nbuf, "%d", d->geo_mode);
+    set_cfg_str(cfg, "geo_mode", nbuf);
+    set_cfg_str(cfg, "geo_url", d->geo_url_text);
+    set_cfg_str(cfg, "geo_db", d->geodb_path_text);
+    (void)snprintf(nbuf, sizeof nbuf, "%d", d->reputation_enabled);
+    set_cfg_str(cfg, "reputation_enabled", nbuf);
+    (void)snprintf(nbuf, sizeof nbuf, "%llu",
+                   (unsigned long long)d->reputation_count);
+    set_cfg_str(cfg, "reputation_count", nbuf);
+    for (i = 0; i < d->reputation_count; i++) {
+        char key[24];
+
+        (void)snprintf(key, sizeof key, "reputation_url%llu",
+                       (unsigned long long)i);
+        set_cfg_str(cfg, key, d->reputation_urls[i]);
+    }
     (void)snprintf(nbuf, sizeof nbuf, "%d", d->browser_mode);
     set_cfg_str(cfg, "browser_mode", nbuf);
     (void)snprintf(nbuf, sizeof nbuf, "%d", d->ui_theme);
@@ -509,6 +597,65 @@ static void load_config(mw_win_daemon *d)
         } else {
             daemon_log(d, MW_LOG_WARN,
                        "ignoring invalid endpoint settings in %s",
+                       d->config_path);
+        }
+    }
+    if (cfg_int(cfg, "geo_mode", 0, 2, &n)) {
+        const char *url = mw_config_get(cfg, "geo_url");
+        const char *path = mw_config_get(cfg, "geo_db");
+
+        if (n == 1 && url && strlen(url) < sizeof d->geo_url_text &&
+            strncmp(url, "https://", 8) == 0 && strstr(url, "{ip}") &&
+            !daemon_has_control_chars(url)) {
+            d->geo_mode = 1;
+            (void)snprintf(d->geo_url_text, sizeof d->geo_url_text, "%s",
+                           url);
+        } else if (n == 2 && path && path[0] &&
+                   strlen(path) < sizeof d->geodb_path_text &&
+                   !daemon_has_control_chars(path)) {
+            d->geo_mode = 2;
+            (void)snprintf(d->geodb_path_text, sizeof d->geodb_path_text,
+                           "%s", path);
+        } else if (n != 0) {
+            daemon_log(d, MW_LOG_WARN,
+                       "ignoring invalid geo settings in %s",
+                       d->config_path);
+        }
+    }
+    if (cfg_int(cfg, "reputation_count", 0,
+                MW_REPUTATION_SOURCES_MAX, &n)) {
+        char urls[MW_REPUTATION_SOURCES_MAX][MW_REPUTATION_URL_MAX];
+        size_t count = 0;
+        int ok = 1;
+
+        for (i = 0; i < (size_t)n; i++) {
+            char key[24];
+
+            (void)snprintf(key, sizeof key, "reputation_url%llu",
+                           (unsigned long long)i);
+            v = mw_config_get(cfg, key);
+            if (!mw_reputation_url_valid(v)) {
+                ok = 0;
+                break;
+            }
+            (void)snprintf(urls[i], sizeof urls[i], "%s", v);
+            count++;
+        }
+        if (ok && count == (size_t)n) {
+            long enabled = 0;
+
+            for (i = 0; i < count; i++)
+                (void)snprintf(d->reputation_urls[i],
+                               sizeof d->reputation_urls[i], "%s",
+                               urls[i]);
+            d->reputation_count = count;
+            if (cfg_int(cfg, "reputation_enabled", 0, 1, &enabled))
+                d->reputation_enabled = (int)enabled;
+            if (d->reputation_enabled && d->reputation_count == 0)
+                d->reputation_enabled = 0;
+        } else {
+            daemon_log(d, MW_LOG_WARN,
+                       "ignoring invalid reputation source in %s",
                        d->config_path);
         }
     }
@@ -858,6 +1005,14 @@ int daemon_host_exempt(mw_win_daemon *d, const char *host)
             strcmp(host, h) == 0)
             return 1;
     }
+    if (d->geo_mode == 1 &&
+        win_url_host(d->geo_url_text, h, sizeof h) && strcmp(host, h) == 0)
+        return 1;
+    for (i = 0; d->reputation_enabled && i < d->reputation_count; i++) {
+        if (win_url_host(d->reputation_urls[i], h, sizeof h) &&
+            strcmp(host, h) == 0)
+            return 1;
+    }
     if (d->dns_mode == 1 && win_url_host(d->dns_doh_text, h, sizeof h) &&
         strcmp(host, h) == 0)
         return 1;
@@ -865,6 +1020,19 @@ int daemon_host_exempt(mw_win_daemon *d, const char *host)
         strcmp(host, h) == 0)
         return 1;
     return 0;
+}
+
+static void where_text(const mw_geo *geo, char *out, size_t cap)
+{
+    out[0] = '\0';
+    if (!geo || !mw_geo_has_data(geo))
+        return;
+    if (geo->city[0] && geo->country[0])
+        (void)snprintf(out, cap, "%s, %s", geo->city, geo->country);
+    else if (geo->city[0])
+        (void)snprintf(out, cap, "%s", geo->city);
+    else
+        (void)snprintf(out, cap, "%s", geo->country);
 }
 
 void daemon_on_site(void *user, const char *site, const char *seen_ip,
@@ -903,6 +1071,16 @@ void daemon_on_site(void *user, const char *site, const char *seen_ip,
                    now_ip);
     d->mismatch_seen_where[0] = '\0';
     d->mismatch_now_where[0] = '\0';
+    if (d->geo_mode == 2 && d->geodb && d->ops && d->ops->geo_db_lookup) {
+        mw_geo seen;
+
+        if (d->ops->geo_db_lookup(d->ctx, d->geodb, seen_ip, &seen) ==
+            MW_OK)
+            where_text(&seen, d->mismatch_seen_where,
+                       sizeof d->mismatch_seen_where);
+    }
+    where_text(d->geo_valid ? &d->geo : NULL, d->mismatch_now_where,
+               sizeof d->mismatch_now_where);
     daemon_log(d, MW_LOG_WARN, "site check: %s blocked (remembered %s, now %s)",
                site, seen_ip, now_ip);
 }
@@ -911,13 +1089,14 @@ void daemon_sync_dns_rules(mw_win_daemon *d)
 {
     char hosts[MW_DNS_EXEMPT_MAX][MW_DNS_HOST_MAX];
     const char *ptrs[MW_DNS_EXEMPT_MAX];
-    const char *ip, *country = "";
+    const char *ip, *country;
     size_t count = 0, i;
     mw_err rc;
 
     if (!d || !d->dns || !d->ops)
         return;
     ip = (d->state.flags & MW_IPSTATE_VALID) ? d->state.ip.address : "";
+    country = d->geo_valid ? d->geo.country : "";
     {
         const mw_rule_set *active =
             mw_history_unlocked(&d->history) ? &d->rules : NULL;
@@ -956,6 +1135,15 @@ void daemon_sync_dns_rules(mw_win_daemon *d)
         return;
     for (i = 0; i < d->endpoint_count && count < MW_DNS_EXEMPT_MAX; i++) {
         if (win_url_host(d->endpoints[i], hosts[count], MW_DNS_HOST_MAX))
+            count++;
+    }
+    if (d->geo_mode == 1 && count < MW_DNS_EXEMPT_MAX &&
+        win_url_host(d->geo_url_text, hosts[count], MW_DNS_HOST_MAX))
+        count++;
+    for (i = 0; d->reputation_enabled && i < d->reputation_count &&
+                count < MW_DNS_EXEMPT_MAX; i++) {
+        if (win_url_host(d->reputation_urls[i], hosts[count],
+                         MW_DNS_HOST_MAX))
             count++;
     }
     if (d->dns_mode == 1 && count < MW_DNS_EXEMPT_MAX &&
@@ -1466,6 +1654,52 @@ static mw_err prod_dns_set_allow(void *ctx, void *dns,
     return mw_dns_set_allow((mw_dns *)dns, hosts, count);
 }
 
+static mw_err prod_geo_fetch(void *ctx, const char *url_template,
+                             const char *ip, mw_geo *out,
+                             mw_cancel_fn cancelled, void *cancel_ctx)
+{
+    (void)ctx;
+    return mw_geo_fetch_cancel(url_template, ip, out, cancelled, cancel_ctx);
+}
+
+static mw_err prod_geo_db_open(void *ctx, const char *path, void **out)
+{
+    mw_geodb *db = NULL;
+    mw_err rc;
+
+    (void)ctx;
+    if (!out)
+        return MW_ERR_INVALID;
+    *out = NULL;
+    rc = mw_geodb_open(path, &db);
+    if (rc == MW_OK)
+        *out = db;
+    return rc;
+}
+
+static void prod_geo_db_close(void *ctx, void *db)
+{
+    (void)ctx;
+    mw_geodb_close((mw_geodb *)db);
+}
+
+static mw_err prod_geo_db_lookup(void *ctx, void *db, const char *ip,
+                                 mw_geo *out)
+{
+    (void)ctx;
+    return mw_geodb_lookup((const mw_geodb *)db, ip, out);
+}
+
+static mw_err prod_reputation_check(void *ctx, const char *const *templates,
+                                    size_t count, const char *ip,
+                                    mw_reputation_result *out,
+                                    mw_cancel_fn cancelled, void *cancel_ctx)
+{
+    (void)ctx;
+    return mw_reputation_check_cancel(templates, count, ip, out, cancelled,
+                                      cancel_ctx);
+}
+
 static const mw_win_daemon_ops win32_ops = {
     .fw_backend = "wfp",
     .fetch_ip = prod_fetch_ip,
@@ -1488,6 +1722,11 @@ static const mw_win_daemon_ops win32_ops = {
     .dns_rules_truth = prod_dns_rules_truth,
     .dns_set_history = prod_dns_set_history,
     .dns_set_allow = prod_dns_set_allow,
+    .geo_fetch = prod_geo_fetch,
+    .geo_db_open = prod_geo_db_open,
+    .geo_db_close = prod_geo_db_close,
+    .geo_db_lookup = prod_geo_db_lookup,
+    .reputation_check = prod_reputation_check,
     .ctx = NULL,
 };
 
@@ -1506,6 +1745,251 @@ static int64_t now_ms(mw_win_daemon *d)
 static int64_t now_s(mw_win_daemon *d)
 {
     return now_ms(d) / 1000;
+}
+
+/* --- Geo derivation and IP reputation --------------------------------- */
+
+int daemon_reputation_current(const mw_win_daemon *d)
+{
+    return d && d->reputation_enabled && d->reputation.at != 0 &&
+           (d->state.flags & MW_IPSTATE_VALID) != 0 &&
+           d->reputation.ip[0] &&
+           strcmp(d->reputation.ip, d->state.ip.address) == 0;
+}
+
+int daemon_reputation_running(const mw_win_daemon *d)
+{
+    if (!d)
+        return 0;
+    return d->rep_pending ||
+           (d->rep_job && d->rep_job->gen == d->rep_gen);
+}
+
+const char *daemon_reputation_name(const mw_win_daemon *d)
+{
+    if (!d || !d->reputation_enabled)
+        return "off";
+    if (d->reputation.state == MW_REPUTATION_OFF ||
+        !daemon_reputation_current(d))
+        return mw_reputation_state_name(MW_REPUTATION_UNKNOWN);
+    return mw_reputation_state_name(d->reputation.state);
+}
+
+void daemon_cancel_geo_job(mw_win_daemon *d)
+{
+    if (d && d->geo_job)
+        InterlockedExchange(&d->geo_job->cancelled, 1);
+}
+
+void daemon_cancel_reputation_job(mw_win_daemon *d)
+{
+    if (d && d->rep_job)
+        InterlockedExchange(&d->rep_job->cancelled, 1);
+}
+
+static void apply_geo_result(mw_win_daemon *d, mw_err rc, const mw_geo *geo)
+{
+    if (!d)
+        return;
+    if (rc != MW_OK || !geo) {
+        memset(&d->geo, 0, sizeof d->geo);
+        d->geo_valid = 0;
+        daemon_log(d, MW_LOG_WARN, "geo lookup failed (%s): %s",
+                   d->geo_mode == 2 ? "offline database" :
+                   "online endpoint", mw_strerror(rc));
+        if (d->dns)
+            daemon_sync_dns_rules(d);
+        return;
+    }
+    d->geo = *geo;
+    d->geo_valid = 1;
+    daemon_log(d, MW_LOG_INFO, "geo %s / %s / %s", geo->country, geo->city,
+               geo->timezone);
+    if (d->dns)
+        daemon_sync_dns_rules(d);
+}
+
+static void start_geo_job(mw_win_daemon *d)
+{
+    struct geo_job *j;
+
+    if (!d || !d->geo_pending || d->geo_job)
+        return;
+    if (d->geo_mode != 1 || !d->geo_url_text[0] ||
+        (d->state.flags & MW_IPSTATE_VALID) == 0) {
+        d->geo_pending = 0;
+        return;
+    }
+    j = mw_calloc(1, sizeof *j);
+    if (!j) {
+        d->geo_pending = 0;
+        return;
+    }
+    j->ops = d->ops;
+    j->ctx = d->ctx;
+    j->gen = d->geo_gen;
+    (void)snprintf(j->url, sizeof j->url, "%s", d->geo_url_text);
+    (void)snprintf(j->ip, sizeof j->ip, "%s", d->state.ip.address);
+    j->done = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (!j->done) {
+        free(j);
+        d->geo_pending = 0;
+        return;
+    }
+    j->thread = CreateThread(NULL, 0, geo_job_thread, j, 0, NULL);
+    if (!j->thread) {
+        CloseHandle(j->done);
+        free(j);
+        d->geo_pending = 0;
+        daemon_log(d, MW_LOG_WARN, "geo lookup: cannot start worker");
+        return;
+    }
+    d->geo_job = j;
+    d->geo_pending = 0;
+}
+
+static void finish_geo_job(mw_win_daemon *d)
+{
+    struct geo_job *j = d ? d->geo_job : NULL;
+    mw_err rc;
+    mw_geo geo;
+    unsigned gen;
+
+    if (!j || WaitForSingleObject(j->done, 0) != WAIT_OBJECT_0)
+        return;
+    (void)WaitForSingleObject(j->thread, INFINITE);
+    rc = j->rc;
+    geo = j->geo;
+    gen = j->gen;
+    CloseHandle(j->thread);
+    CloseHandle(j->done);
+    free(j);
+    d->geo_job = NULL;
+    if (gen == d->geo_gen)
+        apply_geo_result(d, rc, &geo);
+    if (d->geo_pending)
+        start_geo_job(d);
+}
+
+void daemon_fetch_geo(mw_win_daemon *d)
+{
+    if (!d || (d->state.flags & MW_IPSTATE_VALID) == 0)
+        return;
+    if (d->geo_mode == 2 && d->geodb) {
+        mw_geo geo;
+        mw_err rc = d->ops->geo_db_lookup
+                        ? d->ops->geo_db_lookup(d->ctx, d->geodb,
+                                                d->state.ip.address, &geo)
+                        : MW_ERR_UNSUPPORTED;
+
+        apply_geo_result(d, rc, &geo);
+        return;
+    }
+    if (d->geo_mode == 1 && d->geo_url_text[0]) {
+        d->geo_pending = 1;
+        start_geo_job(d);
+    }
+}
+
+static void apply_reputation_result(mw_win_daemon *d, mw_err rc,
+                                    const mw_reputation_result *r)
+{
+    mw_reputation_result copy;
+
+    if (!d || !r || (d->state.flags & MW_IPSTATE_VALID) == 0 ||
+        !r->ip[0] || strcmp(r->ip, d->state.ip.address) != 0)
+        return;
+    copy = *r;
+    copy.at = (unsigned long long)now_s(d);
+    if (copy.state == MW_REPUTATION_OFF)
+        copy.state = MW_REPUTATION_UNKNOWN;
+    d->reputation = copy;
+    if (copy.state == MW_REPUTATION_FLAGGED)
+        daemon_log(d, MW_LOG_WARN, "ip reputation for %s: flagged (%s)",
+                   copy.ip, copy.detail[0] ? copy.detail : "no detail given");
+    else if (rc != MW_OK)
+        daemon_log(d, MW_LOG_WARN, "ip reputation check for %s failed: %s",
+                   copy.ip, mw_strerror(rc));
+    else
+        daemon_log(d, MW_LOG_INFO, "ip reputation for %s: %s", copy.ip,
+                   mw_reputation_state_name(copy.state));
+}
+
+static void start_rep_job(mw_win_daemon *d)
+{
+    struct rep_job *j;
+    size_t i;
+
+    if (!d || !d->rep_pending || d->rep_job)
+        return;
+    if (!d->reputation_enabled || d->reputation_count == 0 ||
+        (d->state.flags & MW_IPSTATE_VALID) == 0) {
+        d->rep_pending = 0;
+        return;
+    }
+    j = mw_calloc(1, sizeof *j);
+    if (!j) {
+        d->rep_pending = 0;
+        return;
+    }
+    j->ops = d->ops;
+    j->ctx = d->ctx;
+    j->gen = d->rep_gen;
+    j->count = d->reputation_count;
+    (void)snprintf(j->ip, sizeof j->ip, "%s", d->state.ip.address);
+    for (i = 0; i < j->count; i++) {
+        (void)snprintf(j->urls[i], sizeof j->urls[i], "%s",
+                       d->reputation_urls[i]);
+        j->ptrs[i] = j->urls[i];
+    }
+    j->done = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (!j->done) {
+        free(j);
+        d->rep_pending = 0;
+        return;
+    }
+    j->thread = CreateThread(NULL, 0, rep_job_thread, j, 0, NULL);
+    if (!j->thread) {
+        CloseHandle(j->done);
+        free(j);
+        d->rep_pending = 0;
+        daemon_log(d, MW_LOG_WARN, "reputation: cannot start worker");
+        return;
+    }
+    d->rep_job = j;
+    d->rep_pending = 0;
+}
+
+static void finish_rep_job(mw_win_daemon *d)
+{
+    struct rep_job *j = d ? d->rep_job : NULL;
+    mw_err rc;
+    mw_reputation_result res;
+    unsigned gen;
+
+    if (!j || WaitForSingleObject(j->done, 0) != WAIT_OBJECT_0)
+        return;
+    (void)WaitForSingleObject(j->thread, INFINITE);
+    rc = j->rc;
+    res = j->result;
+    gen = j->gen;
+    CloseHandle(j->thread);
+    CloseHandle(j->done);
+    free(j);
+    d->rep_job = NULL;
+    if (gen == d->rep_gen)
+        apply_reputation_result(d, rc, &res);
+    if (d->rep_pending)
+        start_rep_job(d);
+}
+
+void daemon_fetch_reputation(mw_win_daemon *d)
+{
+    if (!d || (d->state.flags & MW_IPSTATE_VALID) == 0 ||
+        !d->reputation_enabled || d->reputation_count == 0)
+        return;
+    d->rep_pending = 1;
+    start_rep_job(d);
 }
 
 static int marker_present(mw_win_daemon *d)
@@ -1757,15 +2241,29 @@ void daemon_apply_ip_result(mw_win_daemon *d, const char *reason, mw_err rc,
         daemon_log(d, MW_LOG_INFO, "public IP %s (v%d, tunnel %s, %s)",
                    ip.address, (int)ip.family,
                    d->state.tunnel ? "yes" : "no", reason);
-        if (mw_ip_event_json(&d->state, NULL, body, sizeof body) == MW_OK)
-            daemon_event_push(d, body);
-        else
-            daemon_log(d, MW_LOG_ERROR, "cannot format ip event");
         /* Allow-once entries are tied to the identity they were granted
          * under; a new IP must not bypass site checks with a stale entry. */
         d->allow_count = 0;
         memset(d->allow_visits, 0, sizeof d->allow_visits);
+        /* Geo and reputation belong to the old address. Invalidate any
+         * in-flight lookup for it before starting fresh ones. */
+        d->geo_gen++;
+        d->geo_pending = 0;
+        d->geo_valid = 0;
+        memset(&d->geo, 0, sizeof d->geo);
+        daemon_cancel_geo_job(d);
+        d->rep_gen++;
+        d->rep_pending = 0;
+        memset(&d->reputation, 0, sizeof d->reputation);
+        daemon_cancel_reputation_job(d);
+        daemon_fetch_geo(d);
+        daemon_fetch_reputation(d);
         daemon_sync_dns_rules(d);
+        if (mw_ip_event_json(&d->state, d->geo_valid ? &d->geo : NULL,
+                             body, sizeof body) == MW_OK)
+            daemon_event_push(d, body);
+        else
+            daemon_log(d, MW_LOG_ERROR, "cannot format ip event");
     }
 }
 
@@ -1858,6 +2356,31 @@ static void free_daemon(mw_win_daemon *d)
         }
         d->ip_job = NULL;
     }
+    if (d->geo_job) {
+        InterlockedExchange(&d->geo_job->cancelled, 1);
+        if (WaitForSingleObject(d->geo_job->done, 1000) ==
+            WAIT_OBJECT_0) {
+            (void)WaitForSingleObject(d->geo_job->thread, INFINITE);
+            CloseHandle(d->geo_job->thread);
+            CloseHandle(d->geo_job->done);
+            free(d->geo_job);
+        }
+        d->geo_job = NULL;
+    }
+    if (d->rep_job) {
+        InterlockedExchange(&d->rep_job->cancelled, 1);
+        if (WaitForSingleObject(d->rep_job->done, 1000) ==
+            WAIT_OBJECT_0) {
+            (void)WaitForSingleObject(d->rep_job->thread, INFINITE);
+            CloseHandle(d->rep_job->thread);
+            CloseHandle(d->rep_job->done);
+            free(d->rep_job);
+        }
+        d->rep_job = NULL;
+    }
+    if (d->geodb && d->ops && d->ops->geo_db_close)
+        d->ops->geo_db_close(d->ctx, d->geodb);
+    d->geodb = NULL;
     if (d->dns && d->ops && d->ops->dns_close)
         d->ops->dns_close(d->ctx, d->dns);
     d->dns = NULL;
@@ -2053,6 +2576,25 @@ mw_err mw_win_daemon_open_with_ops(const char *data_dir, mw_eventlog *log,
             goto fail;
         }
     }
+    if (d->geo_mode == 2 && d->geodb_path_text[0]) {
+        void *geo_db = NULL;
+        mw_err grc = ops->geo_db_open
+                         ? ops->geo_db_open(d->ctx, d->geodb_path_text,
+                                            &geo_db)
+                         : MW_ERR_UNSUPPORTED;
+
+        if (grc == MW_OK) {
+            d->geodb = geo_db;
+        } else {
+            /* Keep mode/path as the user saved them so a later settings
+             * save doesn't silently erase the offline source; lookup simply
+             * stays off until the path is fixed. */
+            daemon_log(d, MW_LOG_WARN,
+                       "cannot open geo database %s: %s; offline geo disabled"
+                       " until the path is fixed",
+                       d->geodb_path_text, mw_strerror(grc));
+        }
+    }
     if (d->dns && d->dns_takeover) {
         rc = apply_takeover_handle(d, d->dns);
         if (rc == MW_OK) {
@@ -2119,6 +2661,8 @@ void mw_win_daemon_tick(mw_win_daemon *d, int64_t now)
     if (d->config_dirty && now >= d->config_retry_at)
         (void)daemon_persist(d);
     finish_ip_job(d);
+    finish_geo_job(d);
+    finish_rep_job(d);
     if (d->endpoint_count > 0 && !d->ip_job &&
         now >= d->next_check_ms) {
         start_ip_job(d);

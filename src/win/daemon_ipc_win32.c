@@ -107,6 +107,9 @@ int daemon_cmd_restricted(const char *cmd)
         MW_IPC_CMD_TZ_RESTORE,
         MW_IPC_CMD_TZ_SETTINGS,
         MW_IPC_CMD_SET_DNS,
+        MW_IPC_CMD_SET_GEO,
+        MW_IPC_CMD_SET_REPUTATION,
+        MW_IPC_CMD_REPUTATION_RUN,
         MW_IPC_CMD_PAUSE,
         MW_IPC_CMD_RESUME,
         MW_IPC_CMD_SERVICE_STOP,
@@ -190,6 +193,11 @@ static int cmd_known(const char *cmd)
         MW_IPC_CMD_TZ_SETTINGS,
         MW_IPC_CMD_DNS_SETTINGS,
         MW_IPC_CMD_SET_DNS,
+        MW_IPC_CMD_GEO_SETTINGS,
+        MW_IPC_CMD_SET_GEO,
+        MW_IPC_CMD_REPUTATION_SETTINGS,
+        MW_IPC_CMD_SET_REPUTATION,
+        MW_IPC_CMD_REPUTATION_RUN,
         MW_IPC_CMD_SUBSCRIBE,
         MW_IPC_CMD_PAUSE,
         MW_IPC_CMD_RESUME,
@@ -319,15 +327,57 @@ static void reply_status(mw_win_daemon *d, struct out *o, uint64_t id)
         }
         if (d->dns || has_dns_rule) {
             const char *ip = has_ip ? d->state.ip.address : "";
+            const char *country = d->geo_valid ? d->geo.country : "";
             const char *drt = d->ops->dns_rules_truth
                                   ? d->ops->dns_rules_truth(
                                         d->ctx, d->dns, active,
-                                        &d->profiles, ip, "")
+                                        &d->profiles, ip, country)
                                   : NULL;
 
             if (drt)
                 out_printf(o, ",\"" MW_IPC_F_DNS_RULES_TRUTH
                            "\":\"%s\"", drt);
+        }
+    }
+    if (d->geo_valid && mw_geo_has_data(&d->geo)) {
+        char ec[MW_GEO_COUNTRY_MAX * 2 + 8];
+        char er[MW_GEO_TEXT_MAX * 2 + 8];
+        char ecity[MW_GEO_TEXT_MAX * 2 + 8];
+        char etz[MW_GEO_TEXT_MAX * 2 + 8];
+        char loc[MW_GEO_LOC_MAX];
+
+        daemon_json_escape(ec, sizeof ec, d->geo.country,
+                           strlen(d->geo.country));
+        daemon_json_escape(er, sizeof er, d->geo.region,
+                           strlen(d->geo.region));
+        daemon_json_escape(ecity, sizeof ecity, d->geo.city,
+                           strlen(d->geo.city));
+        daemon_json_escape(etz, sizeof etz, d->geo.timezone,
+                           strlen(d->geo.timezone));
+        if (d->geo.has_coords)
+            (void)snprintf(loc, sizeof loc, "%.6f,%.6f", d->geo.lat,
+                           d->geo.lon);
+        else
+            loc[0] = '\0';
+        out_printf(o, ",\"" MW_IPC_F_COUNTRY "\":\"%s\",\""
+                   MW_IPC_F_REGION "\":\"%s\",\"" MW_IPC_F_CITY
+                   "\":\"%s\",\"" MW_IPC_F_TIMEZONE "\":\"%s\",\""
+                   MW_IPC_F_LOC "\":\"%s\"",
+                   ec, er, ecity, etz, loc);
+    }
+    {
+        const char *state = daemon_reputation_name(d);
+
+        out_printf(o, ",\"" MW_IPC_F_REPUTATION "\":\"%s\"", state);
+        if (daemon_reputation_current(d) &&
+            d->reputation.state == MW_REPUTATION_FLAGGED &&
+            d->reputation.detail[0]) {
+            char ed[MW_REPUTATION_DETAIL_MAX * 2 + 8];
+
+            daemon_json_escape(ed, sizeof ed, d->reputation.detail,
+                               strlen(d->reputation.detail));
+            out_printf(o, ",\"" MW_IPC_F_REPUTATION_DETAIL "\":\"%s\"",
+                       ed);
         }
     }
     out_printf(o, "}");
@@ -584,6 +634,17 @@ static void handle_settings(mw_win_daemon *d, struct out *o,
     if (changed) {
         d->ip_gen++;
         memset(&d->state, 0, sizeof d->state);
+        d->geo_gen++;
+        d->geo_pending = 0;
+        d->geo_valid = 0;
+        memset(&d->geo, 0, sizeof d->geo);
+        daemon_cancel_geo_job(d);
+        d->rep_gen++;
+        d->rep_pending = 0;
+        memset(&d->reputation, 0, sizeof d->reputation);
+        daemon_cancel_reputation_job(d);
+        d->allow_count = 0;
+        memset(d->allow_visits, 0, sizeof d->allow_visits);
         d->next_check_ms = 0;
         d->check_reschedule = 0;
         daemon_log(d, MW_LOG_INFO,
@@ -1832,6 +1893,14 @@ static void browser_tz_out(const char *zone, char *out, size_t cap)
         (void)snprintf(out, cap, "%s", zone);
 }
 
+static void geo_jitter(const char *seed, double *lat_off, double *lon_off)
+{
+    uint32_t h = fnv1a32(seed);
+
+    *lat_off = (double)((int)(h % 61u) - 30) / 1000.0;
+    *lon_off = (double)((int)((h >> 8) % 61u) - 30) / 1000.0;
+}
+
 static void handle_browser_context(mw_win_daemon *d, struct out *o,
                                    const mw_json_obj *req, uint64_t id)
 {
@@ -1842,10 +1911,14 @@ static void handle_browser_context(mw_win_daemon *d, struct out *o,
     char profile_name[MW_PROFILE_NAME_MAX] = "";
     char tz[MW_TZ_ID_MAX] = "";
     char locale[MW_PROFILE_LOCALE_MAX] = "";
+    char lat[24] = "", lon[24] = "";
     char e_profile[MW_PROFILE_NAME_MAX * 2 + 8];
     char e_tz[MW_TZ_ID_MAX * 2 + 8];
     char e_locale[MW_PROFILE_LOCALE_MAX * 2 + 8];
+    char e_country[MW_GEO_COUNTRY_MAX * 2 + 8];
+    char e_lat[32], e_lon[32];
     const char *ip;
+    const char *country;
     uint32_t fp_seed;
 
     if (!host_in || !browser_host_ok(host_in, host, sizeof host)) {
@@ -1853,24 +1926,52 @@ static void handle_browser_context(mw_win_daemon *d, struct out *o,
         return;
     }
     d->ext_contexts++;
-    d->ext_last_seen =
-        d->ops->wall_s ? d->ops->wall_s(d->ctx) : 0;
+    d->ext_last_seen = d->ops->wall_s ? d->ops->wall_s(d->ctx) : 0;
     ip = (d->state.flags & MW_IPSTATE_VALID) ? d->state.ip.address : "";
+    country = d->geo_valid ? d->geo.country : "";
     rule = mw_rules_site_match(&d->rules, host);
     if (rule && rule->action == MW_RULE_REQUIRE_PROFILE)
         profile = profile_by_name(&d->profiles, rule->target);
     else
-        profile = mw_profile_match(&d->profiles, ip, "");
+        profile = mw_profile_match(&d->profiles, ip, country);
     if (profile) {
         (void)snprintf(profile_name, sizeof profile_name, "%s",
                        profile->name);
         (void)snprintf(locale, sizeof locale, "%s", profile->locale);
         if (profile->tz_mode == MW_TZ_CUSTOM)
             browser_tz_out(profile->tz, tz, sizeof tz);
+        else if (profile->tz_mode == MW_TZ_FOLLOW_IP && d->geo_valid)
+            browser_tz_out(d->geo.timezone, tz, sizeof tz);
+    } else if (d->geo_valid) {
+        browser_tz_out(d->geo.timezone, tz, sizeof tz);
+    }
+    if (d->geo_valid && d->geo.has_coords) {
+        double lat_off, lon_off, la, lo;
+        const char *seed = profile ? profile->name : d->geo.city;
+
+        geo_jitter(seed, &lat_off, &lon_off);
+        la = d->geo.lat + lat_off;
+        lo = d->geo.lon + lon_off;
+        if (la > 85.0)
+            la = 85.0;
+        if (la < -85.0)
+            la = -85.0;
+        if (lo > 180.0)
+            lo = 180.0;
+        if (lo < -180.0)
+            lo = -180.0;
+        (void)snprintf(lat, sizeof lat, "%.4f", la);
+        (void)snprintf(lon, sizeof lon, "%.4f", lo);
     }
     if (profile)
         fp_seed = fnv1a32(profile->name);
-    else {
+    else if (d->geo_valid && (d->geo.city[0] || d->geo.country[0])) {
+        char seed_text[MW_GEO_TEXT_MAX * 2 + 4];
+
+        (void)snprintf(seed_text, sizeof seed_text, "%s,%s", d->geo.city,
+                       d->geo.country);
+        fp_seed = fnv1a32(seed_text);
+    } else {
         char seed_text[80];
 
         (void)snprintf(seed_text, sizeof seed_text, "ip:%s", ip);
@@ -1880,14 +1981,18 @@ static void handle_browser_context(mw_win_daemon *d, struct out *o,
                        strlen(profile_name));
     daemon_json_escape(e_tz, sizeof e_tz, tz, strlen(tz));
     daemon_json_escape(e_locale, sizeof e_locale, locale, strlen(locale));
+    daemon_json_escape(e_country, sizeof e_country, country, strlen(country));
+    daemon_json_escape(e_lat, sizeof e_lat, lat, strlen(lat));
+    daemon_json_escape(e_lon, sizeof e_lon, lon, strlen(lon));
     out_printf(o, "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK
                "\":1,\"" MW_IPC_F_PROFILE "\":\"%s\",\"" MW_IPC_F_TZ
                "\":\"%s\",\"" MW_IPC_F_LOCALE "\":\"%s\",\"" MW_IPC_F_LAT
-               "\":\"\",\"" MW_IPC_F_LON "\":\"\",\"" MW_IPC_F_COUNTRY
-               "\":\"\",\"" MW_IPC_F_SEED "\":%llu,\"" MW_IPC_F_MODE
+               "\":\"%s\",\"" MW_IPC_F_LON "\":\"%s\",\"" MW_IPC_F_COUNTRY
+               "\":\"%s\",\"" MW_IPC_F_SEED "\":%llu,\"" MW_IPC_F_MODE
                "\":%d}",
-               (unsigned long long)id, e_profile, e_tz, e_locale,
-               (unsigned long long)fp_seed, d->browser_mode);
+               (unsigned long long)id, e_profile, e_tz, e_locale, e_lat,
+               e_lon, e_country, (unsigned long long)fp_seed,
+               d->browser_mode);
 }
 
 static void reply_browser_status(mw_win_daemon *d, struct out *o, uint64_t id)
@@ -1896,14 +2001,22 @@ static void reply_browser_status(mw_win_daemon *d, struct out *o, uint64_t id)
     char tz[MW_TZ_ID_MAX] = "";
     char tz_mode[16] = "";
     char locale[MW_PROFILE_LOCALE_MAX] = "";
+    char geo_tz[MW_GEO_TEXT_MAX] = "";
+    char lat[24] = "", lon[24] = "";
     char e_profile[MW_PROFILE_NAME_MAX * 2 + 8];
     char e_tz[MW_TZ_ID_MAX * 2 + 8];
     char e_mode[32];
     char e_locale[MW_PROFILE_LOCALE_MAX * 2 + 8];
+    char e_country[MW_GEO_COUNTRY_MAX * 2 + 8];
+    char e_region[MW_GEO_TEXT_MAX * 2 + 8];
+    char e_city[MW_GEO_TEXT_MAX * 2 + 8];
+    char e_geotz[MW_GEO_TEXT_MAX * 2 + 8];
     const char *ip = (d->state.flags & MW_IPSTATE_VALID)
                          ? d->state.ip.address
                          : "";
-    const mw_profile *profile = mw_profile_match(&d->profiles, ip, "");
+    int has_geo = d->geo_valid && mw_geo_has_data(&d->geo);
+    const char *country = has_geo ? d->geo.country : "";
+    const mw_profile *profile = mw_profile_match(&d->profiles, ip, country);
 
     if (profile) {
         (void)snprintf(profile_name, sizeof profile_name, "%s",
@@ -1913,28 +2026,48 @@ static void reply_browser_status(mw_win_daemon *d, struct out *o, uint64_t id)
                        mw_tz_mode_name(profile->tz_mode));
         if (profile->tz_mode == MW_TZ_CUSTOM)
             browser_tz_out(profile->tz, tz, sizeof tz);
+        else if (profile->tz_mode == MW_TZ_FOLLOW_IP && d->geo_valid)
+            browser_tz_out(d->geo.timezone, tz, sizeof tz);
+    } else if (has_geo && d->geo.timezone[0]) {
+        browser_tz_out(d->geo.timezone, tz, sizeof tz);
+        (void)snprintf(tz_mode, sizeof tz_mode, "%s", "follow-ip");
+    }
+    if (has_geo) {
+        (void)snprintf(geo_tz, sizeof geo_tz, "%s", d->geo.timezone);
+        if (d->geo.has_coords) {
+            (void)snprintf(lat, sizeof lat, "%.4f", d->geo.lat);
+            (void)snprintf(lon, sizeof lon, "%.4f", d->geo.lon);
+        }
     }
     daemon_json_escape(e_profile, sizeof e_profile, profile_name,
                        strlen(profile_name));
     daemon_json_escape(e_tz, sizeof e_tz, tz, strlen(tz));
     daemon_json_escape(e_mode, sizeof e_mode, tz_mode, strlen(tz_mode));
     daemon_json_escape(e_locale, sizeof e_locale, locale, strlen(locale));
+    daemon_json_escape(e_country, sizeof e_country, country, strlen(country));
+    daemon_json_escape(e_region, sizeof e_region,
+                       has_geo ? d->geo.region : "",
+                       strlen(has_geo ? d->geo.region : ""));
+    daemon_json_escape(e_city, sizeof e_city, has_geo ? d->geo.city : "",
+                       strlen(has_geo ? d->geo.city : ""));
+    daemon_json_escape(e_geotz, sizeof e_geotz, geo_tz, strlen(geo_tz));
     out_printf(o, "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK
                "\":1,\"" MW_IPC_F_MODE "\":%d,\"" MW_IPC_F_LAST_SEEN
                "\":%llu,\"" MW_IPC_F_CONTEXTS "\":%llu,\""
                MW_IPC_F_VISITS "\":%llu,\"" MW_IPC_F_VERSION "\":\"%s\",\""
                MW_IPC_F_IP "\":\"%s\",\"" MW_IPC_F_FAMILY "\":%d,\""
-               MW_IPC_F_TUNNEL "\":%d,\"" MW_IPC_F_COUNTRY "\":\"\",\""
-               MW_IPC_F_REGION "\":\"\",\"" MW_IPC_F_CITY "\":\"\",\""
-               MW_IPC_F_TIMEZONE "\":\"\",\"" MW_IPC_F_LAT "\":\"\",\""
-               MW_IPC_F_LON "\":\"\",\"" MW_IPC_F_PROFILE "\":\"%s\",\""
+               MW_IPC_F_TUNNEL "\":%d,\"" MW_IPC_F_COUNTRY "\":\"%s\",\""
+               MW_IPC_F_REGION "\":\"%s\",\"" MW_IPC_F_CITY "\":\"%s\",\""
+               MW_IPC_F_TIMEZONE "\":\"%s\",\"" MW_IPC_F_LAT "\":\"%s\",\""
+               MW_IPC_F_LON "\":\"%s\",\"" MW_IPC_F_PROFILE "\":\"%s\",\""
                MW_IPC_F_TZ "\":\"%s\",\"" MW_IPC_F_TZ_MODE "\":\"%s\",\""
                MW_IPC_F_LOCALE "\":\"%s\"}",
                (unsigned long long)id, d->browser_mode, d->ext_last_seen,
                d->ext_contexts, d->ext_visits, mw_version(), ip,
                (d->state.flags & MW_IPSTATE_VALID) ? (int)d->state.ip.family
                                                    : 0,
-               d->state.tunnel ? 1 : 0, e_profile, e_tz, e_mode, e_locale);
+               d->state.tunnel ? 1 : 0, e_country, e_region, e_city,
+               e_geotz, lat, lon, e_profile, e_tz, e_mode, e_locale);
 }
 
 static void handle_site_visit(mw_win_daemon *d, struct out *o,
@@ -2157,6 +2290,235 @@ static void handle_set_browser_mode(mw_win_daemon *d, struct out *o,
     reply_ok(o, id);
 }
 
+static void reply_geo_settings(mw_win_daemon *d, struct out *o, uint64_t id)
+{
+    char eu[MW_GEO_URL_MAX * 2 + 8];
+    char ep[MW_GEO_PATH_MAX * 2 + 8];
+
+    daemon_json_escape(eu, sizeof eu, d->geo_url_text,
+                       strlen(d->geo_url_text));
+    daemon_json_escape(ep, sizeof ep, d->geodb_path_text,
+                       strlen(d->geodb_path_text));
+    out_printf(o, "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK
+               "\":1,\"" MW_IPC_F_MODE "\":%d,\"" MW_IPC_F_URL
+               "\":\"%s\",\"" MW_IPC_F_PATH "\":\"%s\"}",
+               (unsigned long long)id, d->geo_mode, eu, ep);
+}
+
+static void handle_geo_settings(mw_win_daemon *d, struct out *o,
+                                const mw_json_obj *req, uint64_t id)
+{
+    uint64_t mode;
+    const char *url, *path;
+    void *newdb = NULL, *olddb;
+    int old_mode, old_valid, old_pending;
+    char old_url[MW_GEO_URL_MAX], old_path[MW_GEO_PATH_MAX];
+    mw_geo old_geo;
+    unsigned old_gen;
+    mw_err rc;
+
+    if (!mw_json_uint(req, MW_IPC_F_MODE, &mode) || mode > 2 ||
+        (url = mw_json_str(req, MW_IPC_F_URL)) == NULL ||
+        (path = mw_json_str(req, MW_IPC_F_PATH)) == NULL) {
+        reply_error(o, id, "invalid geo settings");
+        return;
+    }
+    if (strlen(url) >= sizeof d->geo_url_text ||
+        strlen(path) >= sizeof d->geodb_path_text ||
+        daemon_has_control_chars(url) || daemon_has_control_chars(path)) {
+        reply_error(o, id, "invalid geo settings");
+        return;
+    }
+    if (mode == 1 && (strncmp(url, "https://", 8) != 0 ||
+                      !strstr(url, "{ip}"))) {
+        reply_error(o, id, "cannot change geo source");
+        return;
+    }
+    if (mode == 2) {
+        if (!path[0] || !d->ops->geo_db_open) {
+            reply_error(o, id, "cannot change geo source");
+            return;
+        }
+        if (d->ops->geo_db_open(d->ctx, path, &newdb) != MW_OK) {
+            reply_error(o, id, "cannot change geo source");
+            return;
+        }
+    }
+    old_mode = d->geo_mode;
+    old_valid = d->geo_valid;
+    old_pending = d->geo_pending;
+    old_gen = d->geo_gen;
+    old_geo = d->geo;
+    olddb = d->geodb;
+    (void)snprintf(old_url, sizeof old_url, "%s", d->geo_url_text);
+    (void)snprintf(old_path, sizeof old_path, "%s", d->geodb_path_text);
+
+    d->geo_mode = (int)mode;
+    d->geodb = newdb;
+    (void)snprintf(d->geo_url_text, sizeof d->geo_url_text, "%s", url);
+    (void)snprintf(d->geodb_path_text, sizeof d->geodb_path_text, "%s",
+                   path);
+    rc = daemon_persist(d);
+    if (!mw_err_committed(rc)) {
+        d->geo_mode = old_mode;
+        d->geo_valid = old_valid;
+        d->geo_pending = old_pending;
+        d->geo_gen = old_gen;
+        d->geo = old_geo;
+        d->geodb = olddb;
+        (void)snprintf(d->geo_url_text, sizeof d->geo_url_text, "%s",
+                       old_url);
+        (void)snprintf(d->geodb_path_text, sizeof d->geodb_path_text, "%s",
+                       old_path);
+        if (newdb && d->ops->geo_db_close)
+            d->ops->geo_db_close(d->ctx, newdb);
+        reply_error(o, id, "cannot save settings");
+        return;
+    }
+    if (olddb && olddb != newdb && d->ops->geo_db_close)
+        d->ops->geo_db_close(d->ctx, olddb);
+    d->geo_gen++;
+    d->geo_pending = 0;
+    d->geo_valid = 0;
+    memset(&d->geo, 0, sizeof d->geo);
+    daemon_cancel_geo_job(d);
+    daemon_sync_dns_rules(d);
+    daemon_log(d, MW_LOG_INFO, "geo source changed over ipc: %s",
+               mode == 2 ? "offline database" :
+               mode == 1 ? "online endpoint" : "off");
+    reply_ok(o, id);
+    if (mode != 0)
+        daemon_fetch_geo(d);
+}
+
+static void reply_reputation_settings(mw_win_daemon *d, struct out *o,
+                                      uint64_t id)
+{
+    unsigned long long now =
+        (unsigned long long)(d->ops->mono_ms ? d->ops->mono_ms(d->ctx) / 1000
+                                             : 0);
+    unsigned long long age = 0;
+    int current = daemon_reputation_current(d);
+    int running = daemon_reputation_running(d);
+    size_t i;
+
+    if (current && now > d->reputation.at)
+        age = now - d->reputation.at;
+    out_printf(o,
+               "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK "\":1,\""
+               MW_IPC_F_ENABLED "\":%d,\"" MW_IPC_F_COUNT "\":%llu",
+               (unsigned long long)id, d->reputation_enabled,
+               (unsigned long long)d->reputation_count);
+    for (i = 0; i < d->reputation_count; i++) {
+        char eu[MW_REPUTATION_URL_MAX * 2 + 8];
+
+        daemon_json_escape(eu, sizeof eu, d->reputation_urls[i],
+                           strlen(d->reputation_urls[i]));
+        out_printf(o, ",\"" MW_IPC_F_URL_PREFIX "%llu\":\"%s\"",
+                   (unsigned long long)i, eu);
+    }
+    {
+        char ed[MW_REPUTATION_DETAIL_MAX * 2 + 8];
+        char eip[MW_IP_TEXT_MAX * 2 + 8];
+
+        daemon_json_escape(ed, sizeof ed, current ? d->reputation.detail : "",
+                           strlen(current ? d->reputation.detail : ""));
+        daemon_json_escape(eip, sizeof eip, current ? d->reputation.ip : "",
+                           strlen(current ? d->reputation.ip : ""));
+        out_printf(o,
+                   ",\"" MW_IPC_F_RESULT "\":\"%s\",\"" MW_IPC_F_DETAIL
+                   "\":\"%s\",\"" MW_IPC_F_IP "\":\"%s\",\""
+                   MW_IPC_F_CHECKED "\":%d,\"" MW_IPC_F_AGE "\":%llu,\""
+                   MW_IPC_F_AT "\":%llu,\"" MW_IPC_F_RUNNING "\":%d}",
+                   daemon_reputation_name(d), ed, eip, current ? 1 : 0,
+                   current ? age : 0, current ? d->reputation.at : 0,
+                   running ? 1 : 0);
+    }
+}
+
+static void handle_set_reputation(mw_win_daemon *d, struct out *o,
+                                  const mw_json_obj *req, uint64_t id)
+{
+    char urls[MW_REPUTATION_SOURCES_MAX][MW_REPUTATION_URL_MAX];
+    char old_urls[MW_REPUTATION_SOURCES_MAX][MW_REPUTATION_URL_MAX];
+    uint64_t enabled, count, i;
+    int old_enabled = d->reputation_enabled;
+    size_t old_count = d->reputation_count;
+    mw_err rc;
+
+    if (!mw_json_uint(req, MW_IPC_F_ENABLED, &enabled) || enabled > 1 ||
+        !mw_json_uint(req, MW_IPC_F_COUNT, &count) ||
+        count > MW_REPUTATION_SOURCES_MAX || (enabled && count == 0)) {
+        reply_error(o, id, "invalid reputation settings");
+        return;
+    }
+    for (i = 0; i < count; i++) {
+        char key[24];
+        const char *url;
+
+        (void)snprintf(key, sizeof key, MW_IPC_F_URL_PREFIX "%llu",
+                       (unsigned long long)i);
+        url = mw_json_str(req, key);
+        if (!url || !mw_reputation_url_valid(url)) {
+            reply_error(o, id, "invalid reputation source");
+            return;
+        }
+        (void)snprintf(urls[i], sizeof urls[i], "%s", url);
+    }
+    for (i = 0; i < old_count; i++)
+        (void)snprintf(old_urls[i], sizeof old_urls[i], "%s",
+                       d->reputation_urls[i]);
+    for (i = 0; i < count; i++)
+        (void)snprintf(d->reputation_urls[i], sizeof d->reputation_urls[i],
+                       "%s", urls[i]);
+    for (i = count; i < MW_REPUTATION_SOURCES_MAX; i++)
+        d->reputation_urls[i][0] = '\0';
+    d->reputation_count = (size_t)count;
+    d->reputation_enabled = (int)enabled;
+    rc = daemon_persist(d);
+    if (!mw_err_committed(rc)) {
+        d->reputation_enabled = old_enabled;
+        d->reputation_count = old_count;
+        for (i = 0; i < old_count; i++)
+            (void)snprintf(d->reputation_urls[i],
+                           sizeof d->reputation_urls[i], "%s", old_urls[i]);
+        for (i = old_count; i < MW_REPUTATION_SOURCES_MAX; i++)
+            d->reputation_urls[i][0] = '\0';
+        reply_error(o, id, "cannot save settings");
+        return;
+    }
+    d->rep_gen++;
+    d->rep_pending = 0;
+    memset(&d->reputation, 0, sizeof d->reputation);
+    daemon_cancel_reputation_job(d);
+    daemon_sync_dns_rules(d);
+    daemon_log(d, MW_LOG_INFO,
+               "reputation check changed over ipc: enabled=%llu,"
+               " %llu source(s)",
+               (unsigned long long)enabled, (unsigned long long)count);
+    reply_ok(o, id);
+    if (d->reputation_enabled)
+        daemon_fetch_reputation(d);
+}
+
+static void handle_reputation_run(mw_win_daemon *d, struct out *o,
+                                  uint64_t id)
+{
+    if (!d->reputation_enabled || d->reputation_count == 0) {
+        reply_error(o, id, "reputation check is off");
+        return;
+    }
+    if ((d->state.flags & MW_IPSTATE_VALID) == 0) {
+        reply_error(o, id, "no public IP known yet");
+        return;
+    }
+    out_printf(o, "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK
+               "\":1,\"" MW_IPC_F_RESULT "\":\"started\"}",
+               (unsigned long long)id);
+    if (!o->err)
+        daemon_fetch_reputation(d);
+}
+
 static void handle_set_dns(mw_win_daemon *d, struct out *o,
                            const mw_json_obj *req, uint64_t id)
 {
@@ -2342,6 +2704,16 @@ mw_err mw_win_daemon_request(mw_win_daemon *d, const char *peer_sid,
         reply_dns_settings(d, &o, id);
     else if (strcmp(cmd, MW_IPC_CMD_SET_DNS) == 0)
         handle_set_dns(d, &o, &req, id);
+    else if (strcmp(cmd, MW_IPC_CMD_GEO_SETTINGS) == 0)
+        reply_geo_settings(d, &o, id);
+    else if (strcmp(cmd, MW_IPC_CMD_SET_GEO) == 0)
+        handle_geo_settings(d, &o, &req, id);
+    else if (strcmp(cmd, MW_IPC_CMD_REPUTATION_SETTINGS) == 0)
+        reply_reputation_settings(d, &o, id);
+    else if (strcmp(cmd, MW_IPC_CMD_SET_REPUTATION) == 0)
+        handle_set_reputation(d, &o, &req, id);
+    else if (strcmp(cmd, MW_IPC_CMD_REPUTATION_RUN) == 0)
+        handle_reputation_run(d, &o, id);
     else if (strcmp(cmd, MW_IPC_CMD_SUBSCRIBE) == 0) {
         if (!flags || !mw_win_daemon_subscribers_reserve(d, peer_sid)) {
             reply_error_code(&o, id, MW_IPC_CODE_TOO_MANY_SUBSCRIBERS,

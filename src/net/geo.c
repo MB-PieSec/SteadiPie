@@ -392,7 +392,9 @@ static int ip_text_ok(const char *ip)
     return 1;
 }
 
-mw_err mw_geo_fetch(const char *url_template, const char *ip, mw_geo *out)
+static mw_err geo_fetch_impl(const char *url_template, const char *ip,
+                             mw_geo *out, mw_cancel_fn cancelled,
+                             void *cancel_ctx)
 {
     char url[MW_GEO_URL_MAX];
     char body[MW_GEO_BODY_MAX];
@@ -424,8 +426,21 @@ mw_err mw_geo_fetch(const char *url_template, const char *ip, mw_geo *out)
     memcpy(url + prefix, ip, ip_len);
     memcpy(url + prefix + ip_len, at + 4, suffix + 1);
 
-    rc = mw_http_get(url, body, sizeof body, &len);
+    rc = mw_http_get_cancel(url, body, sizeof body, &len, cancelled,
+                            cancel_ctx);
     if (rc != MW_OK)
         return rc;
     return mw_geo_parse(body, len, out);
+}
+
+mw_err mw_geo_fetch(const char *url_template, const char *ip, mw_geo *out)
+{
+    return geo_fetch_impl(url_template, ip, out, NULL, NULL);
+}
+
+mw_err mw_geo_fetch_cancel(const char *url_template, const char *ip,
+                           mw_geo *out, mw_cancel_fn cancelled,
+                           void *cancel_ctx)
+{
+    return geo_fetch_impl(url_template, ip, out, cancelled, cancel_ctx);
 }

@@ -297,7 +297,8 @@ static int ip_text_ok(const char *ip)
 }
 
 static mw_err fetch_one(const char *url_template, const char *ip,
-                        mw_reputation_result *out)
+                        mw_reputation_result *out, mw_cancel_fn cancelled,
+                        void *cancel_ctx)
 {
     char url[MW_REPUTATION_URL_MAX];
     char body[MW_REPUTATION_BODY_MAX];
@@ -319,7 +320,8 @@ static mw_err fetch_one(const char *url_template, const char *ip,
     memcpy(url + prefix, ip, ip_len);
     memcpy(url + prefix + ip_len, at + 4, suffix + 1);
 
-    rc = mw_http_get(url, body, sizeof body, &len);
+    rc = mw_http_get_cancel(url, body, sizeof body, &len, cancelled,
+                            cancel_ctx);
     if (rc != MW_OK)
         return rc;
     rc = mw_reputation_parse(body, len, out);
@@ -328,8 +330,10 @@ static mw_err fetch_one(const char *url_template, const char *ip,
     return rc;
 }
 
-mw_err mw_reputation_check(const char *const *templates, size_t count,
-                           const char *ip, mw_reputation_result *out)
+static mw_err reputation_check_impl(const char *const *templates,
+                                    size_t count, const char *ip,
+                                    mw_reputation_result *out,
+                                    mw_cancel_fn cancelled, void *cancel_ctx)
 {
     mw_reputation_result one;
     mw_err rc = MW_ERR_INVALID, last = MW_ERR_IO;
@@ -349,7 +353,9 @@ mw_err mw_reputation_check(const char *const *templates, size_t count,
     for (i = 0; i < count; i++) {
         int n;
 
-        rc = fetch_one(templates[i], ip, &one);
+        if (cancelled && cancelled(cancel_ctx))
+            return MW_ERR_IO;
+        rc = fetch_one(templates[i], ip, &one, cancelled, cancel_ctx);
         if (rc != MW_OK) {
             last = rc;
             continue;
@@ -371,4 +377,18 @@ mw_err mw_reputation_check(const char *const *templates, size_t count,
         return last;
     out->state = any_flagged ? MW_REPUTATION_FLAGGED : MW_REPUTATION_CLEAN;
     return MW_OK;
+}
+
+mw_err mw_reputation_check(const char *const *templates, size_t count,
+                           const char *ip, mw_reputation_result *out)
+{
+    return reputation_check_impl(templates, count, ip, out, NULL, NULL);
+}
+
+mw_err mw_reputation_check_cancel(const char *const *templates, size_t count,
+                                  const char *ip, mw_reputation_result *out,
+                                  mw_cancel_fn cancelled, void *cancel_ctx)
+{
+    return reputation_check_impl(templates, count, ip, out, cancelled,
+                                 cancel_ctx);
 }

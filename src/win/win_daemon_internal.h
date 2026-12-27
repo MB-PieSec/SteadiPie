@@ -3,8 +3,10 @@
 
 #include <mw/dns.h>
 #include <mw/err.h>
+#include <mw/geo.h>
 #include <mw/gwmon.h>
 #include <mw/ipcheck.h>
+#include <mw/reputation.h>
 #include <mw/tz.h>
 #include <mw/win_daemon.h>
 #include <mw/win_dns.h>
@@ -55,6 +57,17 @@ typedef struct mw_win_daemon_ops {
                               void *user);
     mw_err (*dns_set_allow)(void *ctx, void *dns, const char *const *hosts,
                             size_t count);
+    mw_err (*geo_fetch)(void *ctx, const char *url_template, const char *ip,
+                        mw_geo *out, mw_cancel_fn cancelled,
+                        void *cancel_ctx);
+    mw_err (*geo_db_open)(void *ctx, const char *path, void **out);
+    void (*geo_db_close)(void *ctx, void *db);
+    mw_err (*geo_db_lookup)(void *ctx, void *db, const char *ip,
+                            mw_geo *out);
+    mw_err (*reputation_check)(void *ctx, const char *const *templates,
+                               size_t count, const char *ip,
+                               mw_reputation_result *out,
+                               mw_cancel_fn cancelled, void *cancel_ctx);
     void *ctx;
 } mw_win_daemon_ops;
 

@@ -4,8 +4,10 @@
 #include "win_daemon_internal.h"
 #include <mw/apps.h>
 #include <mw/config.h>
+#include <mw/geo.h>
 #include <mw/history.h>
 #include <mw/daemon_core.h>
+#include <mw/reputation.h>
 #include <mw/fw.h>
 #include <mw/ipc.h>
 #include <mw/ipc_auth.h>
@@ -30,6 +32,8 @@ struct win_unsafe_period {
 };
 
 struct ip_job;
+struct geo_job;
+struct rep_job;
 
 struct mw_win_daemon {
     const mw_win_daemon_ops *ops;
@@ -80,6 +84,24 @@ struct mw_win_daemon {
     size_t endpoint_count;
     int64_t interval_ms;
     int64_t next_check_ms;
+
+    int geo_mode;
+    char geo_url_text[MW_GEO_URL_MAX];
+    char geodb_path_text[MW_GEO_PATH_MAX];
+    void *geodb;
+    mw_geo geo;
+    int geo_valid;
+    unsigned geo_gen;
+    int geo_pending;
+    struct geo_job *geo_job;
+
+    int reputation_enabled;
+    char reputation_urls[MW_REPUTATION_SOURCES_MAX][MW_REPUTATION_URL_MAX];
+    size_t reputation_count;
+    mw_reputation_result reputation;
+    unsigned rep_gen;
+    int rep_pending;
+    struct rep_job *rep_job;
 
     mw_ip_state state;
     unsigned ip_gen;
@@ -146,6 +168,13 @@ void daemon_log(mw_win_daemon *d, mw_log_level level, const char *fmt, ...)
 size_t daemon_json_escape(char *out, size_t cap, const char *in, size_t len);
 int daemon_has_control_chars(const char *s);
 int daemon_endpoint_valid(const char *url);
+int daemon_reputation_current(const mw_win_daemon *d);
+int daemon_reputation_running(const mw_win_daemon *d);
+const char *daemon_reputation_name(const mw_win_daemon *d);
+void daemon_fetch_geo(mw_win_daemon *d);
+void daemon_fetch_reputation(mw_win_daemon *d);
+void daemon_cancel_geo_job(mw_win_daemon *d);
+void daemon_cancel_reputation_job(mw_win_daemon *d);
 mw_err daemon_persist(mw_win_daemon *d);
 void daemon_sync_dns_rules(mw_win_daemon *d);
 void daemon_apply_rules(mw_win_daemon *d);

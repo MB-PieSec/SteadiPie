@@ -18,7 +18,13 @@
  * not group/world writable; it is opened and passed by stable descriptor path.
  * An invalid override fails the request with MW_ERR_IO instead of falling back
  * to the system store. */
+typedef int (*mw_cancel_fn)(void *ctx);
+
 mw_err mw_http_get(const char *url, char *buf, size_t cap, size_t *len);
+/* Same as mw_http_get, but polls cancelled(ctx) from libcurl's progress
+ * callback and aborts with MW_ERR_IO as soon as it returns nonzero. */
+mw_err mw_http_get_cancel(const char *url, char *buf, size_t cap, size_t *len,
+                          mw_cancel_fn cancelled, void *cancel_ctx);
 
 /* POST binary data to an HTTPS URL and return a bounded binary body. Used by
  * DNS-over-HTTPS (M4.5a); TLS, CA override, proxy isolation and mark match
