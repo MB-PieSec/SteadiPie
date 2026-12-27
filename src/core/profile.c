@@ -1,16 +1,11 @@
-#define _POSIX_C_SOURCE 200809L
-
-#include <mw/ipcheck.h>
 #include <mw/atomic_file.h>
-#include <mw/text.h>
+#include <mw/file_io.h>
+#include <mw/ipcheck.h>
 #include <mw/profile.h>
-#include <errno.h>
-#include <fcntl.h>
-#include <limits.h>
+#include <mw/text.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
-#include <unistd.h>
 
 #define MW_PROFILE_FIELDS    6
 #define MW_PROFILE_LINE_MAX  192
@@ -238,34 +233,21 @@ mw_err mw_profiles_format(const mw_profile_set *set, char *out, size_t cap,
 
 mw_err mw_profiles_load(const char *path, mw_profile_set *out)
 {
-    char text[MW_PROFILE_TEXT_MAX + 1];
+    unsigned char *text = NULL;
     size_t len = 0;
-    int fd;
+    mw_err rc;
 
     if (!path || !out)
         return MW_ERR_INVALID;
     out->count = 0;
-
-    fd = open(path, O_RDONLY | O_CLOEXEC);
-    if (fd < 0)
-        return errno == ENOENT ? MW_OK : MW_ERR_IO;
-    while (len < sizeof text) {
-        ssize_t n = read(fd, text + len, sizeof text - len);
-
-        if (n < 0) {
-            if (errno == EINTR)
-                continue;
-            (void)close(fd);
-            return MW_ERR_IO;
-        }
-        if (n == 0)
-            break;
-        len += (size_t)n;
-    }
-    (void)close(fd);
-    if (len > MW_PROFILE_TEXT_MAX)
-        return MW_ERR_RANGE;
-    return mw_profiles_parse(out, text, len);
+    rc = mw_file_read_all(path, &text, &len, MW_PROFILE_TEXT_MAX);
+    if (rc == MW_ERR_NOTFOUND)
+        return MW_OK;
+    if (rc != MW_OK)
+        return rc;
+    rc = mw_profiles_parse(out, (const char *)text, len);
+    free(text);
+    return rc;
 }
 
 mw_err mw_profiles_save(const char *path, const mw_profile_set *set)

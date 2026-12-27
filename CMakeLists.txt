@@ -139,6 +139,7 @@ add_library(mw_common STATIC
     src/common/atomic_file.c
     src/common/priv_linux.c
     src/common/config.c
+    src/common/file_io.c
     src/common/json.c
     src/common/eventlog.c
     src/common/http.c
@@ -149,6 +150,7 @@ add_library(mw_common STATIC
     src/net/netmon_linux.c
     src/net/gwmon.c
     src/net/ipcheck.c
+    src/net/ip_parse.c
     src/net/dnsquery.c
     src/net/dns.c
     src/net/resolvconf.c
@@ -238,8 +240,11 @@ if(WIN32)
         src/common/err.c
         src/common/version.c
         src/common/mem.c
-        src/common/json.c
         src/common/log.c
+        src/common/text.c
+        src/common/json.c
+        src/common/config.c
+        src/common/file_io_win32.c
         src/common/mono.c
         src/common/heartbeat.c
         src/common/atomic_file_win32.c
@@ -247,8 +252,14 @@ if(WIN32)
         src/common/random_win32.c
         src/common/win32_internal.c
         src/common/win_path.c
+        src/core/profile.c
+        src/core/rules.c
+        src/core/apps.c
+        src/core/psl.c
+        src/core/history.c
         src/core/tz.c
         src/daemon/ipc_win32.c
+        src/net/ip_parse.c
         src/net/tz_win32.c
     )
     target_include_directories(mw_win_common PUBLIC
@@ -257,7 +268,7 @@ if(WIN32)
     target_compile_definitions(mw_win_common PUBLIC
         _WIN32_WINNT=0x0A00 WIN32_LEAN_AND_MEAN)
     target_link_libraries(mw_win_common PUBLIC advapi32 mw_win_deps
-        bcrypt shell32 ole32 uuid PRIVATE mw_win_hardening)
+        bcrypt shell32 ole32 uuid ws2_32 PRIVATE mw_win_hardening)
     add_library(mw_win_fw STATIC
         src/common/err.c
         src/fw/fw.c
@@ -317,6 +328,13 @@ if(WIN32)
         target_link_libraries(${MW_PRODUCT_SLUG}-win-test-runtime PRIVATE
             mw_win_common mw_win_hardening)
 
+        add_executable(${MW_PRODUCT_SLUG}-win-test-core
+            tests/test_win_core.c)
+        target_include_directories(${MW_PRODUCT_SLUG}-win-test-core PRIVATE
+            ${CMAKE_SOURCE_DIR}/tests)
+        target_link_libraries(${MW_PRODUCT_SLUG}-win-test-core PRIVATE
+            mw_win_common mw_win_hardening)
+
         add_test(NAME win_wfp_rules
             COMMAND ${MW_PRODUCT_SLUG}-win-test-wfp-rules)
         add_test(NAME win_wfp_backend
@@ -325,10 +343,19 @@ if(WIN32)
             COMMAND ${MW_PRODUCT_SLUG}-win-test-svc)
         add_test(NAME win_runtime
             COMMAND ${MW_PRODUCT_SLUG}-win-test-runtime)
+        add_test(NAME win_core
+            COMMAND ${MW_PRODUCT_SLUG}-win-test-core)
         if(CMAKE_CROSSCOMPILING)
+            set(_mw_win_test_env
+                "WINEDEBUG=-all;WINEDLLOVERRIDES=mscoree,mshtml=")
+            if(MW_MINGW_PREFIX)
+                set(_mw_win_dll_path "Z:${MW_MINGW_PREFIX}/bin")
+                string(REPLACE "/" "\\" _mw_win_dll_path "${_mw_win_dll_path}")
+                list(APPEND _mw_win_test_env "WINEPATH=${_mw_win_dll_path}")
+            endif()
             set_tests_properties(win_wfp_rules win_wfp_backend win_svc
-                win_runtime PROPERTIES
-                ENVIRONMENT "WINEDEBUG=-all;WINEDLLOVERRIDES=mscoree,mshtml="
+                win_runtime win_core PROPERTIES
+                ENVIRONMENT "${_mw_win_test_env}"
                 RESOURCE_LOCK wine)
         endif()
     endif()

@@ -1,49 +1,12 @@
 /* Public IP lookup over user-configured HTTPS endpoints. The response is
- * tiny and treated as hostile. */
+ * tiny and treated as hostile; literal parsing lives in ip_parse.c. */
 #define _POSIX_C_SOURCE 200809L
 
 #include <mw/http.h>
 #include <mw/ipcheck.h>
-#include <arpa/inet.h>
-#include <ctype.h>
 #include <string.h>
 
 #define MW_IPCHECK_BODY_MAX 128
-
-mw_err mw_ip_parse(const char *text, size_t len, mw_public_ip *out)
-{
-    char buf[MW_IP_TEXT_MAX];
-    unsigned char raw[16];
-    int family;
-
-    if (!text || !out)
-        return MW_ERR_INVALID;
-    while (len > 0 && isspace((unsigned char)text[0])) {
-        text++;
-        len--;
-    }
-    while (len > 0 && isspace((unsigned char)text[len - 1]))
-        len--;
-    if (len == 0 || len >= sizeof buf)
-        return MW_ERR_PARSE;
-
-    memcpy(buf, text, len);
-    buf[len] = '\0';
-
-    if (inet_pton(AF_INET, buf, raw) == 1) {
-        family = AF_INET;
-        out->family = MW_IP_V4;
-    } else if (inet_pton(AF_INET6, buf, raw) == 1) {
-        family = AF_INET6;
-        out->family = MW_IP_V6;
-    } else {
-        return MW_ERR_PARSE;
-    }
-
-    if (!inet_ntop(family, raw, out->address, sizeof out->address))
-        return MW_ERR_IO;
-    return MW_OK;
-}
 
 mw_err mw_ipcheck_fetch(const char *const *urls, size_t count,
                         mw_public_ip *out)

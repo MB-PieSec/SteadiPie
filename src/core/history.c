@@ -1,16 +1,12 @@
 /* Encrypted site memory (F6, task M7.1). See include/mw/history.h for the
  * file layout and the unlock model. */
-#define _POSIX_C_SOURCE 200809L
-
 #include <mw/history.h>
 #include <mw/atomic_file.h>
+#include <mw/file_io.h>
 #include <mw/mem.h>
-#include <errno.h>
-#include <fcntl.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
-#include <unistd.h>
 
 #include <sodium.h>
 
@@ -100,44 +96,12 @@ static mw_err write_atomic(const char *path, const unsigned char *data,
  * anything larger than MW_HISTORY_FILE_MAX is MW_ERR_RANGE. */
 static mw_err read_all(const char *path, unsigned char **out, size_t *out_len)
 {
-    unsigned char *buf;
-    size_t cap = MW_HISTORY_FILE_MAX + 1;
-    size_t len = 0;
-    int fd;
+    return mw_file_read_all(path, out, out_len, MW_HISTORY_FILE_MAX);
+}
 
-    *out = NULL;
-    *out_len = 0;
-    fd = open(path, O_RDONLY | O_CLOEXEC);
-    if (fd < 0)
-        return errno == ENOENT ? MW_ERR_NOTFOUND : MW_ERR_IO;
-    buf = mw_calloc(cap, 1);
-    if (!buf) {
-        (void)close(fd);
-        return MW_ERR_NOMEM;
-    }
-    while (len < cap) {
-        ssize_t n = read(fd, buf + len, cap - len);
-
-        if (n < 0) {
-            if (errno == EINTR)
-                continue;
-            free(buf);
-            (void)close(fd);
-            return MW_ERR_IO;
-        }
-        if (n == 0)
-            break;
-        len += (size_t)n;
-    }
-    (void)close(fd);
-    if (len > MW_HISTORY_FILE_MAX) {
-        mw_memzero(buf, cap);
-        free(buf);
-        return MW_ERR_RANGE;
-    }
-    *out = buf;
-    *out_len = len;
-    return MW_OK;
+static int history_sodium_ready(void)
+{
+    return sodium_init() >= 0;
 }
 
 static mw_err derive_key(const char *passphrase, const unsigned char *salt,
@@ -242,10 +206,12 @@ mw_err mw_history_open(mw_history *h, const char *path)
 {
     if (!h || !path || strlen(path) >= sizeof h->path)
         return MW_ERR_INVALID;
+    if (!history_sodium_ready())
+        return MW_ERR_IO;
     memset(h, 0, sizeof *h);
     (void)snprintf(h->path, sizeof h->path, "%s", path);
     h->locked = 1;
-    h->exists = access(path, F_OK) == 0;
+    h->exists = mw_file_exists(path);
     return MW_OK;
 }
 
@@ -256,6 +222,8 @@ mw_err mw_history_create(mw_history *h, const char *passphrase)
 
     if (!h || !passphrase || h->path[0] == '\0')
         return MW_ERR_INVALID;
+    if (!history_sodium_ready())
+        return MW_ERR_IO;
     if (h->locked != 1 || h->exists)
         return MW_ERR_INVALID;
     len = strlen(passphrase);
@@ -293,6 +261,8 @@ mw_err mw_history_unlock(mw_history *h, const char *passphrase)
 
     if (!h || !passphrase || h->locked != 1)
         return MW_ERR_INVALID;
+    if (!history_sodium_ready())
+        return MW_ERR_IO;
     memset(key, 0, sizeof key);
     rc = read_all(h->path, &file, &file_len);
     if (rc != MW_OK)

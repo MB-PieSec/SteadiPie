@@ -1,16 +1,11 @@
-#define _GNU_SOURCE /* O_CLOEXEC, PATH_MAX */
-
 #include <mw/atomic_file.h>
 #include <mw/config.h>
+#include <mw/file_io.h>
 #include <mw/mem.h>
-#include <errno.h>
-#include <fcntl.h>
-#include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
 
 #define MW_CONFIG_MAX_ENTRIES 256
 #define MW_CONFIG_MAX_KEY     128
@@ -89,15 +84,18 @@ mw_err mw_config_load(const char *path, mw_config **out)
     FILE *f;
     mw_config *config;
     mw_err rc = MW_OK;
-    char line[MW_CONFIG_MAX_LINE];
+    char line[MW_CONFIG_MAX_LINE + 1];
 
     if (!path || !out)
         return MW_ERR_INVALID;
     *out = NULL;
 
-    f = fopen(path, "r");
-    if (!f)
-        return errno == ENOENT ? MW_ERR_NOTFOUND : MW_ERR_IO;
+    {
+        mw_err open_rc = mw_file_open_read(path, &f);
+
+        if (open_rc != MW_OK)
+            return open_rc;
+    }
 
     config = mw_calloc(1, sizeof *config);
     if (!config) {

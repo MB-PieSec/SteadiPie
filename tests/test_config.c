@@ -143,6 +143,21 @@ int main(void)
         MW_CHECK_STR(mw_config_get(out, key), val);
         mw_config_free(out);
         out = NULL;
+
+        /* Same maximum line with CRLF endings (Windows text files). */
+        {
+            FILE *fp = fopen(path, "wb");
+
+            MW_CHECK(fp != NULL);
+            if (fp) {
+                MW_CHECK(fprintf(fp, "%s = %s\r\n", key, val) > 0);
+                MW_CHECK(fclose(fp) == 0);
+            }
+        }
+        MW_CHECK(mw_config_load(path, &out) == MW_OK);
+        MW_CHECK_STR(mw_config_get(out, key), val);
+        mw_config_free(out);
+        out = NULL;
     }
 
     /* Failed fsync must not leak the temp fd (BUG-009). */
