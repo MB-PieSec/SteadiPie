@@ -462,8 +462,9 @@ acceptance in WP11b/WP17.
 
 WP11b exceeded one task's safe scope, so it is split into: WP11b-1 profiles,
 rules, apps and appearance; WP11b-2 events/export, unsafe moments and
-local-disarm marker parity; WP11b-3 site history and browser context/
-capabilities; WP11b-4 geo/reputation and leak self-test/diagnostics.
+local-disarm marker parity; WP11b-3 site history/site memory and site
+actions; WP11b-4 browser context/capabilities and geo/reputation; WP11b-5
+leak self-test/diagnostics.
 
 WP11b-1 adds `profiles`/`set-profiles`, `rules`/`set-rules`, `apps`/`set-apps`
 and `appearance-settings`/`set-appearance` over the Windows service IPC.
@@ -499,6 +500,18 @@ later retry, while startup discards a stale marker and applies normal TD4
 policy. Tests cover events tail/export paging, unsafe transition periods,
 marker success/clear-failure retention, firewall clear evidence through the
 mock state file, and stale-marker startup discard.
+
+WP11b-3 adds encrypted site history over Windows IPC (`history-status`,
+`create-history`, `unlock-history`, `lock-history` with hex passphrases,
+`history-sites` paging, `forget-site`, `wipe-history`, `site-mismatches`,
+`site-action`, `site-visit` and `set-browser-mode`). The history file
+(`history.bin`) lives in the private ProgramData directory and starts locked
+at every daemon start; unlocking/create installs the site/domain resolver
+policy and history hook, while locking clears them. Site visits use the
+bundled PSL registrable domain, skip daemon endpoint/DoH/DoT hosts, support
+allow-once/remember/block mismatch actions (block appends a persisted site
+block rule), and reopen the unlocked resolver/history hooks on DNS swaps/IP
+updates. Browser context/status and geo-derived fields remain WP11b-4.
 
 ## Named-pipe IPC, timezone and service (M12.3)
 

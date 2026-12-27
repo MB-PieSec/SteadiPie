@@ -69,6 +69,12 @@ struct fake_state {
     char last_dns_country[8];
     char make_marker_path[1200];
     int make_marker_done;
+    int dns_set_history_calls;
+    int dns_history_unlocked;
+    mw_dns_site_cb dns_history_cb;
+    int dns_set_allow_calls;
+    size_t last_allow_count;
+    char last_allow[MW_DNS_ALLOW_MAX][MW_DNS_HOST_MAX];
     size_t last_exempt_count;
     char last_exempt[MW_DNS_EXEMPT_MAX][MW_DNS_HOST_MAX];
     int dns_apply_fail;
@@ -285,17 +291,20 @@ static mw_err fake_dns_set_rules(void *ctx, void *dns,
     struct fake_state *s = ctx;
 
     (void)dns;
-    if (!s || !rules || !profiles || !ip || !country)
+    if (!s || !profiles || !ip || !country)
         return MW_ERR_INVALID;
     s->dns_set_rules_calls++;
     if (s->make_marker_path[0] && !s->make_marker_done) {
         if (mw_atomic_write(s->make_marker_path, "", 0) == MW_OK)
             s->make_marker_done = 1;
     }
-    s->last_rules = *rules;
+    if (rules)
+        s->last_rules = *rules;
+    else
+        memset(&s->last_rules, 0, sizeof s->last_rules);
     s->last_profiles = *profiles;
     s->last_rules_valid = 1;
-    s->last_dns_rule_count = rules->count;
+    s->last_dns_rule_count = rules ? rules->count : 0;
     s->last_dns_profile_count = profiles->count;
     (void)snprintf(s->last_dns_ip, sizeof s->last_dns_ip, "%s", ip);
     (void)snprintf(s->last_dns_country, sizeof s->last_dns_country, "%s",
@@ -367,22 +376,59 @@ static const char *fake_dns_rules_truth(void *ctx, void *dns,
     struct fake_state *s = ctx;
     size_t i;
 
-    if (!s || !rules || !profiles || !ip || !country)
+    if (!s || !profiles || !ip || !country)
         return "mismatch";
     if (!dns) {
-        for (i = 0; i < rules->count; i++) {
-            if (rules->items[i].match == MW_RULE_SITE ||
-                rules->items[i].match == MW_RULE_DOMAIN)
-                return "mismatch";
+        if (rules) {
+            for (i = 0; i < rules->count; i++) {
+                if (rules->items[i].match == MW_RULE_SITE ||
+                    rules->items[i].match == MW_RULE_DOMAIN)
+                    return "mismatch";
+            }
         }
         return "match";
     }
-    if (!s->last_rules_valid || !rules_equal(&s->last_rules, rules) ||
+    if (!s->last_rules_valid ||
+        !rules_equal(&s->last_rules,
+                     rules ? rules : &(mw_rule_set){ 0 }) ||
         !profiles_equal(&s->last_profiles, profiles) ||
         strcmp(s->last_dns_ip, ip) != 0 ||
         strcmp(s->last_dns_country, country) != 0)
         return "mismatch";
     return "match";
+}
+
+static mw_err fake_dns_set_history(void *ctx, void *dns,
+                                   const mw_history *history,
+                                   mw_dns_site_cb cb, void *user)
+{
+    struct fake_state *s = ctx;
+
+    (void)dns;
+    if (!s)
+        return MW_ERR_INVALID;
+    s->dns_set_history_calls++;
+    s->dns_history_unlocked = history != NULL && cb != NULL;
+    s->dns_history_cb = cb;
+    (void)user;
+    return MW_OK;
+}
+
+static mw_err fake_dns_set_allow(void *ctx, void *dns,
+                                 const char *const *hosts, size_t count)
+{
+    struct fake_state *s = ctx;
+    size_t i;
+
+    (void)dns;
+    if (!s || count > MW_DNS_ALLOW_MAX || (count && !hosts))
+        return MW_ERR_INVALID;
+    s->dns_set_allow_calls++;
+    s->last_allow_count = count;
+    for (i = 0; i < count; i++)
+        (void)snprintf(s->last_allow[i], sizeof s->last_allow[i], "%s",
+                       hosts[i]);
+    return MW_OK;
 }
 
 static const mw_win_daemon_ops fake_ops = {
@@ -405,6 +451,8 @@ static const mw_win_daemon_ops fake_ops = {
     .dns_set_rules = fake_dns_set_rules,
     .dns_set_exempt = fake_dns_set_exempt,
     .dns_rules_truth = fake_dns_rules_truth,
+    .dns_set_history = fake_dns_set_history,
+    .dns_set_allow = fake_dns_set_allow,
 };
 
 static void fake_reset(struct fake_state *s)
@@ -971,6 +1019,7 @@ int main(int argc, char **argv)
     char lock_path[1400];
     char profiles_file[1400], rules_file[1400], apps_file[1400];
     char marker_path[1400], log_path[1400], fw_state_path[1400];
+    char history_file[1400];
     uint64_t nonce = 0;
     struct fake_state fake;
     const char *sid = "S-1-5-21-1-2-3-1000";
@@ -1014,6 +1063,8 @@ int main(int argc, char **argv)
                               sizeof log_path) == MW_OK);
     MW_CHECK(mw_win_path_join(root, "fw-state", fw_state_path,
                               sizeof fw_state_path) == MW_OK);
+    MW_CHECK(mw_win_path_join(root, "history.bin", history_file,
+                              sizeof history_file) == MW_OK);
     delete_file(users_path);
     delete_file(config_path);
     delete_file(journal_path);
@@ -1146,6 +1197,37 @@ int main(int argc, char **argv)
     MW_CHECK(read_int_field(reply, "count", &nv) && nv == 2);
     MW_CHECK(strstr(reply, "site|example.com|profile|home"));
     MW_CHECK(strstr(reply, "cgroup|steadipie.slice/mw-home.scope|block|"));
+    MW_CHECK(request_ok(d,
+                        "{\"id\":178,\"cmd\":\"history-status\"}", sid, 0,
+                        reply, sizeof reply));
+    MW_CHECK(read_int_field(reply, "locked", &nv) && nv == 1);
+    MW_CHECK(read_int_field(reply, "exists", &nv) && nv == 0);
+    MW_CHECK(request_ok(d,
+                        "{\"id\":179,\"cmd\":\"create-history\","
+                        "\"passphrase_hex\":\"70617373776f7264\"}",
+                        sid, 0, reply, sizeof reply));
+    MW_CHECK(request_ok(d,
+                        "{\"id\":180,\"cmd\":\"history-status\"}", sid, 0,
+                        reply, sizeof reply));
+    MW_CHECK(read_int_field(reply, "locked", &nv) && nv == 0);
+    MW_CHECK(read_int_field(reply, "exists", &nv) && nv == 1);
+    MW_CHECK(request_ok(d,
+                        "{\"id\":180,\"cmd\":\"lock-history\"}", sid, 0,
+                        reply, sizeof reply));
+    MW_CHECK(!request_ok(d,
+                         "{\"id\":180,\"cmd\":\"unlock-history\","
+                         "\"passphrase_hex\":\"736563726574\"}",
+                         sid, 0, reply, sizeof reply));
+    MW_CHECK(json_str_eq(reply, "error", "wrong passphrase"));
+    MW_CHECK(request_ok(d,
+                        "{\"id\":180,\"cmd\":\"unlock-history\","
+                        "\"passphrase_hex\":\"70617373776f7264\"}",
+                        sid, 0, reply, sizeof reply));
+    MW_CHECK(!request_ok(d,
+                         "{\"id\":180,\"cmd\":\"create-history\","
+                         "\"passphrase_hex\":\"70617373776f7264\"}",
+                         sid, 0, reply, sizeof reply));
+    MW_CHECK(json_str_eq(reply, "error", "cannot create history"));
     MW_CHECK(request_ok(d, "{\"id\":177,\"cmd\":\"status\"}", sid, 0,
                         reply, sizeof reply));
     MW_CHECK(json_str_eq(reply, "dns_rules_truth", "mismatch"));
@@ -1447,6 +1529,8 @@ int main(int argc, char **argv)
     MW_CHECK(fake.dns_set_exempt_calls >= 1);
     MW_CHECK(fake.last_exempt_count >= 1);
     MW_CHECK(strcmp(fake.last_exempt[0], "example.test") == 0);
+    MW_CHECK(fake.dns_set_history_calls >= 1);
+    MW_CHECK(fake.dns_history_unlocked == 1);
     MW_CHECK(request_ok(d, "{\"id\":44,\"cmd\":\"dns-settings\"}", sid, 0,
                         reply, sizeof reply));
     MW_CHECK(read_int_field(reply, "enabled", &nv) && nv == 1);
@@ -1786,6 +1870,11 @@ int main(int argc, char **argv)
     MW_CHECK(read_int_field(reply, "theme", &nv) && nv == 2);
     MW_CHECK(read_int_field(reply, "accent", &nv) && nv == 3);
     MW_CHECK(read_int_field(reply, "reduce_motion", &nv) && nv == 1);
+    MW_CHECK(request_ok(d,
+                        "{\"id\":195,\"cmd\":\"history-status\"}", sid, 0,
+                        reply, sizeof reply));
+    MW_CHECK(read_int_field(reply, "locked", &nv) && nv == 1);
+    MW_CHECK(read_int_field(reply, "exists", &nv) && nv == 1);
     MW_CHECK(request_ok(d, "{\"id\":93,\"cmd\":\"kill-switch-settings\"}",
                         sid, 0, reply, sizeof reply));
     MW_CHECK(read_int_field(reply, "enabled", &nv) && nv == 1);
@@ -2145,6 +2234,7 @@ int main(int argc, char **argv)
     delete_file(profiles_file);
     delete_file(rules_file);
     delete_file(apps_file);
+    delete_file(history_file);
     fake_reset(&fake);
     ops.ctx = &fake;
     MW_CHECK(mw_win_daemon_open_with_ops(root, NULL, &ops, &d) == MW_OK);
@@ -2194,9 +2284,29 @@ int main(int argc, char **argv)
                             "{\"id\":166,\"cmd\":\"set-rules\","
                             "\"rules\":\"domain|example.org|block|\\n\"}",
                             sid, 0, reply, sizeof reply));
-        MW_CHECK(request_ok(d, "{\"id\":167,\"cmd\":\"status\"}", sid, 0,
+        MW_CHECK(request_ok(d,
+                            "{\"id\":167,\"cmd\":\"create-history\","
+                            "\"passphrase_hex\":\"70617373776f7264\"}",
+                            sid, 0, reply, sizeof reply));
+        MW_CHECK(request_ok(d, "{\"id\":168,\"cmd\":\"history-status\"}",
+                            sid, 0, reply, sizeof reply));
+        MW_CHECK(read_int_field(reply, "locked", &nv) && nv == 0);
+        MW_CHECK(request_ok(d, "{\"id\":169,\"cmd\":\"status\"}", sid, 0,
                             reply, sizeof reply));
         MW_CHECK(json_str_eq(reply, "dns_rules_truth", "mismatch"));
+        MW_CHECK(request_ok(d,
+                            "{\"id\":170,\"cmd\":\"site-visit\","
+                            "\"host\":\"sub.example.com\"}",
+                            sid, 0, reply, sizeof reply));
+        MW_CHECK(read_int_field(reply, "checked", &nv) && nv == 1);
+        MW_CHECK(read_int_field(reply, "blocked", &nv) && nv == 0);
+        MW_CHECK(request_ok(d,
+                            "{\"id\":171,\"cmd\":\"history-sites\","
+                            "\"offset\":0}",
+                            sid, 0, reply, sizeof reply));
+        MW_CHECK(read_int_field(reply, "total", &nv) && nv == 1);
+        MW_CHECK(strstr(reply, "example.com") != NULL);
+        MW_CHECK(strstr(reply, "198.51.100.7") != NULL);
         MW_CHECK(request_ok(d,
                             "{\"id\":168,\"cmd\":\"set-dns\","
                             "\"enabled\":1,\"mode\":0,\"takeover\":0,"
@@ -2231,6 +2341,85 @@ int main(int argc, char **argv)
             MW_CHECK(strcmp(fake.last_dns_ip, "198.51.100.8") == 0);
         }
         MW_CHECK(request_ok(d,
+                            "{\"id\":172,\"cmd\":\"site-visit\","
+                            "\"host\":\"sub.example.com\"}",
+                            sid, 0, reply, sizeof reply));
+        MW_CHECK(read_int_field(reply, "blocked", &nv) && nv == 1);
+        MW_CHECK(json_str_eq(reply, "site", "example.com"));
+        MW_CHECK(json_str_eq(reply, "seen_ip", "198.51.100.7"));
+        MW_CHECK(json_str_eq(reply, "now_ip", "198.51.100.8"));
+        MW_CHECK(request_ok(d,
+                            "{\"id\":173,\"cmd\":\"site-mismatches\"}",
+                            sid, 0, reply, sizeof reply));
+        MW_CHECK(json_str_eq(reply, "site", "example.com"));
+        MW_CHECK(request_ok(d,
+                            "{\"id\":174,\"cmd\":\"site-action\","
+                            "\"site\":\"example.com\",\"mode\":1}",
+                            sid, 0, reply, sizeof reply));
+        MW_CHECK(request_ok(d,
+                            "{\"id\":175,\"cmd\":\"site-visit\","
+                            "\"host\":\"sub.example.com\"}",
+                            sid, 0, reply, sizeof reply));
+        MW_CHECK(read_int_field(reply, "blocked", &nv) && nv == 0);
+        MW_CHECK(request_ok(d,
+                            "{\"id\":176,\"cmd\":\"history-sites\","
+                            "\"offset\":0}",
+                            sid, 0, reply, sizeof reply));
+        MW_CHECK(strstr(reply, "198.51.100.8") != NULL);
+        MW_CHECK(request_ok(d,
+                            "{\"id\":177,\"cmd\":\"site-action\","
+                            "\"site\":\"example.com\",\"mode\":0}",
+                            sid, 0, reply, sizeof reply));
+        fake.ip[11] = '9';
+        fake.mono += 3000;
+        MW_CHECK(wait_status_ip(d, sid, &fake, "198.51.100.9"));
+        MW_CHECK(request_ok(d,
+                            "{\"id\":177,\"cmd\":\"site-visit\","
+                            "\"host\":\"sub.example.com\"}",
+                            sid, 0, reply, sizeof reply));
+        MW_CHECK(read_int_field(reply, "blocked", &nv) && nv == 1);
+        MW_CHECK(request_ok(d,
+                            "{\"id\":177,\"cmd\":\"site-action\","
+                            "\"site\":\"example.com\",\"mode\":0}",
+                            sid, 0, reply, sizeof reply));
+        MW_CHECK(fake.last_allow_count == 1);
+        MW_CHECK(strcmp(fake.last_allow[0], "example.com") == 0);
+        MW_CHECK(request_ok(d,
+                            "{\"id\":177,\"cmd\":\"site-visit\","
+                            "\"host\":\"sub.example.com\"}",
+                            sid, 0, reply, sizeof reply));
+        MW_CHECK(read_int_field(reply, "blocked", &nv) && nv == 0);
+        MW_CHECK(read_int_field(reply, "checked", &nv) && nv == 1);
+        MW_CHECK(request_ok(d,
+                            "{\"id\":177,\"cmd\":\"site-visit\","
+                            "\"host\":\"sub.example.com\"}",
+                            sid, 0, reply, sizeof reply));
+        MW_CHECK(read_int_field(reply, "blocked", &nv) && nv == 1);
+        fake.ip[11] = '6';
+        fake.mono += 3000;
+        MW_CHECK(wait_status_ip(d, sid, &fake, "198.51.100.6"));
+        MW_CHECK(fake.last_allow_count == 0);
+        MW_CHECK(request_ok(d,
+                            "{\"id\":177,\"cmd\":\"site-visit\","
+                            "\"host\":\"sub.example.com\"}",
+                            sid, 0, reply, sizeof reply));
+        MW_CHECK(read_int_field(reply, "blocked", &nv) && nv == 1);
+        MW_CHECK(request_ok(d,
+                            "{\"id\":177,\"cmd\":\"site-action\","
+                            "\"site\":\"example.com\",\"mode\":2}",
+                            sid, 0, reply, sizeof reply));
+        MW_CHECK(request_ok(d, "{\"id\":177,\"cmd\":\"rules\"}", sid, 0,
+                            reply, sizeof reply));
+        MW_CHECK(strstr(reply, "site|example.com|block|") != NULL);
+        MW_CHECK(request_ok(d,
+                            "{\"id\":177,\"cmd\":\"wipe-history\"}",
+                            sid, 0, reply, sizeof reply));
+        MW_CHECK(request_ok(d,
+                            "{\"id\":178,\"cmd\":\"history-sites\","
+                            "\"offset\":0}",
+                            sid, 0, reply, sizeof reply));
+        MW_CHECK(read_int_field(reply, "total", &nv) && nv == 0);
+        MW_CHECK(request_ok(d,
                             "{\"id\":170,\"cmd\":\"set-dns\","
                             "\"enabled\":1,\"mode\":1,\"takeover\":0,"
                             "\"listen\":\"127.0.0.1:53\","
@@ -2247,6 +2436,22 @@ int main(int argc, char **argv)
                             sid, 0, reply, sizeof reply));
         MW_CHECK(exempt_has(&fake, "123.456"));
         MW_CHECK(exempt_has(&fake, "doh.example.test"));
+        MW_CHECK(request_ok(d,
+                            "{\"id\":179,\"cmd\":\"lock-history\"}",
+                            sid, 0, reply, sizeof reply));
+        MW_CHECK(request_ok(d,
+                            "{\"id\":180,\"cmd\":\"history-status\"}",
+                            sid, 0, reply, sizeof reply));
+        MW_CHECK(read_int_field(reply, "locked", &nv) && nv == 1);
+        MW_CHECK(request_ok(d,
+                            "{\"id\":181,\"cmd\":\"site-visit\","
+                            "\"host\":\"sub.example.com\"}",
+                            sid, 0, reply, sizeof reply));
+        MW_CHECK(read_int_field(reply, "checked", &nv) && nv == 0);
+        MW_CHECK(request_ok(d, "{\"id\":182,\"cmd\":\"status\"}", sid, 0,
+                            reply, sizeof reply));
+        MW_CHECK(json_str_eq(reply, "dns_rules_truth", "match"));
+        MW_CHECK(fake.dns_history_unlocked == 0);
         mw_win_daemon_close(d);
         d = NULL;
     }
@@ -2467,9 +2672,11 @@ int main(int argc, char **argv)
     delete_file(profiles_file);
     delete_file(rules_file);
     delete_file(apps_file);
+    delete_file(history_file);
     delete_file(marker_path);
     delete_file(log_path);
     delete_file(fw_state_path);
+    delete_file(history_file);
     remove_dir(root);
     test_service_loop();
     return mw_test_failures ? 1 : 0;

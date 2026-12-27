@@ -9,6 +9,8 @@
 #include <mw/branding.h>
 #include <mw/eventlog.h>
 #include <mw/json.h>
+#include <mw/mem.h>
+#include <mw/psl.h>
 #include <mw/killswitch.h>
 #include <mw/reconnect.h>
 #include <mw/tz_map.h>
@@ -91,6 +93,15 @@ int daemon_cmd_restricted(const char *cmd)
         MW_IPC_CMD_SET_RULES,
         MW_IPC_CMD_SET_APPS,
         MW_IPC_CMD_SET_APPEARANCE,
+        MW_IPC_CMD_SITE_VISIT,
+        MW_IPC_CMD_SET_BROWSER_MODE,
+        MW_IPC_CMD_UNLOCK_HISTORY,
+        MW_IPC_CMD_CREATE_HISTORY,
+        MW_IPC_CMD_LOCK_HISTORY,
+        MW_IPC_CMD_HISTORY_SITES,
+        MW_IPC_CMD_FORGET_SITE,
+        MW_IPC_CMD_WIPE_HISTORY,
+        MW_IPC_CMD_SITE_ACTION,
         MW_IPC_CMD_TZ_SET,
         MW_IPC_CMD_TZ_RESTORE,
         MW_IPC_CMD_TZ_SETTINGS,
@@ -159,6 +170,17 @@ static int cmd_known(const char *cmd)
         MW_IPC_CMD_SET_APPS,
         MW_IPC_CMD_APPEARANCE_SETTINGS,
         MW_IPC_CMD_SET_APPEARANCE,
+        MW_IPC_CMD_HISTORY_STATUS,
+        MW_IPC_CMD_HISTORY_SITES,
+        MW_IPC_CMD_UNLOCK_HISTORY,
+        MW_IPC_CMD_CREATE_HISTORY,
+        MW_IPC_CMD_LOCK_HISTORY,
+        MW_IPC_CMD_FORGET_SITE,
+        MW_IPC_CMD_WIPE_HISTORY,
+        MW_IPC_CMD_SITE_MISMATCHES,
+        MW_IPC_CMD_SITE_VISIT,
+        MW_IPC_CMD_SITE_ACTION,
+        MW_IPC_CMD_SET_BROWSER_MODE,
         MW_IPC_CMD_TZ_STATUS,
         MW_IPC_CMD_TZ_SET,
         MW_IPC_CMD_TZ_RESTORE,
@@ -278,21 +300,25 @@ static void reply_status(mw_win_daemon *d, struct out *o, uint64_t id)
         out_printf(o, ",\"" MW_IPC_F_TZ_TRUTH "\":\"%s\"", tz_truth);
     }
     {
+        const mw_rule_set *active =
+            mw_history_unlocked(&d->history) ? &d->rules : NULL;
         int has_dns_rule = 0;
         size_t ri;
 
-        for (ri = 0; ri < d->rules.count; ri++) {
-            if (d->rules.items[ri].match == MW_RULE_SITE ||
-                d->rules.items[ri].match == MW_RULE_DOMAIN) {
-                has_dns_rule = 1;
-                break;
+        if (active) {
+            for (ri = 0; ri < active->count; ri++) {
+                if (active->items[ri].match == MW_RULE_SITE ||
+                    active->items[ri].match == MW_RULE_DOMAIN) {
+                    has_dns_rule = 1;
+                    break;
+                }
             }
         }
         if (d->dns || has_dns_rule) {
             const char *ip = has_ip ? d->state.ip.address : "";
             const char *drt = d->ops->dns_rules_truth
                                   ? d->ops->dns_rules_truth(
-                                        d->ctx, d->dns, &d->rules,
+                                        d->ctx, d->dns, active,
                                         &d->profiles, ip, "")
                                   : NULL;
 
@@ -1452,6 +1478,533 @@ static void handle_appearance_settings(mw_win_daemon *d, struct out *o,
     reply_ok(o, id);
 }
 
+static int browser_host_ok(const char *in, char *out, size_t cap)
+{
+    size_t len = strlen(in);
+    size_t i;
+    int label_start = 1;
+
+    if (len == 0 || len >= cap)
+        return 0;
+    if (in[len - 1] == '.')
+        len--;
+    if (len == 0 || len > 253)
+        return 0;
+    for (i = 0; i < len; i++) {
+        char ch = in[i];
+
+        if (ch >= 'A' && ch <= 'Z')
+            ch = (char)(ch - 'A' + 'a');
+        if (!((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') ||
+              ch == '-' || ch == '.'))
+            return 0;
+        if (ch == '.') {
+            if (label_start)
+                return 0;
+            label_start = 1;
+        } else if (ch == '-') {
+            if (label_start && i + 1 < len && in[i + 1] != '.')
+                return 0;
+            label_start = 0;
+        } else {
+            label_start = 0;
+        }
+        out[i] = ch;
+    }
+    if (label_start)
+        return 0;
+    out[len] = '\0';
+    return 1;
+}
+
+static int allow_find(const mw_win_daemon *d, const char *site)
+{
+    size_t i;
+
+    for (i = 0; i < d->allow_count; i++) {
+        if (strcmp(d->allow_sites[i], site) == 0)
+            return (int)i;
+    }
+    return -1;
+}
+
+static void allow_clear(mw_win_daemon *d)
+{
+    d->allow_count = 0;
+    memset(d->allow_visits, 0, sizeof d->allow_visits);
+}
+
+static void allow_remove_at(mw_win_daemon *d, size_t index)
+{
+    size_t i;
+
+    if (index >= d->allow_count)
+        return;
+    for (i = index; i + 1 < d->allow_count; i++) {
+        memcpy(d->allow_sites[i], d->allow_sites[i + 1],
+               sizeof d->allow_sites[i]);
+        d->allow_visits[i] = d->allow_visits[i + 1];
+    }
+    d->allow_count--;
+    d->allow_sites[d->allow_count][0] = '\0';
+    d->allow_visits[d->allow_count] = 0;
+}
+
+static void reply_history(mw_win_daemon *d, struct out *o, uint64_t id)
+{
+    out_printf(o, "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK
+               "\":1,\"" MW_IPC_F_LOCKED "\":%d,\"" MW_IPC_F_EXISTS
+               "\":%d,\"" MW_IPC_F_COUNT "\":%llu}",
+               (unsigned long long)id, d->history.locked, d->history.exists,
+               (unsigned long long)mw_history_count(&d->history));
+}
+
+static void reply_mismatch(mw_win_daemon *d, struct out *o, uint64_t id)
+{
+    char site[MW_HISTORY_HOST_MAX * 2 + 8];
+    char sip[MW_HISTORY_IP_MAX * 2 + 8];
+    char nip[MW_HISTORY_IP_MAX * 2 + 8];
+    char sw[sizeof d->mismatch_seen_where * 2 + 8];
+    char nw[sizeof d->mismatch_now_where * 2 + 8];
+    char out[sizeof d->mismatch_outcome * 2 + 8];
+
+    daemon_json_escape(site, sizeof site, d->mismatch_site,
+                       strlen(d->mismatch_site));
+    daemon_json_escape(sip, sizeof sip, d->mismatch_seen_ip,
+                       strlen(d->mismatch_seen_ip));
+    daemon_json_escape(nip, sizeof nip, d->mismatch_now_ip,
+                       strlen(d->mismatch_now_ip));
+    daemon_json_escape(sw, sizeof sw, d->mismatch_seen_where,
+                       strlen(d->mismatch_seen_where));
+    daemon_json_escape(nw, sizeof nw, d->mismatch_now_where,
+                       strlen(d->mismatch_now_where));
+    daemon_json_escape(out, sizeof out, d->mismatch_outcome,
+                       strlen(d->mismatch_outcome));
+    out_printf(o, "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK
+               "\":1,\"" MW_IPC_F_SEQ "\":%llu,\"" MW_IPC_F_SITE
+               "\":\"%s\",\"" MW_IPC_F_SEEN_IP "\":\"%s\",\""
+               MW_IPC_F_SEEN_WHERE "\":\"%s\",\"" MW_IPC_F_NOW_IP
+               "\":\"%s\",\"" MW_IPC_F_NOW_WHERE "\":\"%s\",\""
+               MW_IPC_F_OUTCOME "\":\"%s\"}",
+               (unsigned long long)id, d->mismatch_seq, site, sip, sw, nip,
+               nw, out);
+}
+
+static void reply_sites(mw_win_daemon *d, struct out *o,
+                        const mw_json_obj *req, uint64_t id)
+{
+    char chunk[(MW_JSON_STR_MAX - 2) / 2];
+    char esc[2 * MW_JSON_STR_MAX];
+    uint64_t offset = 0;
+    size_t used = 0, i;
+
+    if (d->history.locked) {
+        reply_error(o, id, "history locked");
+        return;
+    }
+    (void)mw_json_uint(req, MW_IPC_F_OFFSET, &offset);
+    if (offset > d->history.count)
+        offset = d->history.count;
+    for (i = (size_t)offset; i < d->history.count; i++) {
+        char line[MW_HISTORY_HOST_MAX + MW_HISTORY_IP_MAX + 3];
+        int len = snprintf(line, sizeof line, "%s\t%s\n",
+                           d->history.sites[i].host,
+                           d->history.sites[i].ip);
+
+        if (len < 0 || used + (size_t)len + 1 > sizeof chunk)
+            break;
+        memcpy(chunk + used, line, (size_t)len);
+        used += (size_t)len;
+    }
+    chunk[used] = '\0';
+    daemon_json_escape(esc, sizeof esc, chunk, used);
+    out_printf(o, "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK "\":1,\""
+               MW_IPC_F_TOTAL "\":%llu,\"" MW_IPC_F_NEXT "\":%llu,\""
+               MW_IPC_F_CHUNK "\":\"%s\"}",
+               (unsigned long long)id,
+               (unsigned long long)d->history.count,
+               (unsigned long long)i, esc);
+}
+
+static int hex_nibble(char c)
+{
+    if (c >= '0' && c <= '9')
+        return c - '0';
+    if (c >= 'a' && c <= 'f')
+        return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F')
+        return c - 'A' + 10;
+    return -1;
+}
+
+static int decode_passphrase(const char *hex, char *out, size_t cap)
+{
+    size_t len, i;
+
+    if (!out || cap == 0)
+        return 0;
+    mw_memzero(out, cap);
+    if (!hex)
+        return 0;
+    len = strlen(hex);
+    if (len == 0 || len % 2 != 0 || len / 2 >= cap)
+        return 0;
+    for (i = 0; i < len; i += 2) {
+        int hi = hex_nibble(hex[i]);
+        int lo = hex_nibble(hex[i + 1]);
+        int value;
+
+        if (hi < 0 || lo < 0) {
+            mw_memzero(out, cap);
+            return 0;
+        }
+        value = (hi << 4) | lo;
+        if (value < 0x20 || value >= 0x7f) {
+            mw_memzero(out, cap);
+            return 0;
+        }
+        out[i / 2] = (char)value;
+    }
+    out[len / 2] = '\0';
+    return 1;
+}
+
+static void handle_history_pass(mw_win_daemon *d, struct out *o,
+                                const mw_json_obj *req, uint64_t id,
+                                int create)
+{
+    char pass[MW_HISTORY_PASS_MAX + 1];
+    mw_err rc;
+
+    if (!decode_passphrase(mw_json_str(req, MW_IPC_F_PASSPHRASE_HEX), pass,
+                           sizeof pass)) {
+        mw_memzero(pass, sizeof pass);
+        reply_error(o, id, "bad passphrase encoding");
+        return;
+    }
+    rc = create ? mw_history_create(&d->history, pass)
+                : mw_history_unlock(&d->history, pass);
+    mw_memzero(pass, sizeof pass);
+    if (!mw_err_committed(rc)) {
+        daemon_log(d, MW_LOG_WARN, "history: %s failed: %s",
+                   create ? "create" : "unlock", mw_strerror(rc));
+        reply_error(o, id, create ? "cannot create history"
+                                  : "wrong passphrase");
+        return;
+    }
+    if (rc == MW_ERR_DURABILITY)
+        daemon_log(d, MW_LOG_WARN,
+                   "site history saved but durability unconfirmed");
+    d->store_warned = 0;
+    allow_clear(d);
+    daemon_apply_rules(d);
+    daemon_log(d, MW_LOG_INFO, "site history %s over ipc: %llu site(s)",
+               create ? "created" : "unlocked",
+               (unsigned long long)mw_history_count(&d->history));
+    reply_ok(o, id);
+}
+
+static void handle_history_lock(mw_win_daemon *d, struct out *o, uint64_t id)
+{
+    (void)mw_history_lock(&d->history);
+    d->mismatch_site[0] = '\0';
+    (void)snprintf(d->mismatch_outcome, sizeof d->mismatch_outcome, "%s",
+                   "cleared");
+    allow_clear(d);
+    daemon_apply_rules(d);
+    daemon_log(d, MW_LOG_INFO, "site history locked; site checks off");
+    reply_ok(o, id);
+}
+
+static void handle_forget(mw_win_daemon *d, struct out *o,
+                          const mw_json_obj *req, uint64_t id)
+{
+    const char *host = mw_json_str(req, MW_IPC_F_HOST);
+    mw_err rc;
+
+    if (!host) {
+        reply_error(o, id, "cannot forget site");
+        return;
+    }
+    rc = mw_history_forget_save(&d->history, host);
+    if (!mw_err_committed(rc)) {
+        reply_error(o, id, "cannot forget site");
+        return;
+    }
+    if (rc == MW_ERR_DURABILITY)
+        daemon_log(d, MW_LOG_WARN,
+                   "site history saved but durability unconfirmed");
+    if (d->mismatch_site[0] != '\0' &&
+        strcmp(host, d->mismatch_site) == 0) {
+        d->mismatch_site[0] = '\0';
+        (void)snprintf(d->mismatch_outcome, sizeof d->mismatch_outcome, "%s",
+                       "cleared");
+    }
+    daemon_log(d, MW_LOG_INFO, "site history: forgot %s", host);
+    reply_ok(o, id);
+}
+
+static void handle_history_wipe(mw_win_daemon *d, struct out *o, uint64_t id)
+{
+    mw_err rc = mw_history_wipe_save(&d->history);
+
+    if (!mw_err_committed(rc)) {
+        reply_error(o, id, "cannot wipe history");
+        return;
+    }
+    if (rc == MW_ERR_DURABILITY)
+        daemon_log(d, MW_LOG_WARN,
+                   "site history saved but durability unconfirmed");
+    d->mismatch_site[0] = '\0';
+    (void)snprintf(d->mismatch_outcome, sizeof d->mismatch_outcome, "%s",
+                   "cleared");
+    allow_clear(d);
+    daemon_apply_rules(d);
+    daemon_log(d, MW_LOG_WARN, "site history wiped over ipc");
+    reply_ok(o, id);
+}
+
+static int site_key_valid(const char *site)
+{
+    char canonical[MW_HISTORY_HOST_MAX];
+
+    if (!site || site[0] == '\0' || strlen(site) >= sizeof canonical)
+        return 0;
+    return mw_psl_registrable(site, canonical, sizeof canonical) == MW_PSL_OK &&
+           strcmp(canonical, site) == 0;
+}
+
+static int mismatch_is_current(const mw_win_daemon *d)
+{
+    const mw_history_site *seen;
+
+    if (d->mismatch_site[0] == '\0' || d->mismatch_now_ip[0] == '\0' ||
+        (d->state.flags & MW_IPSTATE_VALID) == 0 ||
+        strcmp(d->state.ip.address, d->mismatch_now_ip) != 0)
+        return 0;
+    seen = mw_history_find(&d->history, d->mismatch_site);
+    return seen != NULL && seen->ip[0] != '\0' &&
+           strcmp(seen->ip, d->mismatch_now_ip) != 0;
+}
+
+static void handle_site_visit(mw_win_daemon *d, struct out *o,
+                              const mw_json_obj *req, uint64_t id)
+{
+    const char *host_in = mw_json_str(req, MW_IPC_F_HOST);
+    char host[254];
+    char site[MW_HISTORY_HOST_MAX];
+    const char *now_ip;
+    const mw_history_site *seen;
+    int blocked = 0, checked = 0;
+
+    if (!host_in || !browser_host_ok(host_in, host, sizeof host)) {
+        reply_error(o, id, "bad host");
+        return;
+    }
+    now_ip = (d->state.flags & MW_IPSTATE_VALID) ? d->state.ip.address : "";
+    site[0] = '\0';
+    if (d->browser_mode != 0 && !d->history.locked && now_ip[0] &&
+        mw_psl_registrable(host, site, sizeof site) == MW_PSL_OK &&
+        strlen(site) < MW_HISTORY_HOST_MAX &&
+        !daemon_host_exempt(d, host)) {
+        int allow = allow_find(d, site);
+        int allowed_once = 0;
+
+        checked = 1;
+        if (allow >= 0) {
+            if (d->allow_visits[allow] == 0) {
+                d->allow_visits[allow] = 1;
+                allowed_once = 1;
+            } else {
+                allow_remove_at(d, (size_t)allow);
+                daemon_sync_dns_rules(d);
+            }
+        }
+        if (!allowed_once) {
+            seen = mw_history_find(&d->history, site);
+            if (seen && seen->ip[0] && strcmp(seen->ip, now_ip) != 0) {
+                daemon_on_site(d, site, seen->ip, now_ip);
+                blocked = 1;
+            } else if (!seen) {
+                daemon_on_site(d, site, NULL, now_ip);
+            } else if (strcmp(site, d->mismatch_site) == 0) {
+                d->mismatch_site[0] = '\0';
+                (void)snprintf(d->mismatch_outcome,
+                               sizeof d->mismatch_outcome, "%s", "resolved");
+            }
+        }
+    }
+    {
+        char esite[MW_HISTORY_HOST_MAX * 2 + 8];
+        char esip[MW_HISTORY_IP_MAX * 2 + 8];
+        char enip[MW_HISTORY_IP_MAX * 2 + 8];
+        char esw[sizeof d->mismatch_seen_where * 2 + 8];
+        char enw[sizeof d->mismatch_now_where * 2 + 8];
+
+        daemon_json_escape(esite, sizeof esite,
+                           blocked ? d->mismatch_site : "",
+                           strlen(blocked ? d->mismatch_site : ""));
+        daemon_json_escape(esip, sizeof esip,
+                           blocked ? d->mismatch_seen_ip : "",
+                           strlen(blocked ? d->mismatch_seen_ip : ""));
+        daemon_json_escape(enip, sizeof enip,
+                           blocked ? d->mismatch_now_ip : "",
+                           strlen(blocked ? d->mismatch_now_ip : ""));
+        daemon_json_escape(esw, sizeof esw,
+                           blocked ? d->mismatch_seen_where : "",
+                           strlen(blocked ? d->mismatch_seen_where : ""));
+        daemon_json_escape(enw, sizeof enw,
+                           blocked ? d->mismatch_now_where : "",
+                           strlen(blocked ? d->mismatch_now_where : ""));
+        out_printf(o, "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK
+                   "\":1,\"" MW_IPC_F_BLOCKED "\":%d,\"" MW_IPC_F_CHECKED
+                   "\":%d,\"" MW_IPC_F_SEQ "\":%llu,\"" MW_IPC_F_SITE
+                   "\":\"%s\",\"" MW_IPC_F_SEEN_IP "\":\"%s\",\""
+                   MW_IPC_F_NOW_IP "\":\"%s\",\"" MW_IPC_F_SEEN_WHERE
+                   "\":\"%s\",\"" MW_IPC_F_NOW_WHERE "\":\"%s\"}",
+                   (unsigned long long)id, blocked, checked,
+                   (unsigned long long)d->mismatch_seq, esite, esip, enip,
+                   esw, enw);
+    }
+}
+
+static void handle_site_action(mw_win_daemon *d, struct out *o,
+                               const mw_json_obj *req, uint64_t id)
+{
+    const char *site = mw_json_str(req, MW_IPC_F_SITE);
+    uint64_t mode;
+
+    if (!mw_json_uint(req, MW_IPC_F_MODE, &mode) || mode > 2 ||
+        !site_key_valid(site)) {
+        reply_error(o, id, "invalid site action");
+        return;
+    }
+    if (d->history.locked) {
+        reply_error(o, id, "history locked");
+        return;
+    }
+    if (!mismatch_is_current(d) || strcmp(site, d->mismatch_site) != 0) {
+        const mw_history_site *seen =
+            mode < 2 ? mw_history_find(&d->history, site) : NULL;
+        const char *now_ip =
+            (d->state.flags & MW_IPSTATE_VALID) ? d->state.ip.address : "";
+
+        if (seen && seen->ip[0] && now_ip[0] &&
+            strcmp(seen->ip, now_ip) == 0) {
+            if (d->mismatch_site[0] != '\0' &&
+                strcmp(site, d->mismatch_site) == 0) {
+                d->mismatch_site[0] = '\0';
+                (void)snprintf(d->mismatch_outcome,
+                               sizeof d->mismatch_outcome, "%s", "resolved");
+            }
+            daemon_log(d, MW_LOG_INFO,
+                       "site check: %s already matches current IP"
+                       " (late action ignored)", site);
+            reply_ok(o, id);
+            return;
+        }
+        reply_error(o, id, "no such mismatch");
+        return;
+    }
+    if (mode == 0) {
+        int existing = allow_find(d, site);
+
+        if (existing >= 0) {
+            d->allow_visits[existing] = 0;
+        } else {
+            if (d->allow_count == MW_DNS_ALLOW_MAX) {
+                reply_error(o, id, "too many allowed sites");
+                return;
+            }
+            (void)snprintf(d->allow_sites[d->allow_count],
+                           sizeof d->allow_sites[0], "%s", site);
+            d->allow_visits[d->allow_count] = 0;
+            d->allow_count++;
+        }
+        daemon_log(d, MW_LOG_INFO, "site check: %s allowed once", site);
+    } else if (mode == 1) {
+        mw_err rc;
+
+        if (d->mismatch_now_ip[0] == '\0') {
+            reply_error(o, id, "cannot remember site");
+            return;
+        }
+        rc = mw_history_put_save(&d->history, site, d->mismatch_now_ip);
+        if (!mw_err_committed(rc)) {
+            reply_error(o, id, "cannot remember site");
+            return;
+        }
+        if (rc == MW_ERR_DURABILITY)
+            daemon_log(d, MW_LOG_WARN,
+                       "site history saved but durability unconfirmed");
+        daemon_log(d, MW_LOG_INFO, "site check: %s remembered with %s", site,
+                   d->mismatch_now_ip);
+    } else {
+        mw_rule rule;
+        size_t i;
+
+        memset(&rule, 0, sizeof rule);
+        rule.match = MW_RULE_SITE;
+        (void)snprintf(rule.pattern, sizeof rule.pattern, "%s", site);
+        rule.action = MW_RULE_BLOCK;
+        for (i = 0; i < d->rules.count; i++) {
+            if (d->rules.items[i].match == MW_RULE_SITE &&
+                d->rules.items[i].action == MW_RULE_BLOCK &&
+                strcmp(d->rules.items[i].pattern, site) == 0)
+                break;
+        }
+        if (i == d->rules.count) {
+            mw_err rc;
+
+            if (d->rules.count == MW_RULE_MAX) {
+                reply_error(o, id, "rule list is full");
+                return;
+            }
+            d->rules.items[d->rules.count++] = rule;
+            rc = mw_rules_save(d->rules_path, &d->rules);
+            if (!mw_err_committed(rc)) {
+                d->rules.count--;
+                reply_error(o, id, "cannot save the block rule");
+                return;
+            }
+            if (rc == MW_ERR_DURABILITY)
+                daemon_log(d, MW_LOG_WARN,
+                           "rules saved but durability unconfirmed");
+        }
+        daemon_log(d, MW_LOG_WARN, "site check: %s blocked by a new rule",
+                   site);
+    }
+    (void)snprintf(d->mismatch_outcome, sizeof d->mismatch_outcome, "%s",
+                   mode == 0 ? "allow-once" : mode == 1 ? "remember"
+                                                            : "block");
+    d->mismatch_site[0] = '\0';
+    daemon_apply_rules(d);
+    reply_ok(o, id);
+}
+
+static void handle_set_browser_mode(mw_win_daemon *d, struct out *o,
+                                    const mw_json_obj *req, uint64_t id)
+{
+    uint64_t mode;
+    int old = d->browser_mode;
+    mw_err rc;
+
+    if (!mw_json_uint(req, MW_IPC_F_MODE, &mode) || mode > 3) {
+        reply_error(o, id, "invalid browser mode");
+        return;
+    }
+    d->browser_mode = (int)mode;
+    rc = daemon_persist(d);
+    if (!mw_err_committed(rc)) {
+        d->browser_mode = old;
+        reply_error(o, id, "cannot save settings");
+        return;
+    }
+    daemon_log(d, MW_LOG_INFO, "browser mode changed over ipc: %llu",
+               (unsigned long long)mode);
+    reply_ok(o, id);
+}
+
 static void handle_set_dns(mw_win_daemon *d, struct out *o,
                            const mw_json_obj *req, uint64_t id)
 {
@@ -1599,6 +2152,28 @@ mw_err mw_win_daemon_request(mw_win_daemon *d, const char *peer_sid,
         reply_appearance_settings(d, &o, id);
     else if (strcmp(cmd, MW_IPC_CMD_SET_APPEARANCE) == 0)
         handle_appearance_settings(d, &o, &req, id);
+    else if (strcmp(cmd, MW_IPC_CMD_HISTORY_STATUS) == 0)
+        reply_history(d, &o, id);
+    else if (strcmp(cmd, MW_IPC_CMD_HISTORY_SITES) == 0)
+        reply_sites(d, &o, &req, id);
+    else if (strcmp(cmd, MW_IPC_CMD_UNLOCK_HISTORY) == 0)
+        handle_history_pass(d, &o, &req, id, 0);
+    else if (strcmp(cmd, MW_IPC_CMD_CREATE_HISTORY) == 0)
+        handle_history_pass(d, &o, &req, id, 1);
+    else if (strcmp(cmd, MW_IPC_CMD_LOCK_HISTORY) == 0)
+        handle_history_lock(d, &o, id);
+    else if (strcmp(cmd, MW_IPC_CMD_FORGET_SITE) == 0)
+        handle_forget(d, &o, &req, id);
+    else if (strcmp(cmd, MW_IPC_CMD_WIPE_HISTORY) == 0)
+        handle_history_wipe(d, &o, id);
+    else if (strcmp(cmd, MW_IPC_CMD_SITE_MISMATCHES) == 0)
+        reply_mismatch(d, &o, id);
+    else if (strcmp(cmd, MW_IPC_CMD_SITE_VISIT) == 0)
+        handle_site_visit(d, &o, &req, id);
+    else if (strcmp(cmd, MW_IPC_CMD_SITE_ACTION) == 0)
+        handle_site_action(d, &o, &req, id);
+    else if (strcmp(cmd, MW_IPC_CMD_SET_BROWSER_MODE) == 0)
+        handle_set_browser_mode(d, &o, &req, id);
     else if (strcmp(cmd, MW_IPC_CMD_TZ_STATUS) == 0)
         reply_tz_status(d, &o, id);
     else if (strcmp(cmd, MW_IPC_CMD_TZ_SET) == 0)

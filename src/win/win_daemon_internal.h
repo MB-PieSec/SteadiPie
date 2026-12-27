@@ -50,6 +50,11 @@ typedef struct mw_win_daemon_ops {
                                    const mw_rule_set *rules,
                                    const mw_profile_set *profiles,
                                    const char *ip, const char *country);
+    mw_err (*dns_set_history)(void *ctx, void *dns,
+                              const mw_history *history, mw_dns_site_cb cb,
+                              void *user);
+    mw_err (*dns_set_allow)(void *ctx, void *dns, const char *const *hosts,
+                            size_t count);
     void *ctx;
 } mw_win_daemon_ops;
 

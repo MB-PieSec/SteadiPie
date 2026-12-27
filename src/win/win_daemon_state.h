@@ -4,6 +4,7 @@
 #include "win_daemon_internal.h"
 #include <mw/apps.h>
 #include <mw/config.h>
+#include <mw/history.h>
 #include <mw/daemon_core.h>
 #include <mw/fw.h>
 #include <mw/ipc.h>
@@ -41,10 +42,24 @@ struct mw_win_daemon {
     char profiles_path[MW_WIN_D_CONFIG_MAX];
     char rules_path[MW_WIN_D_CONFIG_MAX];
     char apps_path[MW_WIN_D_CONFIG_MAX];
+    char history_path[MW_WIN_D_CONFIG_MAX];
 
     mw_profile_set profiles;
     mw_rule_set rules;
     mw_app_set apps;
+    mw_history history;
+    unsigned long long mismatch_seq;
+    char mismatch_site[MW_HISTORY_HOST_MAX];
+    char mismatch_seen_ip[MW_HISTORY_IP_MAX];
+    char mismatch_now_ip[MW_HISTORY_IP_MAX];
+    char mismatch_seen_where[128];
+    char mismatch_now_where[128];
+    char mismatch_outcome[24];
+    char allow_sites[MW_DNS_ALLOW_MAX][MW_HISTORY_HOST_MAX];
+    unsigned char allow_visits[MW_DNS_ALLOW_MAX];
+    size_t allow_count;
+    int store_warned;
+    int browser_mode;
     int ui_theme;
     int ui_accent;
     int ui_reduce_motion;
@@ -133,6 +148,9 @@ void daemon_sync_dns_rules(mw_win_daemon *d);
 void daemon_apply_rules(mw_win_daemon *d);
 int daemon_honor_local_disarm(mw_win_daemon *d);
 void daemon_track_unsafe(mw_win_daemon *d);
+void daemon_on_site(void *user, const char *site, const char *seen_ip,
+                    const char *now_ip);
+int daemon_host_exempt(mw_win_daemon *d, const char *host);
 const char *daemon_dns_takeover_state(const mw_win_daemon *d);
 const char *daemon_dns_truth_state(const mw_win_daemon *d);
 mw_err daemon_set_dns(mw_win_daemon *d, int enable, int mode,

@@ -34,6 +34,7 @@
 #define MW_WIN_D_PROFILES_FILE "profiles.conf"
 #define MW_WIN_D_RULES_FILE "rules.conf"
 #define MW_WIN_D_APPS_FILE "apps.conf"
+#define MW_WIN_D_HISTORY_FILE "history.bin"
 #define MW_WIN_D_DEFAULT_INTERVAL_MS 5000
 
 struct ip_job {
@@ -413,6 +414,8 @@ mw_err daemon_persist(mw_win_daemon *d)
     (void)snprintf(nbuf, sizeof nbuf, "%d", d->dns_takeover);
     set_cfg_str(cfg, "dns_takeover", nbuf);
 
+    (void)snprintf(nbuf, sizeof nbuf, "%d", d->browser_mode);
+    set_cfg_str(cfg, "browser_mode", nbuf);
     (void)snprintf(nbuf, sizeof nbuf, "%d", d->ui_theme);
     set_cfg_str(cfg, "ui_theme", nbuf);
     (void)snprintf(nbuf, sizeof nbuf, "%d", d->ui_accent);
@@ -581,6 +584,8 @@ static void load_config(mw_win_daemon *d)
                        "ignoring invalid reconnect command in %s",
                        d->config_path);
     }
+    if (cfg_int(cfg, "browser_mode", 0, 3, &n))
+        d->browser_mode = (int)n;
     if (cfg_int(cfg, "ui_theme", 0, MW_IPC_THEME_MAX, &n))
         d->ui_theme = (int)n;
     if (cfg_int(cfg, "ui_accent", 0, MW_IPC_ACCENT_MAX, &n))
@@ -841,6 +846,67 @@ static int win_url_host(const char *text, char *out, size_t cap)
     return 1;
 }
 
+int daemon_host_exempt(mw_win_daemon *d, const char *host)
+{
+    char h[MW_DNS_HOST_MAX];
+    size_t i;
+
+    if (!d || !host)
+        return 0;
+    for (i = 0; i < d->endpoint_count; i++) {
+        if (win_url_host(d->endpoints[i], h, sizeof h) &&
+            strcmp(host, h) == 0)
+            return 1;
+    }
+    if (d->dns_mode == 1 && win_url_host(d->dns_doh_text, h, sizeof h) &&
+        strcmp(host, h) == 0)
+        return 1;
+    if (d->dns_mode == 2 && win_url_host(d->dns_dot_text, h, sizeof h) &&
+        strcmp(host, h) == 0)
+        return 1;
+    return 0;
+}
+
+void daemon_on_site(void *user, const char *site, const char *seen_ip,
+                    const char *now_ip)
+{
+    mw_win_daemon *d = user;
+
+    if (!d || !site || !now_ip)
+        return;
+    if (!seen_ip) {
+        mw_err rc = mw_history_put_save(&d->history, site, now_ip);
+
+        if (!mw_err_committed(rc)) {
+            if (!d->store_warned) {
+                d->store_warned = 1;
+                daemon_log(d, MW_LOG_WARN,
+                           "site check: cannot remember new sites"
+                           " (history full or unwritable)");
+            }
+        } else if (rc == MW_ERR_DURABILITY) {
+            daemon_log(d, MW_LOG_WARN,
+                       "site history saved but durability unconfirmed");
+        }
+        return;
+    }
+    if (strcmp(site, d->mismatch_site) == 0 &&
+        strcmp(seen_ip, d->mismatch_seen_ip) == 0 &&
+        strcmp(now_ip, d->mismatch_now_ip) == 0)
+        return;
+    d->mismatch_seq++;
+    d->mismatch_outcome[0] = '\0';
+    (void)snprintf(d->mismatch_site, sizeof d->mismatch_site, "%s", site);
+    (void)snprintf(d->mismatch_seen_ip, sizeof d->mismatch_seen_ip, "%s",
+                   seen_ip);
+    (void)snprintf(d->mismatch_now_ip, sizeof d->mismatch_now_ip, "%s",
+                   now_ip);
+    d->mismatch_seen_where[0] = '\0';
+    d->mismatch_now_where[0] = '\0';
+    daemon_log(d, MW_LOG_WARN, "site check: %s blocked (remembered %s, now %s)",
+               site, seen_ip, now_ip);
+}
+
 void daemon_sync_dns_rules(mw_win_daemon *d)
 {
     char hosts[MW_DNS_EXEMPT_MAX][MW_DNS_HOST_MAX];
@@ -852,11 +918,38 @@ void daemon_sync_dns_rules(mw_win_daemon *d)
     if (!d || !d->dns || !d->ops)
         return;
     ip = (d->state.flags & MW_IPSTATE_VALID) ? d->state.ip.address : "";
-    if (d->ops->dns_set_rules) {
-        rc = d->ops->dns_set_rules(d->ctx, d->dns, &d->rules, &d->profiles,
-                                   ip, country);
+    {
+        const mw_rule_set *active =
+            mw_history_unlocked(&d->history) ? &d->rules : NULL;
+
+        if (d->ops->dns_set_rules) {
+            rc = d->ops->dns_set_rules(d->ctx, d->dns, active, &d->profiles,
+                                       ip, country);
+            if (rc != MW_OK)
+                daemon_log(d, MW_LOG_WARN,
+                           "rules: cannot apply resolver rules: %s",
+                           mw_strerror(rc));
+        }
+        if (d->ops->dns_set_history) {
+            rc = d->ops->dns_set_history(
+                d->ctx, d->dns, active ? &d->history : NULL,
+                active ? daemon_on_site : NULL, d);
+            if (rc != MW_OK)
+                daemon_log(d, MW_LOG_WARN,
+                           "site check: cannot set history hook: %s",
+                           mw_strerror(rc));
+        }
+    }
+    if (d->ops->dns_set_allow) {
+        const char *ptrs[MW_DNS_ALLOW_MAX];
+        size_t ai;
+
+        for (ai = 0; ai < d->allow_count; ai++)
+            ptrs[ai] = d->allow_sites[ai];
+        rc = d->ops->dns_set_allow(d->ctx, d->dns, ptrs, d->allow_count);
         if (rc != MW_OK)
-            daemon_log(d, MW_LOG_WARN, "rules: cannot apply resolver rules: %s",
+            daemon_log(d, MW_LOG_WARN,
+                       "site check: cannot set allowed sites: %s",
                        mw_strerror(rc));
     }
     if (!d->ops->dns_set_exempt)
@@ -1358,6 +1451,21 @@ static const char *prod_dns_rules_truth(void *ctx, void *dns,
                               country);
 }
 
+static mw_err prod_dns_set_history(void *ctx, void *dns,
+                                   const mw_history *history,
+                                   mw_dns_site_cb cb, void *user)
+{
+    (void)ctx;
+    return mw_dns_set_history((mw_dns *)dns, history, cb, user);
+}
+
+static mw_err prod_dns_set_allow(void *ctx, void *dns,
+                                 const char *const *hosts, size_t count)
+{
+    (void)ctx;
+    return mw_dns_set_allow((mw_dns *)dns, hosts, count);
+}
+
 static const mw_win_daemon_ops win32_ops = {
     .fw_backend = "wfp",
     .fetch_ip = prod_fetch_ip,
@@ -1378,6 +1486,8 @@ static const mw_win_daemon_ops win32_ops = {
     .dns_set_rules = prod_dns_set_rules,
     .dns_set_exempt = prod_dns_set_exempt,
     .dns_rules_truth = prod_dns_rules_truth,
+    .dns_set_history = prod_dns_set_history,
+    .dns_set_allow = prod_dns_set_allow,
     .ctx = NULL,
 };
 
@@ -1651,6 +1761,10 @@ void daemon_apply_ip_result(mw_win_daemon *d, const char *reason, mw_err rc,
             daemon_event_push(d, body);
         else
             daemon_log(d, MW_LOG_ERROR, "cannot format ip event");
+        /* Allow-once entries are tied to the identity they were granted
+         * under; a new IP must not bypass site checks with a stale entry. */
+        d->allow_count = 0;
+        memset(d->allow_visits, 0, sizeof d->allow_visits);
         daemon_sync_dns_rules(d);
     }
 }
@@ -1731,6 +1845,7 @@ static void free_daemon(mw_win_daemon *d)
 {
     if (!d)
         return;
+    (void)mw_history_lock(&d->history);
     if (d->ip_job) {
         /* Process is exiting; give a just-finished worker a bounded join and
          * otherwise leave its private state to process teardown. */
@@ -1794,12 +1909,15 @@ mw_err mw_win_daemon_open_with_ops(const char *data_dir, mw_eventlog *log,
         mw_win_path_join(data_dir, MW_WIN_D_RULES_FILE, d->rules_path,
                          sizeof d->rules_path) != MW_OK ||
         mw_win_path_join(data_dir, MW_WIN_D_APPS_FILE, d->apps_path,
-                         sizeof d->apps_path) != MW_OK) {
+                         sizeof d->apps_path) != MW_OK ||
+        mw_win_path_join(data_dir, MW_WIN_D_HISTORY_FILE, d->history_path,
+                         sizeof d->history_path) != MW_OK) {
         rc = MW_ERR_RANGE;
         goto fail;
     }
     mw_ipc_auth_init(&d->auth);
     d->interval_ms = MW_WIN_D_DEFAULT_INTERVAL_MS;
+    d->browser_mode = 3;
     d->ui_theme = 1;
     d->tz_revert_on_exit = 1;
     mw_daemon_core_init(&d->core);
@@ -1837,6 +1955,15 @@ mw_err mw_win_daemon_open_with_ops(const char *data_dir, mw_eventlog *log,
         daemon_log(d, MW_LOG_ERROR,
                    "cannot load apps from %s: %s; starting with none",
                    d->apps_path, mw_strerror(rc));
+    }
+    rc = mw_history_open(&d->history, d->history_path);
+    if (rc != MW_OK) {
+        d->history.locked = 1;
+        daemon_log(d, MW_LOG_ERROR, "history: cannot use %s", d->history_path);
+    } else {
+        daemon_log(d, MW_LOG_INFO, "site history at %s: %s", d->history_path,
+                   d->history.exists ? "locked, site checks off"
+                                     : "no file yet; create one from the UI");
     }
 
     /* Restore a crash-left DNS journal before opening anything new. */
