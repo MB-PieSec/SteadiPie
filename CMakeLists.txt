@@ -364,6 +364,16 @@ if(WIN32)
     target_link_libraries(${MW_PRODUCT_SLUG}-win-run PRIVATE
         mw_win_common mw_win_hardening)
 
+    # Windows global panic hotkey helper (WP16): RegisterHotKey + message loop.
+    add_executable(${MW_PRODUCT_SLUG}-win-hotkey src/hotkey/win_main.c)
+    target_include_directories(${MW_PRODUCT_SLUG}-win-hotkey PRIVATE
+        ${CMAKE_BINARY_DIR}/include
+        ${CMAKE_SOURCE_DIR}/include)
+    target_compile_definitions(${MW_PRODUCT_SLUG}-win-hotkey PRIVATE
+        _WIN32_WINNT=0x0A00 WIN32_LEAN_AND_MEAN)
+    target_link_libraries(${MW_PRODUCT_SLUG}-win-hotkey PRIVATE
+        mw_win_common mw_win_hardening user32)
+
     # Windows browser extension bundle and native-host manifests.
     foreach(_ext_dir ${CMAKE_BINARY_DIR} ${CMAKE_SOURCE_DIR})
         foreach(_browser chromium firefox)
@@ -506,7 +516,8 @@ if(WIN32)
         ${CMAKE_SOURCE_DIR}/include)
     target_link_libraries(${MW_PRODUCT_SLUG}-win PRIVATE mw_win_common
         mw_win_fw mw_win_hardening cui::cui)
-    add_dependencies(${MW_PRODUCT_SLUG}-win ${MW_PRODUCT_SLUG}-win-run)
+    add_dependencies(${MW_PRODUCT_SLUG}-win ${MW_PRODUCT_SLUG}-win-run
+        ${MW_PRODUCT_SLUG}-win-hotkey)
 
     if(BUILD_TESTING)
         add_executable(${MW_PRODUCT_SLUG}-win-test-wfp-rules
@@ -655,6 +666,19 @@ if(WIN32)
             ${MW_PRODUCT_SLUG}-win-run)
         add_test(NAME win_launcher
             COMMAND ${MW_PRODUCT_SLUG}-win-test-launcher)
+
+        add_executable(${MW_PRODUCT_SLUG}-win-test-hotkey
+            tests/test_win_hotkey.c)
+        target_include_directories(${MW_PRODUCT_SLUG}-win-test-hotkey
+            PRIVATE ${CMAKE_SOURCE_DIR}/tests)
+        target_compile_definitions(${MW_PRODUCT_SLUG}-win-test-hotkey PRIVATE
+            _WIN32_WINNT=0x0A00 WIN32_LEAN_AND_MEAN)
+        target_link_libraries(${MW_PRODUCT_SLUG}-win-test-hotkey PRIVATE
+            mw_win_common mw_win_hardening user32)
+        add_dependencies(${MW_PRODUCT_SLUG}-win-test-hotkey
+            ${MW_PRODUCT_SLUG}-win-hotkey)
+        add_test(NAME win_hotkey
+            COMMAND ${MW_PRODUCT_SLUG}-win-test-hotkey)
         add_test(NAME win_net
             COMMAND ${MW_PRODUCT_SLUG}-win-test-net)
         add_test(NAME win_ipc
@@ -714,7 +738,7 @@ if(WIN32)
                 win_wfp_rules win_wfp_backend win_daemon win_svc win_runtime
                 win_core win_diagnostics win_ui win_native_host win_http
                 win_net win_ipc win_service win_dns win_dns_takeover
-                win_svc_dns_restore win_launcher)
+                win_svc_dns_restore win_launcher win_hotkey)
             if(TEST win_ui_screens)
                 list(APPEND _mw_win_wine_tests win_ui_screens)
             endif()

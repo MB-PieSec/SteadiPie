@@ -770,8 +770,9 @@ public IP. It does not change the IP; it aligns everything around it.
   tests worker threads/process helpers/export paths, but real Windows UI
   behavior, UAC prompt flow, tray/single-instance/autostart interaction with
   Explorer (WP13 implements the mechanics), real browser discovery and WFP
-  app-id enforcement (WP15 logic is Wine-tested), hotkey helper (WP16), and
-  installer/signing (WP17) remain for their tasks and real-VM checks. WP13
+  app-id enforcement (WP15 logic is Wine-tested), real Windows hotkey delivery
+  and conflict reporting (WP16 logic is Wine-tested), and installer/signing
+  (WP17) remain for their tasks and real-VM checks. WP13
   adds a per-session named mutex and
   activation event (`Local\<slug>-ui-*`), a native tray icon with
   `TaskbarCreated` recovery, HKCU Run autostart (`<slug>` value with quoted
@@ -807,6 +808,19 @@ public IP. It does not change the IP; it aligns everything around it.
   behavior, and UAC/Job Object interactions on the target OS were not run
   natively; Wine covers launcher exit codes/quoting/environment, fake browser
   argv/prefs/private dirs, rule parsing and the mock WFP policy path.
+- Windows global panic hotkey (WP16): `steadipie-win-hotkey.exe` runs as the
+  normal user in an interactive desktop session and registers one combo via
+  `RegisterHotKey(NULL, ..., MOD_NOREPEAT, ...)`; it has no window or shell,
+  and on `WM_HOTKEY` sends only the fixed panic JSON request (id 38) over the
+  named pipe. At least one modifier is required and parser inputs are bounded;
+  a second program owning the combo fails registration loudly. Ctrl+C/Break
+  posts `WM_QUIT` and unregisters; Settings starts/stops the helper through
+  `ui_process_start` with `CREATE_NO_WINDOW` so no console window appears.
+  What this does not cover: real interactive Windows hotkey delivery/conflict
+  semantics and injected `WM_HOTKEY` behavior were not run natively (Wine
+  tests parser, message loop, conflict and fake service request); the helper
+  is not autostarted and a conflict is only visible in helper stderr (start it
+  manually from a terminal to see the reason).
 - Windows IPC, timezone and service (M12.3): the named pipe uses a protected
   DACL (System/Administrators full control, interactive users read/write),
   rejects remote clients and is first-instance only, so another process

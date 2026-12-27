@@ -58,3 +58,49 @@ It prints `panic sent: all traffic blocked until you resume` on success.
   block it.
 - Panic still needs the kill switch enabled in the daemon, exactly like
   the Panic button; otherwise the daemon refuses and the helper says so.
+
+
+## Windows helper (`steadipie-win-hotkey.exe`, WP16)
+
+The Windows build uses **Ctrl+Alt+P** as the default global panic shortcut
+(the Settings screen shows and starts this combo). The helper is
+`steadipie-win-hotkey.exe`:
+
+```
+steadipie-win-hotkey.exe [--socket PATH] [--combo TEXT]
+```
+
+- `--combo` accepts modifiers plus one key; modifiers are `Ctrl`/`Control`,
+  `Alt`, `Shift` and `Win`/`Windows`/`Super` (at least one is required). Keys
+  are `A`-`Z`, `0`-`9`, `F1`-`F24`, `Escape`/`Esc`, `Space`, `Tab`,
+  `Enter`/`Return`, `Backspace`, `Delete`/`Del`, `Insert`/`Ins`, `Home`,
+  `End`, `PageUp`/`PgUp`, `PageDown`/`PgDn`, arrow names (`Up`, `Down`,
+  `Left`, `Right`/`Arrow*`), `Pause`, `PrintScreen`/`PrtSc`, `CapsLock`, and
+  common punctuation names (`Minus`, `Plus`/`Equal`, `Comma`, `Period`,
+  `Slash`, `Backslash`, `Semicolon`, `Quote`, `Backtick`, `LeftBracket`,
+  `RightBracket`). Invalid combos exit 2.
+- It registers the combo with `RegisterHotKey(NULL, ..., mods | MOD_NOREPEAT,
+  vk)` on the thread message queue. `MOD_NOREPEAT` gives one panic request per
+  physical press (no auto-repeat spam). If another program already owns the
+  combo, `RegisterHotKey` fails and the helper reports the combo as taken and
+  exits 1.
+- On `WM_HOTKEY` it sends the same `panic` command as the UI button over the
+  service named pipe (request id 38), printing whether panic was sent,
+  refused (kill switch off), or the service was unreachable. `--help` exits 0;
+  unknown options or missing values exit 2. Ctrl+C/Ctrl+Break posts `WM_QUIT`,
+  unregisters the hotkey and exits 0.
+- Settings → Kill switch → **Global panic shortcut** starts/stops the sibling
+  `steadipie-win-hotkey.exe` through `ui_process_start`/`ui_process_terminate`
+  (no shell; `CREATE_NO_WINDOW` so the helper does not open a console window
+  while running). The helper runs as the normal user and keeps running after
+  the UI closes; Stop terminates it and releases the hotkey.
+- Windows has no X11/Wayland path; the helper uses the Win32 hotkey API and
+  works only in an interactive desktop session. If the helper exits because
+  of a conflict, run `steadipie-win-hotkey.exe --combo Ctrl+Alt+P` from a
+  terminal to see the exact stderr message or choose a different combo.
+
+Tests: `win_hotkey` under Wine covers combo parsing/invalid combos, CLI
+errors, helper registration and conflict (second helper exits nonzero),
+`WM_HOTKEY` -> fake named-pipe `panic` request, and `WM_QUIT` clean shutdown.
+Real Windows interactive hotkey delivery/conflict behavior and Settings Start/
+Stop with a real session remain VM checks.

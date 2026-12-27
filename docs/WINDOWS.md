@@ -646,8 +646,8 @@ replaced by `src/ui/win32_desktop.c`:
   resolution uses `GetModuleFileNameW` and `.exe` naming.
 - **Apps/Browser launch** use `CreateProcessW` with an argv-to-Windows command
   line builder; process polling/termination uses process handles. WP15 adds the
-  sibling `steadipie-win-run.exe` launcher and hardened browser logic; the
-  hotkey helper starts in **WP16**.
+  sibling `steadipie-win-run.exe` launcher and hardened browser logic; WP16
+  adds the global panic hotkey helper (`steadipie-win-hotkey.exe`).
 - **Health** runs `diagnostics_win32` in an action thread and builds the
   shared redacted bundle; all page strings that referenced Linux command names
   have Windows wording (`steadipie-win-svc.exe`, `steadipie-win-fw.exe`,
@@ -776,13 +776,48 @@ propagation, private browser dirs/prefs, and Firefox/Chromium arguments.
 for rules/apps; `win_daemon` verifies a Windows-path rule applies through the
 mock backend and `app_rules_truth=match`; `win_wfp_rules` covers
 `mw_wfp_plan_user_apps()` block/direct mapping and rejects malformed paths.
-Full Windows CTest passes 22/22 under Wine (including `win_launcher`).
+Full Windows CTest passes 22/22 under Wine (including `win_launcher`; now
+23/23 with WP16 `win_hotkey`).
 
 Real Windows VM acceptance still needed: actual WFP app-id filters and live
 truth extraction, real browser discovery/launch and ACL inspection, and
 Job Object behavior on the target OS. Wine covers all launcher logic and fake
 browser paths only; actual Windows zone mapping for every locale and real
 browser profile writing are first-run checks.
+
+## Windows global panic hotkey helper (WP16)
+
+`src/hotkey/win_main.c` builds as `steadipie-win-hotkey.exe` and implements
+the Windows Global panic shortcut (default **Ctrl+Alt+P**; Settings shows and
+starts it):
+
+- `--combo TEXT` parses one or more modifiers (`Ctrl`/`Control`, `Alt`,
+  `Shift`, `Win`/`Windows`/`Super`) plus a key (`A`-`Z`, `0`-`9`,
+  `F1`-`F24`, Escape, Space, Tab, Enter, Backspace, Delete, Insert, Home, End,
+  PageUp/PageDown, arrows, Pause, PrintScreen, CapsLock, and common
+  punctuation names). Modifier-only/unknown combos exit 2; at least one
+  modifier is required. `--help` exits 0.
+- `RegisterHotKey(NULL, ID, mods | MOD_NOREPEAT, vk)` registers on a
+  thread message queue; `MOD_NOREPEAT` suppresses key-repeat spam. A combo
+  already owned by another program reports `already taken` and exits 1.
+- The `GetMessageW` loop handles `WM_HOTKEY` by sending the daemon/service
+  `panic` command (id 38) over the named pipe and printing sent/refused/
+  unreachable; Ctrl+C/Ctrl+Break posts `WM_QUIT`, unregisters and exits 0.
+- Settings starts/stops the sibling `steadipie-win-hotkey.exe` through
+  `ui_process_start`/`ui_process_terminate`; `ui_process_start` now uses
+  `CREATE_NO_WINDOW` so the helper (and launcher helpers) do not open a
+  console window when started from the GUI.
+
+Tests: `win_hotkey` includes the helper source for parser tests and drives the
+real helper executable under Wine against a fake named-pipe service: CLI
+errors, registration, a second helper on the same combo failing conflict,
+`PostThreadMessageW(WM_HOTKEY)` causing one panic request, and `WM_QUIT`
+graceful exit. Full Windows CTest passes 23/23 under Wine.
+
+Real Windows interactive hotkey delivery, cross-process conflict reporting
+and Settings Start/Stop UI behavior still need a real-VM interactive desktop
+check; Wine covers logic, message loop and fake-pipe panic only. The helper
+is not autostarted; the user starts it from Settings or manually.
 
 ## Cross-build from Linux (MinGW-w64)
 
@@ -816,9 +851,9 @@ ctest --test-dir build-win --output-on-failure
 
 `ctest` runs the Windows tests under Wine (`win_wfp_rules`,
 `win_wfp_backend`, `win_daemon`, `win_svc`, `win_runtime`, `win_core`,
-`win_diagnostics`, `win_ui`, `win_native_host`, `win_launcher`, `win_net`,
-`win_ipc`, `win_service`, `win_dns`, `win_dns_takeover`, `win_http`,
-`win_svc_dns_restore`; plus `win_ui_screens` when host Python and
+`win_diagnostics`, `win_ui`, `win_native_host`, `win_launcher`, `win_hotkey`,
+`win_net`, `win_ipc`, `win_service`, `win_dns`, `win_dns_takeover`,
+`win_http`, `win_svc_dns_restore`; plus `win_ui_screens` when host Python and
 `win_extension_*` when host Node are available). On the
 Linux cross-build, `win_http` additionally needs host `python3` and `openssl`
 (used to generate the temporary CA/cert and run the loopback HTTPS server);
@@ -832,14 +867,16 @@ console window), `build-win/steadipie-win-fw.exe` (console firewall tool),
 `build-win/steadipie-win-svc.exe` (service host/manager),
 `build-win/steadipie-win-native-host.exe` (browser native messaging host;
 `--register`/`--unregister`), `build-win/steadipie-win-run.exe` (Tier-2
-launcher and hardened browser),
+launcher and hardened browser), `build-win/steadipie-win-hotkey.exe` (global
+panic shortcut helper),
 `build-win/steadipie-win-test-wfp-rules.exe` (text-only render/parse),
 `build-win/steadipie-win-test-wfp-backend.exe` (WFP backend link/read-only smoke),
 and the portable/runtime Windows tests (`steadipie-win-test-svc.exe`,
 `steadipie-win-test-runtime.exe`, `steadipie-win-test-core.exe`,
 `steadipie-win-test-diagnostics.exe`, `steadipie-win-test-ui.exe`,
 `steadipie-win-test-native-host.exe`,
-`steadipie-win-test-launcher.exe`, `steadipie-win-test-http.exe`,
+`steadipie-win-test-launcher.exe`, `steadipie-win-test-hotkey.exe`,
+`steadipie-win-test-http.exe`,
 `steadipie-win-test-net.exe`,
 `steadipie-win-test-ipc.exe`, `steadipie-win-test-service.exe`,
 `steadipie-win-test-dns.exe`, `steadipie-win-test-dns-takeover.exe`,
@@ -885,8 +922,8 @@ native app build.
   resources/AppUserModelID) is implemented in **WP13**. Native messaging
   host/registration is implemented in **WP14**. Windows launcher/hardened
   browser and WFP app-id rule mapping are implemented in **WP15** (below);
-  hotkey helper is **WP16**; installer/signing is **WP17**;
-  CI/release/site/docs are **WP18**.
+  global panic hotkey helper is implemented in **WP16** (below);
+  installer/signing is **WP17**; CI/release/site/docs are **WP18**.
 - WFP translation and WFP app-id live truth are compile-checked and portable
   plan-verified only; run them under `--dev-revert-after` on real Windows
   before relying on them.

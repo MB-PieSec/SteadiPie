@@ -340,8 +340,11 @@ int ui_process_start(const char *const *argv, int *pid_out)
     memset(&si, 0, sizeof si);
     memset(&pi, 0, sizeof pi);
     si.cb = sizeof si;
-    if (!CreateProcessW(wexe, wcmd, NULL, NULL, FALSE, 0, NULL, NULL, &si,
-                        &pi))
+    /* The UI is a GUI process: launched helpers/launchers are console
+     * binaries, so suppress their console windows (the hotkey helper runs
+     * until Stop; the launcher hosts the user's app). */
+    if (!CreateProcessW(wexe, wcmd, NULL, NULL, FALSE, CREATE_NO_WINDOW,
+                        NULL, NULL, &si, &pi))
         goto done;
     pid = GetProcessId(pi.hProcess);
     if (pid_out) {
