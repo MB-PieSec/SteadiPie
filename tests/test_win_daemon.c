@@ -1319,6 +1319,43 @@ int main(int argc, char **argv)
         MW_CHECK(evlen > 0 && strstr(ev, "\"event\":\"ip-changed\"") != NULL);
         MW_CHECK(strstr(ev, "198.51.100.7") != NULL);
     }
+    MW_CHECK(request_ok(d,
+                        "{\"id\":183,\"cmd\":\"browser-context\","
+                        "\"host\":\"example.com\"}",
+                        sid, 0, reply, sizeof reply));
+    MW_CHECK(json_str_eq(reply, "profile", "home"));
+    MW_CHECK(json_str_eq(reply, "locale", "en_US.UTF-8"));
+    MW_CHECK(json_str_eq(reply, "tz", ""));
+    MW_CHECK(read_int_field(reply, "mode", &nv) && nv == 3);
+    MW_CHECK(read_int_field(reply, "seed", &nv) && nv != 0);
+    MW_CHECK(!request_ok(d,
+                         "{\"id\":184,\"cmd\":\"browser-context\","
+                         "\"host\":\"bad host\"}",
+                         sid, 0, reply, sizeof reply));
+    MW_CHECK(request_ok(d,
+                        "{\"id\":185,\"cmd\":\"browser-status\"}",
+                        sid, 0, reply, sizeof reply));
+    MW_CHECK(read_int_field(reply, "contexts", &nv) && nv == 1);
+    MW_CHECK(read_int_field(reply, "visits", &nv) && nv == 0);
+    MW_CHECK(read_int_field(reply, "mode", &nv) && nv == 3);
+    MW_CHECK(json_str_eq(reply, "ip", "198.51.100.7"));
+    MW_CHECK(!request_ok(d,
+                         "{\"id\":186,\"cmd\":\"set-browser-mode\","
+                         "\"mode\":9}",
+                         sid, 0, reply, sizeof reply));
+    MW_CHECK(request_ok(d,
+                        "{\"id\":187,\"cmd\":\"set-browser-mode\","
+                        "\"mode\":0}",
+                        sid, 0, reply, sizeof reply));
+    MW_CHECK(request_ok(d,
+                        "{\"id\":188,\"cmd\":\"site-visit\","
+                        "\"host\":\"example.com\"}",
+                        sid, 0, reply, sizeof reply));
+    MW_CHECK(read_int_field(reply, "checked", &nv) && nv == 0);
+    MW_CHECK(request_ok(d,
+                        "{\"id\":189,\"cmd\":\"set-browser-mode\","
+                        "\"mode\":3}",
+                        sid, 0, reply, sizeof reply));
 
     /* A stale in-flight IP check is dropped after endpoint settings change;
      * the new endpoint is checked immediately. */

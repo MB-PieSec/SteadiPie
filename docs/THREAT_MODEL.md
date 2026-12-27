@@ -749,8 +749,9 @@ public IP. It does not change the IP; it aligns everything around it.
   rules until WP15); WP11b-2 also adds event log/export and unsafe-period
   tracking; WP11b-3 adds encrypted site history, mismatch/action IPC and
   resolver history hooks (locked until unlocked/created, passphrases hex-only
-  and wiped, hostnames only); browser data/geo/reputation and leak self-test/
-  diagnostics remain WP11b-4..WP11b-5; an Administrator fallback
+  and wiped, hostnames only); browser context/status is implemented in
+  WP11b-4; geo/reputation and leak self-test/diagnostics remain WP11b-5..
+  WP11b-6; an Administrator fallback
   while `users.conf` is absent is broader than a strict per-user allowlist
   until WP17 populates it.
 - Windows IPC, timezone and service (M12.3): the named pipe uses a protected

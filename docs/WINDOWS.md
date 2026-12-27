@@ -463,8 +463,8 @@ acceptance in WP11b/WP17.
 WP11b exceeded one task's safe scope, so it is split into: WP11b-1 profiles,
 rules, apps and appearance; WP11b-2 events/export, unsafe moments and
 local-disarm marker parity; WP11b-3 site history/site memory and site
-actions; WP11b-4 browser context/capabilities and geo/reputation; WP11b-5
-leak self-test/diagnostics.
+actions; WP11b-4 browser context/status/capabilities; WP11b-5 geo derivation/
+settings and reputation; WP11b-6 leak self-test/diagnostics.
 
 WP11b-1 adds `profiles`/`set-profiles`, `rules`/`set-rules`, `apps`/`set-apps`
 and `appearance-settings`/`set-appearance` over the Windows service IPC.
@@ -511,7 +511,14 @@ policy and history hook, while locking clears them. Site visits use the
 bundled PSL registrable domain, skip daemon endpoint/DoH/DoT hosts, support
 allow-once/remember/block mismatch actions (block appends a persisted site
 block rule), and reopen the unlocked resolver/history hooks on DNS swaps/IP
-updates. Browser context/status and geo-derived fields remain WP11b-4.
+updates. WP11b-4 adds `browser-context` (rule-matched/fallback profile, custom timezone
+mapped to IANA for the browser, locale, stable per-profile/IP seed, browser
+mode), `browser-status` (mode, extension counters/last-seen, current IP/family/
+tunnel, profile/tz/locale snapshot; geo-derived country/region/city/timezone/
+coords remain empty until WP11b-5), and site-visit/browser-context activity
+counters. `set-browser-mode` persistence and browser-mode gating were added
+in WP11b-3; WP11b-4 adds their tests. Geo derivation/settings and reputation
+follow in WP11b-5.
 
 ## Named-pipe IPC, timezone and service (M12.3)
 
@@ -658,13 +665,13 @@ native app build.
 
 ## What is deliberately not there yet
 
-- The WP11a/WP11b-1/WP11b-2 daemon covers protection/state IPC (IP monitor,
+- The WP11a/WP11b-1..WP11b-4 daemon covers protection/state IPC (IP monitor,
   kill switch, DNS takeover, timezone, reconnect, pause/resume/panic, service
-  stop), profiles, rules, apps, appearance, event log/export, unsafe periods
-  and local-disarm marker parity. Site history, browser data, geo/reputation,
-  leak self-test and diagnostics remain WP11b-3..WP11b-4; the full framed UI
-  remains WP12. The standalone `steadipie-win-fw.exe` tool is still available
-  for local WFP dry-run/recovery.
+  stop), profiles, rules, apps, appearance, event log/export, unsafe periods,
+  local-disarm marker parity, site history/site memory and browser context/
+  status. Geo/reputation, leak self-test and diagnostics remain WP11b-5..
+  WP11b-6; the full framed UI remains WP12. The standalone
+  `steadipie-win-fw.exe` tool is still available for local WFP dry-run/recovery.
 - No Windows UI beyond the service/timezone window; the full framed UI
   stays Linux-only until WP12.
 - WFP translation is compile-checked only on this Linux host; run it under

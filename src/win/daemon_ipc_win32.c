@@ -94,6 +94,7 @@ int daemon_cmd_restricted(const char *cmd)
         MW_IPC_CMD_SET_APPS,
         MW_IPC_CMD_SET_APPEARANCE,
         MW_IPC_CMD_SITE_VISIT,
+        MW_IPC_CMD_BROWSER_CONTEXT,
         MW_IPC_CMD_SET_BROWSER_MODE,
         MW_IPC_CMD_UNLOCK_HISTORY,
         MW_IPC_CMD_CREATE_HISTORY,
@@ -180,6 +181,8 @@ static int cmd_known(const char *cmd)
         MW_IPC_CMD_SITE_MISMATCHES,
         MW_IPC_CMD_SITE_VISIT,
         MW_IPC_CMD_SITE_ACTION,
+        MW_IPC_CMD_BROWSER_CONTEXT,
+        MW_IPC_CMD_BROWSER_STATUS,
         MW_IPC_CMD_SET_BROWSER_MODE,
         MW_IPC_CMD_TZ_STATUS,
         MW_IPC_CMD_TZ_SET,
@@ -1787,6 +1790,153 @@ static int mismatch_is_current(const mw_win_daemon *d)
            strcmp(seen->ip, d->mismatch_now_ip) != 0;
 }
 
+static uint32_t fnv1a32(const char *text)
+{
+    uint32_t h = 2166136261u;
+    const unsigned char *p = (const unsigned char *)text;
+
+    while (*p) {
+        h ^= *p++;
+        h *= 16777619u;
+    }
+    return h;
+}
+
+static const mw_profile *profile_by_name(const mw_profile_set *set,
+                                         const char *name)
+{
+    size_t i;
+
+    for (i = 0; i < set->count; i++) {
+        if (strcmp(set->items[i].name, name) == 0)
+            return &set->items[i];
+    }
+    return NULL;
+}
+
+static void browser_tz_out(const char *zone, char *out, size_t cap)
+{
+    char mapped[MW_TZ_ID_MAX];
+
+    out[0] = '\0';
+    if (!zone || !zone[0])
+        return;
+    if (mw_tz_validate(zone) == MW_OK) {
+        if (mw_tz_windows_to_iana(zone, mapped, sizeof mapped) == MW_OK) {
+            (void)snprintf(out, cap, "%s", mapped);
+            return;
+        }
+        return;
+    }
+    if (mw_tz_iana_to_windows(zone, mapped, sizeof mapped) == MW_OK)
+        (void)snprintf(out, cap, "%s", zone);
+}
+
+static void handle_browser_context(mw_win_daemon *d, struct out *o,
+                                   const mw_json_obj *req, uint64_t id)
+{
+    const char *host_in = mw_json_str(req, MW_IPC_F_HOST);
+    char host[254];
+    const mw_profile *profile = NULL;
+    const mw_rule *rule;
+    char profile_name[MW_PROFILE_NAME_MAX] = "";
+    char tz[MW_TZ_ID_MAX] = "";
+    char locale[MW_PROFILE_LOCALE_MAX] = "";
+    char e_profile[MW_PROFILE_NAME_MAX * 2 + 8];
+    char e_tz[MW_TZ_ID_MAX * 2 + 8];
+    char e_locale[MW_PROFILE_LOCALE_MAX * 2 + 8];
+    const char *ip;
+    uint32_t fp_seed;
+
+    if (!host_in || !browser_host_ok(host_in, host, sizeof host)) {
+        reply_error(o, id, "bad host");
+        return;
+    }
+    d->ext_contexts++;
+    d->ext_last_seen =
+        d->ops->wall_s ? d->ops->wall_s(d->ctx) : 0;
+    ip = (d->state.flags & MW_IPSTATE_VALID) ? d->state.ip.address : "";
+    rule = mw_rules_site_match(&d->rules, host);
+    if (rule && rule->action == MW_RULE_REQUIRE_PROFILE)
+        profile = profile_by_name(&d->profiles, rule->target);
+    else
+        profile = mw_profile_match(&d->profiles, ip, "");
+    if (profile) {
+        (void)snprintf(profile_name, sizeof profile_name, "%s",
+                       profile->name);
+        (void)snprintf(locale, sizeof locale, "%s", profile->locale);
+        if (profile->tz_mode == MW_TZ_CUSTOM)
+            browser_tz_out(profile->tz, tz, sizeof tz);
+    }
+    if (profile)
+        fp_seed = fnv1a32(profile->name);
+    else {
+        char seed_text[80];
+
+        (void)snprintf(seed_text, sizeof seed_text, "ip:%s", ip);
+        fp_seed = fnv1a32(seed_text);
+    }
+    daemon_json_escape(e_profile, sizeof e_profile, profile_name,
+                       strlen(profile_name));
+    daemon_json_escape(e_tz, sizeof e_tz, tz, strlen(tz));
+    daemon_json_escape(e_locale, sizeof e_locale, locale, strlen(locale));
+    out_printf(o, "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK
+               "\":1,\"" MW_IPC_F_PROFILE "\":\"%s\",\"" MW_IPC_F_TZ
+               "\":\"%s\",\"" MW_IPC_F_LOCALE "\":\"%s\",\"" MW_IPC_F_LAT
+               "\":\"\",\"" MW_IPC_F_LON "\":\"\",\"" MW_IPC_F_COUNTRY
+               "\":\"\",\"" MW_IPC_F_SEED "\":%llu,\"" MW_IPC_F_MODE
+               "\":%d}",
+               (unsigned long long)id, e_profile, e_tz, e_locale,
+               (unsigned long long)fp_seed, d->browser_mode);
+}
+
+static void reply_browser_status(mw_win_daemon *d, struct out *o, uint64_t id)
+{
+    char profile_name[MW_PROFILE_NAME_MAX] = "";
+    char tz[MW_TZ_ID_MAX] = "";
+    char tz_mode[16] = "";
+    char locale[MW_PROFILE_LOCALE_MAX] = "";
+    char e_profile[MW_PROFILE_NAME_MAX * 2 + 8];
+    char e_tz[MW_TZ_ID_MAX * 2 + 8];
+    char e_mode[32];
+    char e_locale[MW_PROFILE_LOCALE_MAX * 2 + 8];
+    const char *ip = (d->state.flags & MW_IPSTATE_VALID)
+                         ? d->state.ip.address
+                         : "";
+    const mw_profile *profile = mw_profile_match(&d->profiles, ip, "");
+
+    if (profile) {
+        (void)snprintf(profile_name, sizeof profile_name, "%s",
+                       profile->name);
+        (void)snprintf(locale, sizeof locale, "%s", profile->locale);
+        (void)snprintf(tz_mode, sizeof tz_mode, "%s",
+                       mw_tz_mode_name(profile->tz_mode));
+        if (profile->tz_mode == MW_TZ_CUSTOM)
+            browser_tz_out(profile->tz, tz, sizeof tz);
+    }
+    daemon_json_escape(e_profile, sizeof e_profile, profile_name,
+                       strlen(profile_name));
+    daemon_json_escape(e_tz, sizeof e_tz, tz, strlen(tz));
+    daemon_json_escape(e_mode, sizeof e_mode, tz_mode, strlen(tz_mode));
+    daemon_json_escape(e_locale, sizeof e_locale, locale, strlen(locale));
+    out_printf(o, "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK
+               "\":1,\"" MW_IPC_F_MODE "\":%d,\"" MW_IPC_F_LAST_SEEN
+               "\":%llu,\"" MW_IPC_F_CONTEXTS "\":%llu,\""
+               MW_IPC_F_VISITS "\":%llu,\"" MW_IPC_F_VERSION "\":\"%s\",\""
+               MW_IPC_F_IP "\":\"%s\",\"" MW_IPC_F_FAMILY "\":%d,\""
+               MW_IPC_F_TUNNEL "\":%d,\"" MW_IPC_F_COUNTRY "\":\"\",\""
+               MW_IPC_F_REGION "\":\"\",\"" MW_IPC_F_CITY "\":\"\",\""
+               MW_IPC_F_TIMEZONE "\":\"\",\"" MW_IPC_F_LAT "\":\"\",\""
+               MW_IPC_F_LON "\":\"\",\"" MW_IPC_F_PROFILE "\":\"%s\",\""
+               MW_IPC_F_TZ "\":\"%s\",\"" MW_IPC_F_TZ_MODE "\":\"%s\",\""
+               MW_IPC_F_LOCALE "\":\"%s\"}",
+               (unsigned long long)id, d->browser_mode, d->ext_last_seen,
+               d->ext_contexts, d->ext_visits, mw_version(), ip,
+               (d->state.flags & MW_IPSTATE_VALID) ? (int)d->state.ip.family
+                                                   : 0,
+               d->state.tunnel ? 1 : 0, e_profile, e_tz, e_mode, e_locale);
+}
+
 static void handle_site_visit(mw_win_daemon *d, struct out *o,
                               const mw_json_obj *req, uint64_t id)
 {
@@ -1801,6 +1951,8 @@ static void handle_site_visit(mw_win_daemon *d, struct out *o,
         reply_error(o, id, "bad host");
         return;
     }
+    d->ext_visits++;
+    d->ext_last_seen = d->ops->wall_s ? d->ops->wall_s(d->ctx) : 0;
     now_ip = (d->state.flags & MW_IPSTATE_VALID) ? d->state.ip.address : "";
     site[0] = '\0';
     if (d->browser_mode != 0 && !d->history.locked && now_ip[0] &&
@@ -2172,6 +2324,10 @@ mw_err mw_win_daemon_request(mw_win_daemon *d, const char *peer_sid,
         handle_site_visit(d, &o, &req, id);
     else if (strcmp(cmd, MW_IPC_CMD_SITE_ACTION) == 0)
         handle_site_action(d, &o, &req, id);
+    else if (strcmp(cmd, MW_IPC_CMD_BROWSER_CONTEXT) == 0)
+        handle_browser_context(d, &o, &req, id);
+    else if (strcmp(cmd, MW_IPC_CMD_BROWSER_STATUS) == 0)
+        reply_browser_status(d, &o, id);
     else if (strcmp(cmd, MW_IPC_CMD_SET_BROWSER_MODE) == 0)
         handle_set_browser_mode(d, &o, &req, id);
     else if (strcmp(cmd, MW_IPC_CMD_TZ_STATUS) == 0)

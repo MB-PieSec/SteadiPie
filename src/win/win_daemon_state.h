@@ -60,6 +60,9 @@ struct mw_win_daemon {
     size_t allow_count;
     int store_warned;
     int browser_mode;
+    unsigned long long ext_contexts;
+    unsigned long long ext_visits;
+    unsigned long long ext_last_seen;
     int ui_theme;
     int ui_accent;
     int ui_reduce_motion;
