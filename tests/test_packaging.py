@@ -756,7 +756,7 @@ def main():
           "Windows build must wire the dependency interface and Wine emulator")
     for win_test in ("win_wfp_rules", "win_wfp_backend", "win_svc",
                      "win_runtime", "win_core", "win_http", "win_net",
-                     "win_ipc"):
+                     "win_ipc", "win_service"):
         check(f"add_test(NAME {win_test}" in cmake_text,
               f"Windows build must register CTest test {win_test}")
     tests_cmake = (repo / "tests" / "CMakeLists.txt").read_text()

@@ -59,6 +59,10 @@ int mw_ipc_server_fd(const mw_ipc_server *server);
  * when the listening instance already has one). Call accept_timeout(0) or
  * accept_timeout(remaining) after it is signaled. */
 void *mw_ipc_server_event(const mw_ipc_server *server);
+/* 1 when the server-side peer token is LocalSystem or carries an enabled
+ * Administrators group. Like peer_trusted, pre-read is preliminary and the
+ * post-read impersonation refresh is authoritative. */
+int mw_ipc_conn_peer_admin(const mw_ipc_conn *conn);
 #endif
 mw_err mw_ipc_server_accept(mw_ipc_server *server, mw_ipc_conn **out);
 /* Waits at most timeout_ms (negative = forever) for a connection. Returns

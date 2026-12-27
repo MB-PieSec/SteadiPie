@@ -52,6 +52,7 @@ struct mw_ipc_conn {
     mw_ipc_server *server;
     mw_ipc_peer peer;
     int peer_trusted;
+    int peer_admin;
     int peer_refreshed;
     uint8_t *buf;
     size_t cap;
@@ -266,11 +267,57 @@ int mw_ipc_win_token_trusted(HANDLE token)
     return trusted;
 }
 
-static void token_identity(HANDLE token, mw_ipc_peer *peer, int *trusted)
+int mw_ipc_win_token_admin(HANDLE token)
+{
+    DWORD len = 0;
+    int admin = 0;
+    TOKEN_USER *user = NULL;
+    TOKEN_GROUPS *groups = NULL;
+
+    if (!token)
+        return 0;
+    if (!GetTokenInformation(token, TokenUser, NULL, 0, &len) &&
+        GetLastError() == ERROR_INSUFFICIENT_BUFFER && len > 0) {
+        user = malloc(len);
+        if (user && GetTokenInformation(token, TokenUser, user, len, &len) &&
+            IsWellKnownSid(user->User.Sid, WinLocalSystemSid))
+            admin = 1;
+        free(user);
+    }
+    if (admin)
+        return 1;
+    len = 0;
+    if (!GetTokenInformation(token, TokenGroups, NULL, 0, &len) &&
+        GetLastError() == ERROR_INSUFFICIENT_BUFFER && len > 0) {
+        groups = malloc(len);
+        if (groups && GetTokenInformation(token, TokenGroups, groups, len,
+                                          &len)) {
+            DWORD i;
+
+            for (i = 0; i < groups->GroupCount; i++) {
+                const SID_AND_ATTRIBUTES *g = &groups->Groups[i];
+
+                if ((g->Attributes & SE_GROUP_USE_FOR_DENY_ONLY) != 0 ||
+                    (g->Attributes & SE_GROUP_ENABLED) == 0)
+                    continue;
+                if (IsWellKnownSid(g->Sid, WinBuiltinAdministratorsSid)) {
+                    admin = 1;
+                    break;
+                }
+            }
+        }
+        free(groups);
+    }
+    return admin;
+}
+
+static void token_identity(HANDLE token, mw_ipc_peer *peer, int *trusted,
+                           int *admin)
 {
     DWORD len = 0;
 
     *trusted = 0;
+    *admin = 0;
     peer->sid[0] = '\0';
     if (!token)
         return;
@@ -290,22 +337,25 @@ static void token_identity(HANDLE token, mw_ipc_peer *peer, int *trusted)
         free(user);
     }
     *trusted = mw_ipc_win_token_trusted(token);
+    *admin = mw_ipc_win_token_admin(token);
 }
 
-static void clear_peer_auth(mw_ipc_peer *peer, int *trusted)
+static void clear_peer_auth(mw_ipc_peer *peer, int *trusted, int *admin)
 {
     peer->sid[0] = '\0';
     *trusted = 0;
+    *admin = 0;
 }
 
 static void preliminary_client_identity(HANDLE handle, mw_ipc_peer *peer,
-                                        int *trusted)
+                                        int *trusted, int *admin)
 {
     ULONG pid = 0;
     HANDLE proc;
     HANDLE token = NULL;
 
     *trusted = 0;
+    *admin = 0;
     peer->sid[0] = '\0';
     if (!GetNamedPipeClientProcessId(handle, &pid))
         return;
@@ -314,7 +364,7 @@ static void preliminary_client_identity(HANDLE handle, mw_ipc_peer *peer,
     if (!proc)
         return;
     if (OpenProcessToken(proc, TOKEN_QUERY, &token))
-        token_identity(token, peer, trusted);
+        token_identity(token, peer, trusted, admin);
     if (token)
         CloseHandle(token);
     CloseHandle(proc);
@@ -330,6 +380,7 @@ static void refresh_client_identity(mw_ipc_conn *conn)
     HANDLE token = NULL;
     int imp = 0;
     int trusted = 0;
+    int admin = 0;
     mw_ipc_peer tmp;
 
     if (!conn || !conn->from_server || conn->peer_refreshed)
@@ -337,7 +388,7 @@ static void refresh_client_identity(mw_ipc_conn *conn)
     conn->peer_refreshed = 1;
     if (!GetNamedPipeClientProcessId(conn->handle, &pid) ||
         conn->peer.pid < 0 || (ULONG)conn->peer.pid != pid) {
-        clear_peer_auth(&conn->peer, &conn->peer_trusted);
+        clear_peer_auth(&conn->peer, &conn->peer_trusted, &conn->peer_admin);
         return;
     }
     memset(&tmp, 0, sizeof tmp);
@@ -352,17 +403,18 @@ static void refresh_client_identity(mw_ipc_conn *conn)
     if (imp)
         (void)RevertToSelf();
     if (!token) {
-        clear_peer_auth(&conn->peer, &conn->peer_trusted);
+        clear_peer_auth(&conn->peer, &conn->peer_trusted, &conn->peer_admin);
         return;
     }
-    token_identity(token, &tmp, &trusted);
+    token_identity(token, &tmp, &trusted, &admin);
     CloseHandle(token);
     if (tmp.sid[0] == '\0') {
-        clear_peer_auth(&conn->peer, &conn->peer_trusted);
+        clear_peer_auth(&conn->peer, &conn->peer_trusted, &conn->peer_admin);
         return;
     }
     (void)snprintf(conn->peer.sid, sizeof conn->peer.sid, "%s", tmp.sid);
     conn->peer_trusted = trusted;
+    conn->peer_admin = admin;
 }
 
 static int conn_alloc(HANDLE handle, int from_server, mw_ipc_server *server,
@@ -394,10 +446,12 @@ static int conn_alloc(HANDLE handle, int from_server, mw_ipc_server *server,
     conn->peer.gid = -1;
     conn->peer.sid[0] = '\0';
     conn->peer_trusted = 0;
+    conn->peer_admin = 0;
     conn->peer_refreshed = 0;
     conn->read_err = MW_OK;
     if (from_server)
-        preliminary_client_identity(handle, &conn->peer, &conn->peer_trusted);
+        preliminary_client_identity(handle, &conn->peer, &conn->peer_trusted,
+                                    &conn->peer_admin);
     *out = conn;
     return 1;
 }
@@ -1050,6 +1104,11 @@ const mw_ipc_peer *mw_ipc_conn_peer(const mw_ipc_conn *conn)
 int mw_ipc_conn_peer_trusted(const mw_ipc_conn *conn)
 {
     return conn ? conn->peer_trusted : 0;
+}
+
+int mw_ipc_conn_peer_admin(const mw_ipc_conn *conn)
+{
+    return conn ? conn->peer_admin : 0;
 }
 
 mw_err mw_ipc_conn_send(mw_ipc_conn *conn, const void *body, size_t len)

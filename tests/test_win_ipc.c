@@ -262,6 +262,8 @@ static void test_pipe_multiplexing(void)
          * authorization uses this authoritative value. */
         MW_CHECK(mw_ipc_conn_peer(c1)->sid[0] != '\0');
         MW_CHECK(strncmp(mw_ipc_conn_peer(c1)->sid, "S-1-", 4) == 0);
+        MW_CHECK(mw_ipc_conn_peer_admin(c1) == 0 ||
+                 mw_ipc_conn_peer_admin(c1) == 1);
         (void)snprintf(peer_sid, sizeof peer_sid, "%s",
                        mw_ipc_conn_peer(c1)->sid);
         mw_ipc_auth_init(&auth);

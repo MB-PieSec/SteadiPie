@@ -150,7 +150,8 @@ static mw_err rename_open_file(HANDLE hFile, HANDLE hDir,
     if (rc != MW_OK)
         return rc;
     base_len = wcslen(base_w);
-    need = offsetof(FILE_RENAME_INFO, FileName) + base_len * sizeof(WCHAR);
+    need = offsetof(FILE_RENAME_INFO, FileName) +
+           (base_len + 1) * sizeof(WCHAR);
     ri = mw_calloc(1, need);
     if (!ri) {
         free(base_w);
@@ -164,7 +165,7 @@ static mw_err rename_open_file(HANDLE hFile, HANDLE hDir,
 #endif
     ri->RootDirectory = hDir;
     ri->FileNameLength = (DWORD)(base_len * sizeof(WCHAR));
-    memcpy(ri->FileName, base_w, (size_t)ri->FileNameLength);
+    memcpy(ri->FileName, base_w, base_len * sizeof(WCHAR));
     if (SetFileInformationByHandle(hFile, MW_FILE_RENAME_INFO_EX, ri,
                                    (DWORD)need)) {
         free(ri);
@@ -188,7 +189,7 @@ static mw_err rename_open_file(HANDLE hFile, HANDLE hDir,
         size_t target_len = wcslen(target_w);
 
         need = offsetof(FILE_RENAME_INFO, FileName) +
-               target_len * sizeof(WCHAR);
+               (target_len + 1) * sizeof(WCHAR);
         ri = mw_calloc(1, need);
         if (!ri) {
             free(target_w);
@@ -202,7 +203,7 @@ static mw_err rename_open_file(HANDLE hFile, HANDLE hDir,
 #endif
         ri->RootDirectory = NULL;
         ri->FileNameLength = (DWORD)(target_len * sizeof(WCHAR));
-        memcpy(ri->FileName, target_w, (size_t)ri->FileNameLength);
+        memcpy(ri->FileName, target_w, target_len * sizeof(WCHAR));
         if (!SetFileInformationByHandle(hFile, MW_FILE_RENAME_INFO_EX, ri,
                                         (DWORD)need)) {
             free(ri);

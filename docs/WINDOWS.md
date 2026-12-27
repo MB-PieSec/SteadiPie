@@ -1,9 +1,10 @@
 # Windows build (M12.1-M12.4)
 
 Status: **CUI window, WFP firewall backend (kill switch and per-app rules),
-the service with named-pipe IPC and the timezone backend, the portable
-HTTP/TLS/geo/reputation layer, Windows network monitoring plus reconnect, and
-multiplexed named-pipe IPC with SID authorization helpers.**
+the service runtime with named-pipe IPC and the timezone backend, the portable
+HTTP/TLS/geo/reputation layer, Windows network monitoring plus reconnect,
+multiplexed named-pipe IPC with SID authorization helpers, and service
+clean-stop/helper-worker infrastructure.**
 `steadipie-win.exe` shows the service state and the timezone controls;
 `steadipie-win-fw.exe` drives the WFP backend (M12.2, app rules M12.4);
 `steadipie-win-svc.exe` is the Windows service (M12.3). The full Linux
@@ -88,6 +89,33 @@ per-SID token-bucket connection rate limit. The service/daemon consume these
 helpers in WP8/WP11a/WP12; the old interactive-token check remains as the
 reject-before-read gate for the current minimal service. Wire-level semantics
 (framing, 64 KiB cap, 2 s timeout) are unchanged.
+
+## Service runtime and helper workers (WP8)
+
+`steadipie-win-svc.exe install` creates or updates the service in place
+(automatic start, delayed auto start, description, failure actions restarting
+after 5/15/60 s including non-crash failures), prepares the private ProgramData
+and logs directories, and `uninstall` stops/deletes the service and removes the
+service event log/empty state directories with verified non-reparse private
+directory handles. Runtime startup opens the event log under ProgramData,
+accepts stop/shutdown/power controls, serves `service-stop` (admin-only in the
+minimal service: reply first, bounded wait for client close, then clean exit),
+and on a clean stop runs DNS restore, timezone restore and WFP disarm in that
+order; partial failure is logged and reported as a service-specific exit code,
+while fatal startup/IPC errors restore timezone but leave firewall rules
+fail-closed. `tz-set`, `tz-restore` and `service-stop` require a SYSTEM or
+elevated-Administrators peer token until the per-user SID allowlist is wired
+in; full allowlisting remains WP11a/WP12/WP17. A missing DNS hook will be
+supplied by WP10b; the current minimal service has no DNS takeover yet.
+
+`mw_win_service_clean_stop()` and `mw_win_service_prepare_paths/cleanup_paths()`
+live in `src/win/service_runtime.c`. `mw_win_proc_run()`
+(`include/mw/win_proc.h`, `src/common/win_proc.c`) runs CreateProcessW helper
+commands without a shell in a kill-on-close Job Object with UTF-16 command-line
+quoting and timeout termination; Windows reconnect now uses this shared helper.
+The Windows service VM acceptance for install/upgrade/uninstall, recovery
+actions, ProgramData ACLs and WFP/TZ stop behavior still requires a real
+elevated Windows machine.
 
 ## WFP firewall (M12.2)
 
@@ -240,9 +268,9 @@ cmake --build build-win
 ctest --test-dir build-win --output-on-failure
 ```
 
-`ctest` runs the eight Windows tests under Wine (`win_wfp_rules`,
+`ctest` runs the nine Windows tests under Wine (`win_wfp_rules`,
 `win_wfp_backend`, `win_svc`, `win_runtime`, `win_core`, `win_net`,
-`win_ipc`, `win_http`). On the
+`win_ipc`, `win_service`, `win_http`). On the
 Linux cross-build, `win_http` additionally needs host `python3` and `openssl`
 (used to generate the temporary CA/cert and run the loopback HTTPS server);
 if either is missing it falls back to running the executable's portable checks
@@ -258,7 +286,8 @@ console window), `build-win/steadipie-win-fw.exe` (console firewall tool),
 and the portable/runtime Windows tests (`steadipie-win-test-svc.exe`,
 `steadipie-win-test-runtime.exe`, `steadipie-win-test-core.exe`,
 `steadipie-win-test-http.exe`, `steadipie-win-test-net.exe`,
-`steadipie-win-test-ipc.exe`), all linkable and runnable under Wine. On
+`steadipie-win-test-ipc.exe`, `steadipie-win-test-service.exe`), all linkable
+and runnable under Wine. On
 Linux the same tree configures and builds exactly as before — the Windows
 guards in `CMakeLists.txt` only skip the Linux-only targets (daemon, CLI,
 launcher, hotkey helper, tests) when the target system is Windows.
