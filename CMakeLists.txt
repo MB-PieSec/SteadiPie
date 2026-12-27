@@ -257,6 +257,7 @@ if(WIN32)
         src/common/win_path.c
         src/common/http.c
         src/common/tls.c
+        src/common/ipc_auth.c
         src/core/profile.c
         src/core/rules.c
         src/core/apps.c
@@ -264,6 +265,7 @@ if(WIN32)
         src/core/history.c
         src/core/tz.c
         src/daemon/ipc_win32.c
+        src/daemon/event_loop_win32.c
         src/daemon/core.c
         src/daemon/net_job.c
         src/net/ip_parse.c
@@ -363,6 +365,13 @@ if(WIN32)
         target_link_libraries(${MW_PRODUCT_SLUG}-win-test-net PRIVATE
             mw_win_common mw_win_hardening)
 
+        add_executable(${MW_PRODUCT_SLUG}-win-test-ipc
+            tests/test_win_ipc.c)
+        target_include_directories(${MW_PRODUCT_SLUG}-win-test-ipc PRIVATE
+            ${CMAKE_SOURCE_DIR}/tests)
+        target_link_libraries(${MW_PRODUCT_SLUG}-win-test-ipc PRIVATE
+            mw_win_common mw_win_hardening)
+
         configure_file(
             ${CMAKE_SOURCE_DIR}/tests/fixtures/GeoLite2-City-Test.mmdb
             ${CMAKE_BINARY_DIR}/GeoLite2-City-Test.mmdb COPYONLY)
@@ -379,6 +388,8 @@ if(WIN32)
             COMMAND ${MW_PRODUCT_SLUG}-win-test-core)
         add_test(NAME win_net
             COMMAND ${MW_PRODUCT_SLUG}-win-test-net)
+        add_test(NAME win_ipc
+            COMMAND ${MW_PRODUCT_SLUG}-win-test-ipc)
         if(CMAKE_CROSSCOMPILING)
             find_program(MW_HOST_PYTHON3 NAMES python3)
             find_program(MW_HOST_OPENSSL NAMES openssl)
@@ -407,7 +418,7 @@ if(WIN32)
                 list(APPEND _mw_win_test_env "WINEPATH=${_mw_win_dll_path}")
             endif()
             set_tests_properties(win_wfp_rules win_wfp_backend win_svc
-                win_runtime win_core win_http win_net PROPERTIES
+                win_runtime win_core win_http win_net win_ipc PROPERTIES
                 ENVIRONMENT "${_mw_win_test_env}"
                 RESOURCE_LOCK wine)
         endif()

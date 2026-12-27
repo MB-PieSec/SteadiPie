@@ -12,6 +12,9 @@
 #include <windows.h>
 
 #define MW_IPC_PREFIX "\\\\.\\pipe\\"
+#define MW_IPC_TEST_CLIENT_ACCESS \
+    (FILE_READ_DATA | FILE_WRITE_DATA | FILE_READ_ATTRIBUTES | \
+     FILE_WRITE_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE)
 
 typedef struct server_job {
     mw_ipc_server *server;
@@ -61,6 +64,8 @@ static DWORD WINAPI server_thread(void *arg)
     if (mw_ipc_conn_recv(peer, &body, &len) != MW_OK || len != 5 ||
         memcmp(body, "hello", 5) != 0)
         job->rc = MW_ERR_PARSE;
+    else if (!mw_ipc_conn_peer_trusted(peer))
+        job->rc = MW_ERR_PERM;
     else if (mw_ipc_conn_send(peer, "world", 5) != MW_OK)
         job->rc = MW_ERR_IO;
     else if (mw_ipc_conn_recv(peer, &body, &len) != MW_OK || len != 5 ||
@@ -281,7 +286,8 @@ int main(void)
                                NULL);
         MW_CHECK(tthread != NULL);
         if (tthread && tserver) {
-            pipe = CreateFileA(trickle_path, GENERIC_READ | GENERIC_WRITE, 0,
+            pipe = CreateFileA(trickle_path,
+                               (DWORD)MW_IPC_TEST_CLIENT_ACCESS, 0,
                                NULL, OPEN_EXISTING, 0, NULL);
             MW_CHECK(pipe != INVALID_HANDLE_VALUE);
             for (i = 0; pipe != INVALID_HANDLE_VALUE && i < sizeof frame;

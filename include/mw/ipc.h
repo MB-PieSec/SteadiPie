@@ -14,13 +14,21 @@
 typedef struct mw_ipc_server mw_ipc_server;
 typedef struct mw_ipc_conn mw_ipc_conn;
 
+#define MW_IPC_SID_MAX 256
+
 /* Credentials of the process at the other end: SO_PEERCRED on Linux, the
- * client process id on Windows (uid/gid -1 there). */
+ * client process id and token SID on Windows (uid/gid -1 there). Before the
+ * first completed recv on a server connection, sid/pid come from the client
+ * PID's process token for the reject-before-read gate; after that first
+ * recv/recv_nonblocking the server impersonates the pipe client and refreshes
+ * the authoritative SID/trust verdict (empty/false on failure). Authorize
+ * commands with the post-read SID. */
 typedef struct mw_ipc_peer {
     pid_t pid;
 #ifdef _WIN32
     long uid;
     long gid;
+    char sid[MW_IPC_SID_MAX];
 #else
     uid_t uid;
     gid_t gid;
@@ -44,8 +52,14 @@ mw_err mw_ipc_server_open(const char *path, mw_ipc_server **out);
 mw_err mw_ipc_server_open_at(int dir_fd, const char *name,
                              const char *display_path, mw_ipc_server **out);
 #endif
-/* Pollable descriptor on Linux; -1 on Windows (use accept_timeout there). */
+/* Pollable descriptor on Linux; -1 on Windows (use event handle there). */
 int mw_ipc_server_fd(const mw_ipc_server *server);
+#ifdef _WIN32
+/* Manual-reset event set when a pending connection arrives (or immediately
+ * when the listening instance already has one). Call accept_timeout(0) or
+ * accept_timeout(remaining) after it is signaled. */
+void *mw_ipc_server_event(const mw_ipc_server *server);
+#endif
 mw_err mw_ipc_server_accept(mw_ipc_server *server, mw_ipc_conn **out);
 /* Waits at most timeout_ms (negative = forever) for a connection. Returns
  * MW_ERR_TIMEOUT when none arrived in time. */
@@ -72,9 +86,11 @@ int mw_ipc_conn_fd(const mw_ipc_conn *conn);
 const mw_ipc_peer *mw_ipc_conn_peer(const mw_ipc_conn *conn);
 /* Platform peer-identity check. Windows: 1 when the server-side client
  * process token is SYSTEM, in Administrators, or carries the INTERACTIVE
- * group SID (S-1-5-4), 0 otherwise or when the token could not be queried;
- * the Windows service rejects 0 before reading a request. Linux: always 1,
- * because authorization is the daemon's SO_PEERCRED uid allow-list. */
+ * group SID (S-1-5-4), 0 otherwise or when the token could not be queried.
+ * Before the first recv this is a preliminary process-token check; after the
+ * first completed recv the server refreshes it from the impersonated pipe
+ * token and callers must recheck/authorize with the post-read value. Linux:
+ * always 1, because authorization is the daemon's SO_PEERCRED uid allow-list. */
 int mw_ipc_conn_peer_trusted(const mw_ipc_conn *conn);
 /* On a nonblocking connection: MW_OK = the whole frame was written;
  * MW_ERR_TIMEOUT = the frame was queued but the flush is still pending (call
@@ -92,6 +108,14 @@ mw_err mw_ipc_conn_recv_nonblocking(mw_ipc_conn *conn, const void **body,
 mw_err mw_ipc_conn_set_nonblocking(mw_ipc_conn *conn);
 int mw_ipc_conn_has_pending_output(const mw_ipc_conn *conn);
 mw_err mw_ipc_conn_flush(mw_ipc_conn *conn);
+#ifdef _WIN32
+/* Manual-reset events for event-loop integration. The read event signals when
+ * recv_nonblocking can make progress (or hit an error); the write event
+ * signals when flush can make progress. Call the matching function after a
+ * wakeup; it re-arms/resets the event for the next operation. */
+void *mw_ipc_conn_read_event(const mw_ipc_conn *conn);
+void *mw_ipc_conn_write_event(const mw_ipc_conn *conn);
+#endif
 void mw_ipc_conn_close(mw_ipc_conn *conn);
 
 #endif /* MW_IPC_H */

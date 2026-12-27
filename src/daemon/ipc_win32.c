@@ -1,14 +1,13 @@
-/* Windows named-pipe IPC (M12.3). Same 6-byte framing and body cap as the
- * Unix-socket implementation, with a protected DACL that only admits System,
- * Administrators and interactive users, remote clients rejected, and the
- * client process id read on the server side. The server also verifies the
- * client token identity (BUG-108): SYSTEM, Administrators, or a token bearing
- * the INTERACTIVE group SID (S-1-5-4); the service rejects other tokens before
- * reading any request bytes.
- *
- * A single pipe instance is kept for the server lifetime so another process
- * cannot create a competing instance of the same pipe name. Overlapped I/O
- * gives accept and per-direction read/write timeouts without threads. */
+/* Windows named-pipe IPC (M12.3/WP7). Same 6-byte framing and body cap as the
+ * Unix-socket implementation, with a protected DACL that admits System,
+ * Administrators, the daemon's own user for instance creation, and limited
+ * read/write/sync rights for interactive users (never instance creation).
+ * Remote clients are rejected. The server reads the client PID/token before
+ * reading bytes for the legacy reject-before-read gate, then refreshes the
+ * authoritative SID by impersonating the pipe client after the first completed
+ * read. Overlapped I/O gives accept and per-direction read/write timeouts
+ * without threads; one listener is kept and replaced after each accept so
+ * multiple connections stay active concurrently. */
 #include <mw/branding.h>
 #include <mw/ipc.h>
 #include <mw/mem.h>
@@ -25,26 +24,52 @@
 #define MW_IPC_PIPE_BUF (MW_IPC_MAX_BODY + MW_IPC_HEADER)
 #define MW_IPC_PATH_MAX 256
 #define MW_IPC_PREFIX "\\\\.\\pipe\\"
+/* Exact client access; excludes FILE_CREATE_PIPE_INSTANCE (0x4) so an
+ * interactive user cannot create a competing pipe instance. */
+#define MW_IPC_CLIENT_ACCESS (FILE_READ_DATA | FILE_WRITE_DATA | \
+                              FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES | \
+                              READ_CONTROL | SYNCHRONIZE)
 
 struct mw_ipc_server {
     char path[MW_IPC_PATH_MAX];
-    HANDLE pipe;
-    HANDLE event;
+    HANDLE pipe;          /* current listening instance */
+    HANDLE event;         /* signals pending/immediate connect */
     OVERLAPPED ov;
+    PSECURITY_DESCRIPTOR sd;
     int connect_pending;
-    int connected;
+    int connect_ready;
+    unsigned active_conns;
+    int closing;
 };
 
 struct mw_ipc_conn {
     HANDLE handle;
-    HANDLE event;
+    HANDLE event;         /* blocking io_read/io_write */
+    HANDLE read_event;    /* nonblocking read progress */
+    HANDLE write_event;   /* nonblocking queued write progress */
     int timeout_ms;
     int from_server;
     mw_ipc_server *server;
     mw_ipc_peer peer;
     int peer_trusted;
+    int peer_refreshed;
     uint8_t *buf;
     size_t cap;
+    int nonblocking;
+    OVERLAPPED read_ov;
+    OVERLAPPED write_ov;
+    int read_pending;
+    int write_pending;
+    uint8_t header[MW_IPC_HEADER];
+    size_t header_used;
+    int header_valid;
+    uint32_t body_len;
+    size_t body_used;
+    int frame_ready;
+    mw_err read_err;
+    uint8_t *out;
+    size_t out_len;
+    size_t out_off;
 };
 
 static void put_u16(uint8_t *p, uint16_t v)
@@ -241,6 +266,105 @@ int mw_ipc_win_token_trusted(HANDLE token)
     return trusted;
 }
 
+static void token_identity(HANDLE token, mw_ipc_peer *peer, int *trusted)
+{
+    DWORD len = 0;
+
+    *trusted = 0;
+    peer->sid[0] = '\0';
+    if (!token)
+        return;
+    if (!GetTokenInformation(token, TokenUser, NULL, 0, &len) &&
+        GetLastError() == ERROR_INSUFFICIENT_BUFFER && len > 0) {
+        TOKEN_USER *user = malloc(len);
+
+        if (user && GetTokenInformation(token, TokenUser, user, len, &len)) {
+            char *sid = NULL;
+
+            if (ConvertSidToStringSidA(user->User.Sid, &sid)) {
+                if (sid && strlen(sid) < sizeof peer->sid)
+                    (void)snprintf(peer->sid, sizeof peer->sid, "%s", sid);
+                LocalFree(sid);
+            }
+        }
+        free(user);
+    }
+    *trusted = mw_ipc_win_token_trusted(token);
+}
+
+static void clear_peer_auth(mw_ipc_peer *peer, int *trusted)
+{
+    peer->sid[0] = '\0';
+    *trusted = 0;
+}
+
+static void preliminary_client_identity(HANDLE handle, mw_ipc_peer *peer,
+                                        int *trusted)
+{
+    ULONG pid = 0;
+    HANDLE proc;
+    HANDLE token = NULL;
+
+    *trusted = 0;
+    peer->sid[0] = '\0';
+    if (!GetNamedPipeClientProcessId(handle, &pid))
+        return;
+    peer->pid = (pid_t)pid;
+    proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!proc)
+        return;
+    if (OpenProcessToken(proc, TOKEN_QUERY, &token))
+        token_identity(token, peer, trusted);
+    if (token)
+        CloseHandle(token);
+    CloseHandle(proc);
+}
+
+/* ImpersonateNamedPipeClient requires the server to have read client bytes
+ * on real Windows. Until then the process-token path supports the legacy
+ * reject-before-read gate; after the first completed read, re-query the
+ * authoritative pipe-client token and fail closed on any mismatch. */
+static void refresh_client_identity(mw_ipc_conn *conn)
+{
+    ULONG pid = 0;
+    HANDLE token = NULL;
+    int imp = 0;
+    int trusted = 0;
+    mw_ipc_peer tmp;
+
+    if (!conn || !conn->from_server || conn->peer_refreshed)
+        return;
+    conn->peer_refreshed = 1;
+    if (!GetNamedPipeClientProcessId(conn->handle, &pid) ||
+        conn->peer.pid < 0 || (ULONG)conn->peer.pid != pid) {
+        clear_peer_auth(&conn->peer, &conn->peer_trusted);
+        return;
+    }
+    memset(&tmp, 0, sizeof tmp);
+    tmp.pid = conn->peer.pid;
+    tmp.uid = -1;
+    tmp.gid = -1;
+    if (ImpersonateNamedPipeClient(conn->handle)) {
+        imp = 1;
+        if (!OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &token))
+            token = NULL;
+    }
+    if (imp)
+        (void)RevertToSelf();
+    if (!token) {
+        clear_peer_auth(&conn->peer, &conn->peer_trusted);
+        return;
+    }
+    token_identity(token, &tmp, &trusted);
+    CloseHandle(token);
+    if (tmp.sid[0] == '\0') {
+        clear_peer_auth(&conn->peer, &conn->peer_trusted);
+        return;
+    }
+    (void)snprintf(conn->peer.sid, sizeof conn->peer.sid, "%s", tmp.sid);
+    conn->peer_trusted = trusted;
+}
+
 static int conn_alloc(HANDLE handle, int from_server, mw_ipc_server *server,
                       mw_ipc_conn **out)
 {
@@ -249,7 +373,15 @@ static int conn_alloc(HANDLE handle, int from_server, mw_ipc_server *server,
     if (!conn)
         return 0;
     conn->event = CreateEventA(NULL, TRUE, FALSE, NULL);
-    if (!conn->event) {
+    conn->read_event = CreateEventA(NULL, TRUE, FALSE, NULL);
+    conn->write_event = CreateEventA(NULL, TRUE, FALSE, NULL);
+    if (!conn->event || !conn->read_event || !conn->write_event) {
+        if (conn->event)
+            CloseHandle(conn->event);
+        if (conn->read_event)
+            CloseHandle(conn->read_event);
+        if (conn->write_event)
+            CloseHandle(conn->write_event);
         free(conn);
         return 0;
     }
@@ -260,26 +392,12 @@ static int conn_alloc(HANDLE handle, int from_server, mw_ipc_server *server,
     conn->peer.pid = (pid_t)-1;
     conn->peer.uid = -1;
     conn->peer.gid = -1;
+    conn->peer.sid[0] = '\0';
     conn->peer_trusted = 0;
-    if (from_server) {
-        ULONG pid = 0;
-
-        if (GetNamedPipeClientProcessId(handle, &pid)) {
-            HANDLE proc;
-
-            conn->peer.pid = (pid_t)pid;
-            proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-            if (proc) {
-                HANDLE token = NULL;
-
-                if (OpenProcessToken(proc, TOKEN_QUERY, &token)) {
-                    conn->peer_trusted = mw_ipc_win_token_trusted(token);
-                    CloseHandle(token);
-                }
-                CloseHandle(proc);
-            }
-        }
-    }
+    conn->peer_refreshed = 0;
+    conn->read_err = MW_OK;
+    if (from_server)
+        preliminary_client_identity(handle, &conn->peer, &conn->peer_trusted);
     *out = conn;
     return 1;
 }
@@ -296,53 +414,195 @@ mw_err mw_ipc_default_path(char *buf, size_t len)
     return MW_OK;
 }
 
+static HANDLE create_pipe_instance(const char *path, PSECURITY_DESCRIPTOR sd,
+                                   int first)
+{
+    SECURITY_ATTRIBUTES sa;
+
+    sa.nLength = (DWORD)sizeof sa;
+    sa.lpSecurityDescriptor = sd;
+    sa.bInheritHandle = FALSE;
+    return CreateNamedPipeA(
+        path,
+        PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED |
+            (first ? FILE_FLAG_FIRST_PIPE_INSTANCE : 0),
+        PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT |
+            PIPE_REJECT_REMOTE_CLIENTS,
+        PIPE_UNLIMITED_INSTANCES, MW_IPC_PIPE_BUF, MW_IPC_PIPE_BUF, 0, &sa);
+}
+
+static mw_err arm_listen(mw_ipc_server *server)
+{
+    BOOL ok;
+    DWORD err;
+
+    server->connect_pending = 0;
+    server->connect_ready = 0;
+    memset(&server->ov, 0, sizeof server->ov);
+    server->ov.hEvent = server->event;
+    ResetEvent(server->event);
+    ok = ConnectNamedPipe(server->pipe, &server->ov);
+    if (ok) {
+        server->connect_ready = 1;
+        SetEvent(server->event);
+        return MW_OK;
+    }
+    err = GetLastError();
+    if (err == ERROR_IO_PENDING) {
+        server->connect_pending = 1;
+        return MW_OK;
+    }
+    if (err == ERROR_PIPE_CONNECTED) {
+        server->connect_ready = 1;
+        SetEvent(server->event);
+        return MW_OK;
+    }
+    return MW_ERR_IO;
+}
+
+static void drop_listener(mw_ipc_server *server)
+{
+    if (server->pipe != INVALID_HANDLE_VALUE) {
+        if (server->connect_pending) {
+            DWORD got = 0;
+
+            (void)CancelIoEx(server->pipe, &server->ov);
+            (void)GetOverlappedResult(server->pipe, &server->ov, &got, TRUE);
+        }
+        CloseHandle(server->pipe);
+        server->pipe = INVALID_HANDLE_VALUE;
+    }
+    server->connect_pending = 0;
+    server->connect_ready = 0;
+    if (server->event)
+        ResetEvent(server->event);
+}
+
+static mw_err ensure_listener(mw_ipc_server *server)
+{
+    if (server->pipe == INVALID_HANDLE_VALUE) {
+        /* If no server-owned pipe instance exists (no listener and no active
+         * accepted connection), create the next one as FIRST so a rogue pipe
+         * object created by another process cannot be joined. If a connection
+         * is still active its instance anchors the name safely. */
+        int first = server->active_conns == 0;
+
+        server->pipe = create_pipe_instance(server->path, server->sd, first);
+        if (server->pipe == INVALID_HANDLE_VALUE)
+            return MW_ERR_IO;
+        server->connect_pending = 0;
+        server->connect_ready = 0;
+    }
+    if (!server->connect_ready && !server->connect_pending) {
+        if (arm_listen(server) != MW_OK) {
+            drop_listener(server);
+            return MW_ERR_IO;
+        }
+    }
+    return MW_OK;
+}
+
+static void prepare_next_listener(mw_ipc_server *server)
+{
+    server->connect_pending = 0;
+    server->connect_ready = 0;
+    if (ensure_listener(server) != MW_OK)
+        SetEvent(server->event);
+}
+
+static int current_user_sid_string(char *out, size_t cap)
+{
+    HANDLE token = NULL;
+    DWORD len = 0;
+    int ok = 0;
+
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
+        return 0;
+    if (!GetTokenInformation(token, TokenUser, NULL, 0, &len) &&
+        GetLastError() == ERROR_INSUFFICIENT_BUFFER && len > 0) {
+        TOKEN_USER *user = malloc(len);
+
+        if (user &&
+            GetTokenInformation(token, TokenUser, user, len, &len)) {
+            char *sid = NULL;
+
+            if (ConvertSidToStringSidA(user->User.Sid, &sid)) {
+                if (sid && strlen(sid) < cap) {
+                    (void)snprintf(out, cap, "%s", sid);
+                    ok = 1;
+                }
+                LocalFree(sid);
+            }
+        }
+        free(user);
+    }
+    CloseHandle(token);
+    return ok;
+}
+
 mw_err mw_ipc_server_open(const char *path, mw_ipc_server **out)
 {
-    /* System and Administrators get full control; interactive local users get
-     * read/write. Remote clients are rejected by the pipe mode too. */
-    static const char sddl[] =
-        "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;IU)";
-    SECURITY_ATTRIBUTES sa;
+    /* System, Administrators and the daemon's own user may create instances.
+     * Interactive users only get exact pipe read/write/sync rights, excluding
+     * FILE_CREATE_PIPE_INSTANCE so they cannot race a rogue pipe instance. */
+    char user_sid[MW_IPC_SID_MAX];
+    char sddl[512];
     PSECURITY_DESCRIPTOR sd = NULL;
     mw_ipc_server *server;
     HANDLE pipe;
     HANDLE event;
+    int n;
 
     if (!out)
         return MW_ERR_INVALID;
     *out = NULL;
     if (!local_path_ok(path, NULL))
         return MW_ERR_INVALID;
+    if (!current_user_sid_string(user_sid, sizeof user_sid))
+        return MW_ERR_IO;
+    if (strcmp(user_sid, "S-1-5-18") == 0)
+        n = snprintf(sddl, sizeof sddl,
+                     "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x%08lx;;;IU)",
+                     (unsigned long)MW_IPC_CLIENT_ACCESS);
+    else
+        n = snprintf(sddl, sizeof sddl,
+                     "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;%s)"
+                     "(A;;0x%08lx;;;IU)",
+                     user_sid, (unsigned long)MW_IPC_CLIENT_ACCESS);
+    if (n < 0 || (size_t)n >= sizeof sddl)
+        return MW_ERR_RANGE;
     if (!ConvertStringSecurityDescriptorToSecurityDescriptorA(
             sddl, SDDL_REVISION_1, &sd, NULL))
         return MW_ERR_IO;
-    sa.nLength = (DWORD)sizeof sa;
-    sa.lpSecurityDescriptor = sd;
-    sa.bInheritHandle = FALSE;
-    pipe = CreateNamedPipeA(
-        path,
-        PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED |
-            FILE_FLAG_FIRST_PIPE_INSTANCE,
-        PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT |
-            PIPE_REJECT_REMOTE_CLIENTS,
-        1, MW_IPC_PIPE_BUF, MW_IPC_PIPE_BUF, 0, &sa);
-    LocalFree(sd);
-    if (pipe == INVALID_HANDLE_VALUE)
+    pipe = create_pipe_instance(path, sd, 1);
+    if (pipe == INVALID_HANDLE_VALUE) {
+        LocalFree(sd);
         return MW_ERR_IO;
+    }
     event = CreateEventA(NULL, TRUE, FALSE, NULL);
     if (!event) {
         CloseHandle(pipe);
+        LocalFree(sd);
         return MW_ERR_NOMEM;
     }
     server = mw_calloc(1, sizeof *server);
     if (!server) {
         CloseHandle(event);
         CloseHandle(pipe);
+        LocalFree(sd);
         return MW_ERR_NOMEM;
     }
     (void)snprintf(server->path, sizeof server->path, "%s", path);
     server->pipe = pipe;
     server->event = event;
+    server->sd = sd;
+    if (arm_listen(server) != MW_OK) {
+        CloseHandle(server->event);
+        CloseHandle(server->pipe);
+        LocalFree(server->sd);
+        free(server);
+        return MW_ERR_IO;
+    }
     *out = server;
     return MW_OK;
 }
@@ -353,78 +613,71 @@ int mw_ipc_server_fd(const mw_ipc_server *server)
     return -1;
 }
 
-static mw_err connect_arm(mw_ipc_server *server, int *ready)
+void *mw_ipc_server_event(const mw_ipc_server *server)
 {
-    BOOL ok;
-    DWORD err;
-
-    *ready = 0;
-    memset(&server->ov, 0, sizeof server->ov);
-    server->ov.hEvent = server->event;
-    ResetEvent(server->event);
-    ok = ConnectNamedPipe(server->pipe, &server->ov);
-    if (ok) {
-        *ready = 1;
-        return MW_OK;
-    }
-    err = GetLastError();
-    if (err == ERROR_IO_PENDING) {
-        server->connect_pending = 1;
-        return MW_OK;
-    }
-    if (err == ERROR_PIPE_CONNECTED) {
-        *ready = 1;
-        return MW_OK;
-    }
-    return MW_ERR_IO;
+    return server ? (void *)server->event : NULL;
 }
 
 mw_err mw_ipc_server_accept_timeout(mw_ipc_server *server, int timeout_ms,
                                     mw_ipc_conn **out)
 {
     mw_ipc_conn *conn = NULL;
+    ULONGLONG deadline = 0;
     DWORD wait;
 
     if (!server || !out)
         return MW_ERR_INVALID;
     *out = NULL;
-    if (server->connected)
-        return MW_ERR_INVALID;
-
-    if (!server->connect_pending) {
-        int ready = 0;
-        mw_err rc = connect_arm(server, &ready);
-
-        if (rc != MW_OK)
-            return rc;
-        if (ready)
-            goto connected;
-    }
-    wait = WaitForSingleObject(server->event,
-                               timeout_ms < 0 ? INFINITE
-                                              : (DWORD)timeout_ms);
-    if (wait == WAIT_TIMEOUT)
-        return MW_ERR_TIMEOUT;
-    if (wait != WAIT_OBJECT_0)
+    if (ensure_listener(server) != MW_OK) {
+        SetEvent(server->event);
         return MW_ERR_IO;
-    {
-        DWORD got = 0;
-        DWORD err;
-
-        server->connect_pending = 0;
-        if (!GetOverlappedResult(server->pipe, &server->ov, &got, FALSE)) {
-            err = GetLastError();
-            if (err != ERROR_PIPE_CONNECTED)
-                return MW_ERR_IO;
+    }
+    if (timeout_ms >= 0)
+        deadline = GetTickCount64() + (ULONGLONG)timeout_ms;
+    if (!server->connect_ready) {
+        wait = WaitForSingleObject(server->event,
+                                   timeout_ms < 0 ? INFINITE
+                                                  : remaining_ms(deadline));
+        if (wait == WAIT_TIMEOUT)
+            return MW_ERR_TIMEOUT;
+        if (wait != WAIT_OBJECT_0) {
+            drop_listener(server);
+            SetEvent(server->event);
+            return MW_ERR_IO;
         }
-    }
+        {
+            DWORD got = 0;
+            DWORD err;
 
-connected:
-    if (!conn_alloc(server->pipe, 1, server, &conn)) {
-        (void)DisconnectNamedPipe(server->pipe);
-        return MW_ERR_NOMEM;
+            server->connect_pending = 0;
+            if (!GetOverlappedResult(server->pipe, &server->ov, &got,
+                                     FALSE)) {
+                err = GetLastError();
+                if (err != ERROR_PIPE_CONNECTED) {
+                    drop_listener(server);
+                    SetEvent(server->event);
+                    return MW_ERR_IO;
+                }
+            }
+        }
+        server->connect_ready = 1;
     }
-    server->connected = 1;
+    {
+        HANDLE accepted = server->pipe;
+
+        server->pipe = INVALID_HANDLE_VALUE;
+        server->connect_pending = 0;
+        server->connect_ready = 0;
+        ResetEvent(server->event);
+        if (!conn_alloc(accepted, 1, server, &conn)) {
+            (void)DisconnectNamedPipe(accepted);
+            CloseHandle(accepted);
+            prepare_next_listener(server);
+            return MW_ERR_NOMEM;
+        }
+        server->active_conns++;
+        prepare_next_listener(server);
+    }
     *out = conn;
     return MW_OK;
 }
@@ -436,20 +689,20 @@ mw_err mw_ipc_server_accept(mw_ipc_server *server, mw_ipc_conn **out)
 
 void mw_ipc_server_close(mw_ipc_server *server)
 {
-    if (!server)
+    if (!server || server->closing)
         return;
-    if (server->connect_pending && server->pipe != INVALID_HANDLE_VALUE) {
-        DWORD got = 0;
-
-        (void)CancelIoEx(server->pipe, &server->ov);
-        (void)GetOverlappedResult(server->pipe, &server->ov, &got, TRUE);
-        server->connect_pending = 0;
-    }
-    if (server->pipe != INVALID_HANDLE_VALUE)
-        CloseHandle(server->pipe);
-    if (server->event)
+    server->closing = 1;
+    drop_listener(server);
+    if (server->event) {
         CloseHandle(server->event);
-    free(server);
+        server->event = NULL;
+    }
+    if (server->sd) {
+        LocalFree(server->sd);
+        server->sd = NULL;
+    }
+    if (server->active_conns == 0)
+        free(server);
 }
 
 mw_err mw_ipc_client_connect_timeout(const char *path, int timeout_ms,
@@ -475,7 +728,7 @@ mw_err mw_ipc_client_connect_timeout(const char *path, int timeout_ms,
             return MW_ERR_PERM;
         return MW_ERR_IO;
     }
-    pipe = CreateFileA(path, GENERIC_READ | GENERIC_WRITE, 0, NULL,
+    pipe = CreateFileA(path, (DWORD)MW_IPC_CLIENT_ACCESS, 0, NULL,
                        OPEN_EXISTING, FILE_FLAG_OVERLAPPED, NULL);
     if (pipe == INVALID_HANDLE_VALUE) {
         err = GetLastError();
@@ -512,31 +765,281 @@ int mw_ipc_conn_fd(const mw_ipc_conn *conn)
     return -1;
 }
 
+static int ensure_recv_buf(mw_ipc_conn *conn, size_t size)
+{
+    size_t want;
+    uint8_t *grown;
+
+    if (size <= conn->cap)
+        return 1;
+    want = size ? size : 1;
+    grown = mw_realloc_array(conn->buf, want, 1);
+    if (!grown)
+        return 0;
+    conn->buf = grown;
+    conn->cap = want;
+    return 1;
+}
+
+/* Returns 1 when the read completed synchronously, 0 when pending, -1 on
+ * error (read_err set and read_event signaled so a waiter wakes). */
+static int start_read_op(mw_ipc_conn *conn)
+{
+    uint8_t *dst;
+    DWORD want;
+    DWORD got = 0;
+    BOOL ok;
+
+    if (conn->frame_ready)
+        return 1;
+    if (conn->header_used < sizeof conn->header) {
+        dst = conn->header + conn->header_used;
+        want = (DWORD)(sizeof conn->header - conn->header_used);
+    } else if (conn->body_used < conn->body_len) {
+        dst = conn->buf + conn->body_used;
+        want = (DWORD)(conn->body_len - conn->body_used);
+    } else {
+        conn->frame_ready = 1;
+        SetEvent(conn->read_event);
+        return 1;
+    }
+    memset(&conn->read_ov, 0, sizeof conn->read_ov);
+    conn->read_ov.hEvent = conn->read_event;
+    ResetEvent(conn->read_event);
+    ok = ReadFile(conn->handle, dst, want, &got, &conn->read_ov);
+    if (ok) {
+        if (got == 0) {
+            conn->read_err = MW_ERR_IO;
+            SetEvent(conn->read_event);
+            return -1;
+        }
+        if (conn->header_used < sizeof conn->header)
+            conn->header_used += got;
+        else
+            conn->body_used += got;
+        return 1;
+    }
+    if (GetLastError() == ERROR_IO_PENDING) {
+        conn->read_pending = 1;
+        return 0;
+    }
+    conn->read_err = MW_ERR_IO;
+    SetEvent(conn->read_event);
+    return -1;
+}
+
+static void arm_next_header_read(mw_ipc_conn *conn)
+{
+    for (;;) {
+        int r;
+
+        if (conn->read_pending || conn->read_err != MW_OK)
+            break;
+        if (conn->header_used >= sizeof conn->header) {
+            SetEvent(conn->read_event);
+            break;
+        }
+        r = start_read_op(conn);
+        if (r <= 0)
+            break;
+    }
+}
+
+static mw_err process_nonblocking_read(mw_ipc_conn *conn)
+{
+    for (;;) {
+        if (conn->read_err != MW_OK)
+            return conn->read_err;
+        if (conn->frame_ready)
+            return MW_OK;
+        if (conn->read_pending) {
+            DWORD got = 0;
+
+            if (!GetOverlappedResult(conn->handle, &conn->read_ov, &got,
+                                     FALSE)) {
+                if (GetLastError() == ERROR_IO_INCOMPLETE)
+                    return MW_ERR_TIMEOUT;
+                conn->read_pending = 0;
+                conn->read_err = MW_ERR_IO;
+                return MW_ERR_IO;
+            }
+            conn->read_pending = 0;
+            ResetEvent(conn->read_event);
+            if (got == 0) {
+                conn->read_err = MW_ERR_IO;
+                return MW_ERR_IO;
+            }
+            if (conn->header_used < sizeof conn->header)
+                conn->header_used += got;
+            else
+                conn->body_used += got;
+            continue;
+        }
+        if (conn->header_used < sizeof conn->header) {
+            int r = start_read_op(conn);
+
+            if (r < 0)
+                return conn->read_err;
+            if (r == 0)
+                return MW_ERR_TIMEOUT;
+            continue;
+        }
+        if (!conn->header_valid) {
+            uint32_t size;
+
+            if (get_u16(conn->header) != MW_IPC_FRAME_VERSION) {
+                conn->read_err = MW_ERR_PARSE;
+                return MW_ERR_PARSE;
+            }
+            size = get_u32(conn->header + 2);
+            if (size > MW_IPC_MAX_BODY) {
+                conn->read_err = MW_ERR_RANGE;
+                return MW_ERR_RANGE;
+            }
+            if (!ensure_recv_buf(conn, size))
+                return MW_ERR_NOMEM;
+            conn->body_len = size;
+            conn->body_used = 0;
+            conn->header_valid = 1;
+            if (size == 0) {
+                conn->frame_ready = 1;
+                return MW_OK;
+            }
+        }
+        if (conn->body_used < conn->body_len) {
+            int r = start_read_op(conn);
+
+            if (r < 0)
+                return conn->read_err;
+            if (r == 0)
+                return MW_ERR_TIMEOUT;
+            continue;
+        }
+        conn->frame_ready = 1;
+        return MW_OK;
+    }
+}
+
 mw_err mw_ipc_conn_set_nonblocking(mw_ipc_conn *conn)
 {
-    (void)conn;
-    return MW_ERR_IO;
+    if (!conn)
+        return MW_ERR_INVALID;
+    if (conn->nonblocking)
+        return MW_OK;
+    conn->nonblocking = 1;
+    conn->read_pending = 0;
+    conn->write_pending = 0;
+    conn->header_used = 0;
+    conn->header_valid = 0;
+    conn->body_len = 0;
+    conn->body_used = 0;
+    conn->frame_ready = 0;
+    conn->read_err = MW_OK;
+    ResetEvent(conn->read_event);
+    ResetEvent(conn->write_event);
+    arm_next_header_read(conn);
+    return MW_OK;
+}
+
+void *mw_ipc_conn_read_event(const mw_ipc_conn *conn)
+{
+    return conn ? (void *)conn->read_event : NULL;
+}
+
+void *mw_ipc_conn_write_event(const mw_ipc_conn *conn)
+{
+    return conn ? (void *)conn->write_event : NULL;
 }
 
 mw_err mw_ipc_conn_recv_nonblocking(mw_ipc_conn *conn, const void **body,
                                     size_t *len)
 {
-    (void)conn;
-    (void)body;
-    (void)len;
-    return MW_ERR_IO;
+    mw_err rc;
+
+    if (!conn || !body || !len)
+        return MW_ERR_INVALID;
+    *body = NULL;
+    *len = 0;
+    if (!conn->nonblocking)
+        return MW_ERR_INVALID;
+    rc = process_nonblocking_read(conn);
+    if (rc != MW_OK)
+        return rc;
+    refresh_client_identity(conn);
+    *body = conn->buf;
+    *len = conn->body_len;
+    conn->header_used = 0;
+    conn->header_valid = 0;
+    conn->body_len = 0;
+    conn->body_used = 0;
+    conn->frame_ready = 0;
+    arm_next_header_read(conn);
+    return MW_OK;
 }
 
 int mw_ipc_conn_has_pending_output(const mw_ipc_conn *conn)
 {
-    (void)conn;
-    return 0;
+    return conn && conn->out && conn->out_off < conn->out_len;
 }
 
 mw_err mw_ipc_conn_flush(mw_ipc_conn *conn)
 {
-    (void)conn;
-    return MW_ERR_IO;
+    if (!conn)
+        return MW_ERR_INVALID;
+    if (!conn->nonblocking)
+        return MW_OK;
+    for (;;) {
+        if (!conn->out || conn->out_off >= conn->out_len) {
+            free(conn->out);
+            conn->out = NULL;
+            conn->out_len = 0;
+            conn->out_off = 0;
+            conn->write_pending = 0;
+            ResetEvent(conn->write_event);
+            return MW_OK;
+        }
+        if (conn->write_pending) {
+            DWORD sent = 0;
+
+            if (!GetOverlappedResult(conn->handle, &conn->write_ov, &sent,
+                                     FALSE)) {
+                if (GetLastError() == ERROR_IO_INCOMPLETE)
+                    return MW_ERR_TIMEOUT;
+                conn->write_pending = 0;
+                return MW_ERR_IO;
+            }
+            conn->write_pending = 0;
+            ResetEvent(conn->write_event);
+            if (sent == 0)
+                return MW_ERR_IO;
+            conn->out_off += sent;
+            if (conn->out_off >= conn->out_len)
+                continue;
+        } else {
+            DWORD sent = 0;
+            DWORD remaining = (DWORD)(conn->out_len - conn->out_off);
+            BOOL ok;
+
+            memset(&conn->write_ov, 0, sizeof conn->write_ov);
+            conn->write_ov.hEvent = conn->write_event;
+            ResetEvent(conn->write_event);
+            ok = WriteFile(conn->handle, conn->out + conn->out_off,
+                           remaining, &sent, &conn->write_ov);
+            if (ok) {
+                if (sent == 0)
+                    return MW_ERR_IO;
+                conn->out_off += sent;
+                if (conn->out_off >= conn->out_len)
+                    continue;
+            } else {
+                if (GetLastError() == ERROR_IO_PENDING) {
+                    conn->write_pending = 1;
+                    return MW_ERR_TIMEOUT;
+                }
+                return MW_ERR_IO;
+            }
+        }
+    }
 }
 
 const mw_ipc_peer *mw_ipc_conn_peer(const mw_ipc_conn *conn)
@@ -561,9 +1064,27 @@ mw_err mw_ipc_conn_send(mw_ipc_conn *conn, const void *body, size_t len)
         return MW_ERR_RANGE;
     if (len > 0 && !body)
         return MW_ERR_INVALID;
-    deadline = GetTickCount64() + (ULONGLONG)conn->timeout_ms;
     put_u16(header, MW_IPC_FRAME_VERSION);
     put_u32(header + 2, (uint32_t)len);
+    if (conn->nonblocking) {
+        uint8_t *queued;
+
+        if (mw_ipc_conn_has_pending_output(conn))
+            return MW_ERR_BUSY;
+        if (len > SIZE_MAX - sizeof header)
+            return MW_ERR_RANGE;
+        queued = mw_calloc(sizeof header + len, 1);
+        if (!queued)
+            return MW_ERR_NOMEM;
+        memcpy(queued, header, sizeof header);
+        if (len > 0)
+            memcpy(queued + sizeof header, body, len);
+        conn->out = queued;
+        conn->out_len = sizeof header + len;
+        conn->out_off = 0;
+        return mw_ipc_conn_flush(conn);
+    }
+    deadline = GetTickCount64() + (ULONGLONG)conn->timeout_ms;
     rc = io_write(conn->handle, conn->event, header, sizeof header, deadline);
     if (rc != MW_OK || len == 0)
         return rc;
@@ -577,7 +1098,7 @@ mw_err mw_ipc_conn_recv(mw_ipc_conn *conn, const void **body, size_t *len)
     ULONGLONG deadline;
     mw_err rc;
 
-    if (!conn || !body || !len)
+    if (!conn || !body || !len || conn->nonblocking)
         return MW_ERR_INVALID;
     *body = NULL;
     *len = 0;
@@ -606,6 +1127,7 @@ mw_err mw_ipc_conn_recv(mw_ipc_conn *conn, const void **body, size_t *len)
         if (rc != MW_OK)
             return rc;
     }
+    refresh_client_identity(conn);
     *body = conn->buf;
     *len = (size_t)size;
     return MW_OK;
@@ -613,20 +1135,47 @@ mw_err mw_ipc_conn_recv(mw_ipc_conn *conn, const void **body, size_t *len)
 
 void mw_ipc_conn_close(mw_ipc_conn *conn)
 {
+    mw_ipc_server *server;
+
     if (!conn)
         return;
-    if (conn->from_server) {
-        if (conn->server) {
-            (void)DisconnectNamedPipe(conn->handle);
-            conn->server->connected = 0;
-            conn->server->connect_pending = 0;
+    server = conn->server;
+    if (conn->handle && conn->handle != INVALID_HANDLE_VALUE) {
+        if (conn->read_pending) {
+            DWORD got = 0;
+
+            (void)CancelIoEx(conn->handle, &conn->read_ov);
+            (void)GetOverlappedResult(conn->handle, &conn->read_ov, &got,
+                                      TRUE);
+            conn->read_pending = 0;
         }
-    } else if (conn->handle != INVALID_HANDLE_VALUE) {
+        if (conn->write_pending) {
+            DWORD sent = 0;
+
+            (void)CancelIoEx(conn->handle, &conn->write_ov);
+            (void)GetOverlappedResult(conn->handle, &conn->write_ov, &sent,
+                                      TRUE);
+            conn->write_pending = 0;
+        }
+        (void)CancelIoEx(conn->handle, NULL);
+        if (conn->from_server)
+            (void)DisconnectNamedPipe(conn->handle);
         CloseHandle(conn->handle);
     }
     if (conn->event)
         CloseHandle(conn->event);
+    if (conn->read_event)
+        CloseHandle(conn->read_event);
+    if (conn->write_event)
+        CloseHandle(conn->write_event);
     free(conn->buf);
+    free(conn->out);
     mw_memzero(conn, sizeof *conn);
     free(conn);
+    if (server) {
+        if (server->active_conns > 0)
+            server->active_conns--;
+        if (server->closing && server->active_conns == 0)
+            free(server);
+    }
 }

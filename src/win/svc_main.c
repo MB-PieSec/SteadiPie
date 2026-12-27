@@ -163,6 +163,10 @@ static void handle_conn(mw_tz_state *tz, mw_ipc_conn *conn)
         return;
     if (mw_ipc_conn_recv(conn, &body, &len) != MW_OK)
         return;
+    /* The post-read impersonation refresh is authoritative; fail closed
+     * before parsing or acting on any request if it changed the verdict. */
+    if (!mw_ipc_conn_peer_trusted(conn))
+        return;
     if (mw_json_parse(body, len, &req) != MW_OK) {
         reply_error_code(conn, 0, MW_IPC_CODE_BAD_REQUEST,
                          MW_IPC_ERR_BAD_REQUEST);

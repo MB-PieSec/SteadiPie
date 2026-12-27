@@ -2,7 +2,8 @@
 
 Status: **CUI window, WFP firewall backend (kill switch and per-app rules),
 the service with named-pipe IPC and the timezone backend, the portable
-HTTP/TLS/geo/reputation layer, and Windows network monitoring plus reconnect.**
+HTTP/TLS/geo/reputation layer, Windows network monitoring plus reconnect, and
+multiplexed named-pipe IPC with SID authorization helpers.**
 `steadipie-win.exe` shows the service state and the timezone controls;
 `steadipie-win-fw.exe` drives the WFP backend (M12.2, app rules M12.4);
 `steadipie-win-svc.exe` is the Windows service (M12.3). The full Linux
@@ -57,6 +58,36 @@ and its children. Windows arguments allow backslashes for normal executable
 paths; quotes remain rejected. The Windows regression test covers adapter
 classification, live interface/IPv6/monitor queries, gateway lookup, quoted
 argument round-trips, failure exits and the job-object timeout.
+
+## Named-pipe IPC multiplexing and authorization (WP7)
+
+`src/daemon/ipc_win32.c` creates named-pipe instances with
+`PIPE_UNLIMITED_INSTANCES` and replaces the listening instance as soon as a
+client is accepted, so accepted connections stay active concurrently. The
+server exposes `mw_ipc_server_event()` and connections expose
+`mw_ipc_conn_read_event()`/`mw_ipc_conn_write_event()` for the Windows event
+loop (`src/daemon/event_loop_win32.c`, `WaitForMultipleObjects`). Nonblocking
+mode implements incremental overlapped receive into header/body state and a
+single queued outbound frame with `MW_ERR_BUSY`/`MW_ERR_TIMEOUT`/`flush`
+semantics matching Linux. Accepted server connections obtain the client
+process id and preliminary token SID before reading (for the legacy
+reject-before-read gate). After the first completed read it impersonates the
+pipe client (`ImpersonateNamedPipeClient` + `OpenThreadToken`, which real
+Windows only permits after reading client bytes) to refresh the authoritative
+SID/trust verdict and fails closed on mismatch; the service rechecks after
+reading before parsing a request. The pipe DACL grants interactive users exact
+read/write/attribute/sync rights without `FILE_CREATE_PIPE_INSTANCE`, while
+SYSTEM, Administrators and the daemon's own user can create instances; if
+listener creation fails the next accept retries instead of permanently
+disabling the server.
+
+`include/mw/ipc_auth.h` / `src/common/ipc_auth.c` implement the D-W4 policy:
+per-user SID allowlist, public read-only queries plus `panic` for any
+authenticated SID, restricted mutating commands for allowlisted SIDs, and a
+per-SID token-bucket connection rate limit. The service/daemon consume these
+helpers in WP8/WP11a/WP12; the old interactive-token check remains as the
+reject-before-read gate for the current minimal service. Wire-level semantics
+(framing, 64 KiB cap, 2 s timeout) are unchanged.
 
 ## WFP firewall (M12.2)
 
@@ -209,9 +240,9 @@ cmake --build build-win
 ctest --test-dir build-win --output-on-failure
 ```
 
-`ctest` runs the seven Windows tests under Wine (`win_wfp_rules`,
+`ctest` runs the eight Windows tests under Wine (`win_wfp_rules`,
 `win_wfp_backend`, `win_svc`, `win_runtime`, `win_core`, `win_net`,
-`win_http`). On the
+`win_ipc`, `win_http`). On the
 Linux cross-build, `win_http` additionally needs host `python3` and `openssl`
 (used to generate the temporary CA/cert and run the loopback HTTPS server);
 if either is missing it falls back to running the executable's portable checks
@@ -226,8 +257,8 @@ console window), `build-win/steadipie-win-fw.exe` (console firewall tool),
 `build-win/steadipie-win-test-wfp-backend.exe` (WFP backend link/read-only smoke),
 and the portable/runtime Windows tests (`steadipie-win-test-svc.exe`,
 `steadipie-win-test-runtime.exe`, `steadipie-win-test-core.exe`,
-`steadipie-win-test-http.exe`, `steadipie-win-test-net.exe`), all linkable
-and runnable under Wine. On
+`steadipie-win-test-http.exe`, `steadipie-win-test-net.exe`,
+`steadipie-win-test-ipc.exe`), all linkable and runnable under Wine. On
 Linux the same tree configures and builds exactly as before — the Windows
 guards in `CMakeLists.txt` only skip the Linux-only targets (daemon, CLI,
 launcher, hotkey helper, tests) when the target system is Windows.
