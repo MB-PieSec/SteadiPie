@@ -26,10 +26,11 @@ typedef struct mw_reconnect {
 } mw_reconnect;
 
 /* Replaces the command. Every argument is validated into locals first (not
- * empty, printable ASCII only, no quote or backslash, shorter than
- * MW_RECONNECT_ARG_MAX), so a bad array leaves this object unchanged.
- * Enabling with no arguments is invalid; argc == 0 with enabled == 0 clears
- * the command. A successful set also clears the attempt history. */
+ * empty, printable ASCII only, no quote, shorter than MW_RECONNECT_ARG_MAX;
+ * backslash is also refused on Linux but allowed on Windows for normal
+ * filesystem paths), so a bad array leaves this object unchanged. Enabling
+ * with no arguments is invalid; argc == 0 with enabled == 0 clears the
+ * command. A successful set also clears the attempt history. */
 mw_err mw_reconnect_set(mw_reconnect *r, int enabled, const char *const *argv,
                         size_t argc);
 
@@ -37,11 +38,12 @@ mw_err mw_reconnect_set(mw_reconnect *r, int enabled, const char *const *argv,
  * has passed (or nothing was attempted yet). */
 int mw_reconnect_due(const mw_reconnect *r, unsigned long long now);
 
-/* Runs the command without a shell (fork + execvp, no shell, no expansion),
- * kills it after MW_RECONNECT_TIMEOUT_MS, and records time, count and result
- * so a slow VPN command cannot stall the daemon forever. Disabled or invalid
- * state returns 0 without forking or changing the attempt history.
- * 1 when it exited 0. */
+/* Runs the command without a shell: fork + execvp on Linux, CreateProcessW
+ * with Windows argv quoting and a kill-on-close Job Object on Windows. Kills
+ * the process (and on Windows its job) after MW_RECONNECT_TIMEOUT_MS, and
+ * records time, count and result so a slow VPN command cannot stall the
+ * daemon forever. Disabled or invalid state returns 0 without starting a
+ * process or changing the attempt history. 1 when it exited 0. */
 int mw_reconnect_run(mw_reconnect *r, unsigned long long now);
 
 #endif /* MW_RECONNECT_H */

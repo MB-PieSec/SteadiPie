@@ -1,8 +1,8 @@
 # Windows build (M12.1-M12.4)
 
 Status: **CUI window, WFP firewall backend (kill switch and per-app rules),
-the service with named-pipe IPC and the timezone backend, and the portable
-HTTP/TLS/geo/reputation layer.**
+the service with named-pipe IPC and the timezone backend, the portable
+HTTP/TLS/geo/reputation layer, and Windows network monitoring plus reconnect.**
 `steadipie-win.exe` shows the service state and the timezone controls;
 `steadipie-win-fw.exe` drives the WFP backend (M12.2, app rules M12.4);
 `steadipie-win-svc.exe` is the Windows service (M12.3). The full Linux
@@ -24,6 +24,39 @@ creates a temporary CA and loopback HTTPS server with the host's Python 3 and
 `openssl` CLI and verifies GET/POST, CA override/failure, geo/reputation
 lookups, the offline MMDB fixture, and that invalid overrides make zero
 network connections. No Windows UI exposes this layer yet (WP11b/WP12).
+
+## Network monitoring and reconnect (WP5)
+
+`src/net/netmon_win32.c` enumerates adapters with `GetIfTable2` (friendly
+alias/description, interface type, hardware flag, filter-interface skip),
+classifies physical adapters from hardware/type metadata and tunnels from
+`IF_TYPE_TUNNEL`/`IF_TYPE_PPP` plus Linux and Windows tunnel names
+(WireGuard/Wintun/TAP/OpenVPN/NordLynx/Tailscale etc.), and finds the first
+active preferred global IPv6 address with `GetAdaptersAddresses` (skipping
+loopback, link-local, multicast and IPv4-mapped addresses). `mw_netmon_open`
+registers `NotifyIpInterfaceChange`, `NotifyUnicastIpAddressChange` and
+`NotifyRouteChange2`; `mw_netmon_event` returns the waitable event handle and
+`mw_netmon_poll` drains the pending `MW_NET_EVENT_*` bits. `mw_netmon_fd`
+returns -1 on Windows.
+
+`src/net/gwmon_win32.c` resolves the default route with `GetBestRoute2` and
+scans `GetIpForwardTable2` for policy-routed tunnel routes, excluding
+loopback/link-local/multicast destinations and connected routes matching a
+tunnel interface's own unicast prefix, filling the same `mw_gw_state`
+consumed by the kill-switch pin gate. WireGuard peer endpoints
+are Linux-only (generic netlink), so on Windows a gateway-less tunnel leaves
+`peers.count == 0` and the pin gate fails closed.
+
+`src/net/reconnect.c` keeps the argv validation and cooldown shared. On
+Windows `mw_reconnect_run` builds a correctly quoted command line (spaces and
+trailing backslashes included), converts it to UTF-16, starts the process
+suspended with `CreateProcessW` (`CREATE_NO_WINDOW`, no shell) in a
+kill-on-close Job Object, then resumes it. Timeout uses
+`MW_RECONNECT_TIMEOUT_MS`; on expiry `TerminateJobObject` kills the process
+and its children. Windows arguments allow backslashes for normal executable
+paths; quotes remain rejected. The Windows regression test covers adapter
+classification, live interface/IPv6/monitor queries, gateway lookup, quoted
+argument round-trips, failure exits and the job-object timeout.
 
 ## WFP firewall (M12.2)
 
@@ -176,8 +209,9 @@ cmake --build build-win
 ctest --test-dir build-win --output-on-failure
 ```
 
-`ctest` runs the six Windows tests under Wine (`win_wfp_rules`,
-`win_wfp_backend`, `win_svc`, `win_runtime`, `win_core`, `win_http`). On the
+`ctest` runs the seven Windows tests under Wine (`win_wfp_rules`,
+`win_wfp_backend`, `win_svc`, `win_runtime`, `win_core`, `win_net`,
+`win_http`). On the
 Linux cross-build, `win_http` additionally needs host `python3` and `openssl`
 (used to generate the temporary CA/cert and run the loopback HTTPS server);
 if either is missing it falls back to running the executable's portable checks
@@ -192,7 +226,8 @@ console window), `build-win/steadipie-win-fw.exe` (console firewall tool),
 `build-win/steadipie-win-test-wfp-backend.exe` (WFP backend link/read-only smoke),
 and the portable/runtime Windows tests (`steadipie-win-test-svc.exe`,
 `steadipie-win-test-runtime.exe`, `steadipie-win-test-core.exe`,
-`steadipie-win-test-http.exe`), all linkable and runnable under Wine. On
+`steadipie-win-test-http.exe`, `steadipie-win-test-net.exe`), all linkable
+and runnable under Wine. On
 Linux the same tree configures and builds exactly as before — the Windows
 guards in `CMakeLists.txt` only skip the Linux-only targets (daemon, CLI,
 launcher, hotkey helper, tests) when the target system is Windows.

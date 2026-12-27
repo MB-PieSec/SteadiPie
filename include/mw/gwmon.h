@@ -11,8 +11,10 @@
  * a gateway-less tunnel route has no gateway, so its WireGuard peer
  * endpoint(s) are read from the kernel and matched on IP and port (BUG-147).
  * Nothing in mw_ip_state (ipmon.h) or mw_reconnect (reconnect.h) carries a
- * remote or gateway address, so this is a new, narrow, Linux-only lookup --
- * it never touches the firewall itself. */
+ * remote or gateway address, so this is a new, narrow platform lookup -- it
+ * never touches the firewall itself. Linux uses rtnetlink generic netlink for
+ * WireGuard peers; Windows uses GetBestRoute2/GetIpForwardTable2 and leaves
+ * peers empty (gateway-less tunnel pins fail closed there). */
 
 #define MW_GW_MAX_PEERS 4
 #define MW_GW_MAX_POLICY_OIFS 16
@@ -71,7 +73,9 @@ typedef struct mw_gw_state {
  * on error. For BUG-158, if no main-table tunnel default route exists, the
  * lookup also scans non-main, non-local tables for a route through a
  * recognized tunnel interface and sets out->policy_routed=1; otherwise it
- * stays 0. Linux-only. */
+ * stays 0. On Windows the equivalent route scan uses GetBestRoute2 and
+ * GetIpForwardTable2; WireGuard peer endpoints are not available there, so a
+ * gateway-less tunnel reports peers.count==0 and ksctl fails closed. */
 mw_err mw_gwmon_lookup(mw_ip_family family, mw_gw_state *out);
 
 /* Pure parser for one RTM_GETROUTE dump reply buffer (a sequence of
