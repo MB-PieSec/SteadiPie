@@ -18,7 +18,16 @@
  * Chromium launches the host with the extension origin as argv[1]; Firefox
  * with no arguments. Both are accepted and ignored; only --socket PATH is
  * parsed (tests and non-default installs). */
+#ifndef _WIN32
 #define _POSIX_C_SOURCE 200809L
+#include <unistd.h>
+#else
+#include <io.h>
+#include <fcntl.h>
+#define STDIN_FILENO 0
+#define STDOUT_FILENO 1
+#include "win_register.h"
+#endif
 
 #include <mw/branding.h>
 #include <mw/ipc.h>
@@ -28,7 +37,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
 
 #define MW_HOST_MAX_MSG MW_IPC_MAX_BODY
 
@@ -39,7 +47,13 @@ static int read_exact(int fd, unsigned char *buf, size_t n)
     size_t got = 0;
 
     while (got < n) {
+#ifdef _WIN32
+        int r = _read(fd, buf + got,
+                      (unsigned)((n - got) > 0x7fffffffu ? 0x7fffffffu
+                                                         : n - got));
+#else
         ssize_t r = read(fd, buf + got, n - got);
+#endif
 
         if (r < 0) {
             if (errno == EINTR)
@@ -58,7 +72,13 @@ static int write_all(int fd, const unsigned char *buf, size_t n)
     size_t sent = 0;
 
     while (sent < n) {
+#ifdef _WIN32
+        int w = _write(fd, buf + sent,
+                       (unsigned)((n - sent) > 0x7fffffffu ? 0x7fffffffu
+                                                           : n - sent));
+#else
         ssize_t w = write(fd, buf + sent, n - sent);
+#endif
 
         if (w < 0) {
             if (errno == EINTR)
@@ -153,13 +173,18 @@ static void usage(void)
             "usage: %s-native-host [--socket PATH]\n"
             "  Validating stdio relay between the browser extension and the\n"
             "  daemon; Chromium's origin argument is accepted and ignored.\n"
+#ifdef _WIN32
+            "  Windows: --register writes per-user browser registry entries and\n"
+            "  manifests; --unregister removes them; --copy-extension DEST\n"
+            "  copies the sibling extension bundle.\n"
+#endif
             "  -h, --help  show this usage and exit.\n",
             MW_PRODUCT_SLUG);
 }
 
 int main(int argc, char **argv)
 {
-    char socket_path[128];
+    char socket_path[512];
     const char *given_socket = NULL;
     unsigned char hdr[4];
     static char body[MW_HOST_MAX_MSG];
@@ -170,6 +195,19 @@ int main(int argc, char **argv)
             usage();
             return 0;
         }
+#ifdef _WIN32
+        if (strcmp(argv[i], "--register") == 0)
+            return mw_native_host_win_register(0);
+        if (strcmp(argv[i], "--unregister") == 0)
+            return mw_native_host_win_register(1);
+        if (strcmp(argv[i], "--copy-extension") == 0) {
+            if (i + 1 >= argc) {
+                usage();
+                return 2;
+            }
+            return mw_native_host_win_copy_extension(argv[i + 1]);
+        }
+#endif
         if (strcmp(argv[i], "--socket") == 0) {
             if (i + 1 >= argc) {
                 usage();
@@ -186,6 +224,10 @@ int main(int argc, char **argv)
     } else if (mw_ipc_default_path(socket_path, sizeof socket_path) != MW_OK) {
         return 1;
     }
+#ifdef _WIN32
+    (void)_setmode(_fileno(stdin), _O_BINARY);
+    (void)_setmode(_fileno(stdout), _O_BINARY);
+#endif
 
     for (;;) {
         uint32_t len;

@@ -1,0 +1,9 @@
+{
+  "name": "@MW_PRODUCT_SLUG@_native_host",
+  "description": "@MW_PRODUCT_NAME@ browser extension bridge to the daemon",
+  "path": "@MW_WIN_NATIVE_HOST_JSON_PATH@",
+  "type": "stdio",
+  "allowed_extensions": [
+    "@MW_FIREFOX_EXTENSION_ID@"
+  ]
+}

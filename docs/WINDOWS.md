@@ -680,6 +680,36 @@ app:
 Tests in `win_ui` cover single-instance/activation polling, tray create/poll/
 destroy, and HKCU Run enable/disable with original value restore.
 
+## Windows native messaging host and browser registration (WP14)
+
+`src/native_host/main.c` builds as `steadipie-win-native-host.exe` with
+binary stdio framing (`_setmode` + `_read`/`_write`), the same validation
+allow-list (six browser commands), timeout/error replies and byte-for-byte
+IPC relay as Linux. Windows-specific `src/native_host/win_register.c` adds:
+
+- `steadipie-win-native-host.exe --register` writes per-user manifests under
+  `%LOCALAPPDATA%\<slug>\native-messaging\<slug>_native_host.{chromium,firefox}.json`
+  and registers them under HKCU for Chrome, Chromium, Edge, Brave and Firefox
+  (`...\NativeMessagingHosts\<slug>_native_host` default value). It also
+  stages the sibling `extension\chromium` and `extension\firefox` bundle into
+  `%LOCALAPPDATA%\<slug>\extension` with private DACLs. `--unregister` removes
+  the registry entries and manifests; `--copy-extension DEST` performs only
+  the extension copy. The runtime manifest JSON path is the actual host exe
+  path escaped for JSON; the extension IDs come from the same CMake variables
+  as Linux.
+- CMake generates the Windows extension bundle in the build and source tree
+  and inspection manifests `<slug>-win-native-host.{chromium,firefox}.json`
+  (using `packaging/native-messaging/windows-*.json.in`).
+- Tests: `win_native_host` exercises registration/unregistration with an
+  isolated test root and registry prefix, manifest contents, extension copy,
+  and a framed stdio relay over a fake named-pipe daemon; Node extension tests
+  (`win_extension_context/popup/webrtc/interstitial`) run when host Node is
+  available.
+
+On a Windows browser install, load unpacked `extension\chromium` or
+`extension\firefox` from the installed bundle (or `%LOCALAPPDATA%\...` after
+`--register`), then use the extension popup/interstitial against the service.
+
 ## Cross-build from Linux (MinGW-w64)
 
 Windows 10 and Windows 11 x64 are the target floor (`_WIN32_WINNT=0x0A00`).
@@ -710,11 +740,12 @@ cmake --build build-win
 ctest --test-dir build-win --output-on-failure
 ```
 
-`ctest` runs the sixteen Windows tests under Wine (`win_wfp_rules`,
+`ctest` runs the Windows tests under Wine (`win_wfp_rules`,
 `win_wfp_backend`, `win_daemon`, `win_svc`, `win_runtime`, `win_core`,
-`win_diagnostics`, `win_ui`, `win_net`, `win_ipc`, `win_service`, `win_dns`,
-`win_dns_takeover`, `win_http`, `win_svc_dns_restore`, and `win_ui_screens`
-with host Python). On the
+`win_diagnostics`, `win_ui`, `win_native_host`, `win_net`, `win_ipc`,
+`win_service`, `win_dns`, `win_dns_takeover`, `win_http`,
+`win_svc_dns_restore`; plus `win_ui_screens` when host Python and
+`win_extension_*` when host Node are available). On the
 Linux cross-build, `win_http` additionally needs host `python3` and `openssl`
 (used to generate the temporary CA/cert and run the loopback HTTPS server);
 if either is missing it falls back to running the executable's portable checks
@@ -725,12 +756,15 @@ Windows VM where a real WFP open must succeed.
 This produces `build-win/steadipie-win.exe` (a GUI subsystem binary; no
 console window), `build-win/steadipie-win-fw.exe` (console firewall tool),
 `build-win/steadipie-win-svc.exe` (service host/manager),
+`build-win/steadipie-win-native-host.exe` (browser native messaging host;
+`--register`/`--unregister`),
 `build-win/steadipie-win-test-wfp-rules.exe` (text-only render/parse),
 `build-win/steadipie-win-test-wfp-backend.exe` (WFP backend link/read-only smoke),
 and the portable/runtime Windows tests (`steadipie-win-test-svc.exe`,
 `steadipie-win-test-runtime.exe`, `steadipie-win-test-core.exe`,
 `steadipie-win-test-diagnostics.exe`, `steadipie-win-test-ui.exe`,
-`steadipie-win-test-http.exe`, `steadipie-win-test-net.exe`,
+`steadipie-win-test-native-host.exe`, `steadipie-win-test-http.exe`,
+`steadipie-win-test-net.exe`,
 `steadipie-win-test-ipc.exe`, `steadipie-win-test-service.exe`,
 `steadipie-win-test-dns.exe`, `steadipie-win-test-dns-takeover.exe`,
 `steadipie-win-test-daemon.exe`), all linkable and runnable under Wine. On
@@ -773,9 +807,9 @@ native app build.
   `steadipie-win-fw.exe` tool is still available for local WFP dry-run/recovery.
 - Windows desktop lifecycle (tray, named-mutex single instance, autostart,
   resources/AppUserModelID) is implemented in **WP13**. Native messaging
-  host/registration is **WP14**; Windows launcher/hardened browser is
-  **WP15**; hotkey helper is **WP16**; installer/signing is **WP17**;
-  CI/release/site/docs are **WP18**.
+  host/registration is implemented in **WP14**; Windows launcher/hardened
+  browser is **WP15**; hotkey helper is **WP16**; installer/signing is
+  **WP17**; CI/release/site/docs are **WP18**.
 - WFP translation is compile-checked only on this Linux host; run it under
   `--dev-revert-after` on real Windows before relying on it.
 - The Linux build is unchanged and remains the only fully tested one;

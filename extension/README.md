@@ -20,6 +20,12 @@ When iterating on templates, re-run `cmake -S . -B <build>` so the
 gitignored `extension/{chromium,firefox}/` folders are regenerated, then
 reload the unpacked extension in the browser's extensions page.
 
+On Windows, run `steadipie-win-native-host.exe --register` once to register
+the per-user native host and stage the extension bundle under
+`%LOCALAPPDATA%\<slug>\extension\{chromium,firefox}`; load the matching
+folder unpacked in Chromium/Edge/Brave or load `manifest.json` as a temporary
+add-on in Firefox. `--unregister` removes the registry entries and manifests.
+
 ## Toolbar popup
 
 The extension registers a toolbar action with the product mark (16/32/48/128

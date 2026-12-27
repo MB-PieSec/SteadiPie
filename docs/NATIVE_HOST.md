@@ -87,6 +87,33 @@ same change. The Firefox id is the fixed `<slug>@example.invalid` gecko id.
 A mismatch fails closed: the browser refuses the connection rather than
 talking to the wrong host.
 
+## Windows host and registration (WP14)
+
+On Windows the same relay builds as `steadipie-win-native-host.exe` with
+binary stdio (`_setmode`); Chrome/Chromium/Edge/Brave pass the extension
+origin as an ignored argument and Firefox passes none. Register the per-user
+bridge and stage the extension bundle from its sibling `extension` directory:
+
+```
+steadipie-win-native-host.exe --register
+steadipie-win-native-host.exe --unregister
+steadipie-win-native-host.exe --copy-extension D:\some\destination
+```
+
+`--register` writes JSON manifests under
+`%LOCALAPPDATA%\<slug>\native-messaging\` and sets HKCU default values for
+`Software\Google\Chrome\NativeMessagingHosts\<slug>_native_host`,
+`Chromium`, `Microsoft\Edge`, `BraveSoftware\Brave-Browser` and
+`Mozilla\NativeMessagingHosts`. It also copies the sibling
+`extension\chromium` / `extension\firefox` folders to
+`%LOCALAPPDATA%\<slug>\extension` with private ACLs. The manifest path is the
+current host `.exe` (JSON-escaped); extension IDs match the Linux manifests.
+Unregister removes those keys and manifests. CMake also generates inspection
+Windows manifests (`<slug>-win-native-host.{chromium,firefox}.json`) and the
+extension bundle in the build/source tree. Tests (`win_native_host` under
+Wine, plus Node extension tests) cover registration, extension copy and the
+framed relay over a fake named-pipe daemon.
+
 ## Limits (honest)
 
 - Request/response only: daemon push events are not forwarded yet; the

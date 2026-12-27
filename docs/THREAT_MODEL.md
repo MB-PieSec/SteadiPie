@@ -774,6 +774,16 @@ public IP. It does not change the IP; it aligns everything around it.
   exe path + `--minimized`), AppUserModelID and icon/version resources; the
   service-start helper's elevated child is trusted only by its sibling path
   resolution and fixed command line.
+- Windows native messaging host (WP14): the same validating stdio relay runs
+  as `steadipie-win-native-host.exe` with binary `_setmode`/`_read`/`_write`
+  framing and the same six-command allow-list; it still forwards only
+  validated frames to the named pipe. Per-user registration writes manifests
+  under `%LOCALAPPDATA%\` and HKCU native-messaging keys for Chrome, Chromium,
+  Edge, Brave and Firefox, stages the extension bundle with private ACLs, and
+  only uses the current executable's path in the manifest. What this does not
+  cover: real browser launch/registration was not exercised live on Windows
+  here (Wine tests use a fake named-pipe daemon); registry keys are per-user
+  HKCU, so all-user installs need installer-side registration in WP17.
 - Windows IPC, timezone and service (M12.3): the named pipe uses a protected
   DACL (System/Administrators full control, interactive users read/write),
   rejects remote clients and is first-instance only, so another process

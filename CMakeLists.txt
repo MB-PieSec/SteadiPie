@@ -8,6 +8,13 @@ set(MW_PRODUCT_SLUG "steadipie")
 
 project(${MW_PRODUCT_NAME} VERSION 0.3.3 LANGUAGES C)
 
+# Browser extension identity (shared by Linux and Windows manifests/tests).
+# The Chromium key fixes the unpacked extension id (BUG-076); recompute the
+# id if the key changes (tests verify the pair).
+set(MW_FIREFOX_EXTENSION_ID "${MW_PRODUCT_SLUG}@example.invalid")
+set(MW_CHROMIUM_EXTENSION_ID "jfbgmpoggldmpjceelikdnagcblcinhj")
+set(MW_CHROMIUM_EXTENSION_KEY "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEApmFFpqyyPf/zIAoct/3UlTyjgtlViSEkGKPrLFMrm4Mky3aCNb1xIeZSqL+mP8P84QiLnHeLPiNQSSYICFdE8pJj+p3Lvu4ZDonF/6B4/l/IMBPZge9n7A22WFZhAHyfhAT4ywNfihgvX8Loz+UitYUEFbMtMTNJOXMvPSyaVrrlBvDC7Py0h2fMUPmOLG2vHWFp9l9yEJuYSMWl+nNtH5l2cH9TD5D+HvaMgItZQofrgs9kkgwi5sa3tkFkr7B48iqkxnY2qGLqFose6CRyYObjZwbAV6YI0sZ/7mkBUE1Zaph98iS+Ik7YnWpXR5jN6y9QbwG51BYjKIrUOlUI/wIDAQAB")
+
 if(WIN32)
     enable_language(RC)
 endif()
@@ -333,6 +340,129 @@ if(WIN32)
     target_link_libraries(${MW_PRODUCT_SLUG}-win-svc PRIVATE mw_win_common
         mw_win_fw mw_win_hardening)
 
+    add_executable(${MW_PRODUCT_SLUG}-win-native-host
+        src/native_host/main.c
+        src/native_host/win_register.c)
+    target_include_directories(${MW_PRODUCT_SLUG}-win-native-host PRIVATE
+        ${CMAKE_BINARY_DIR}/include
+        ${CMAKE_SOURCE_DIR}/include)
+    target_compile_definitions(${MW_PRODUCT_SLUG}-win-native-host PRIVATE
+        _WIN32_WINNT=0x0A00 WIN32_LEAN_AND_MEAN
+        MW_CHROMIUM_EXTENSION_ID="${MW_CHROMIUM_EXTENSION_ID}"
+        MW_FIREFOX_EXTENSION_ID="${MW_FIREFOX_EXTENSION_ID}")
+    target_link_libraries(${MW_PRODUCT_SLUG}-win-native-host PRIVATE
+        mw_win_common mw_win_hardening)
+
+    # Windows browser extension bundle and native-host manifests.
+    foreach(_ext_dir ${CMAKE_BINARY_DIR} ${CMAKE_SOURCE_DIR})
+        foreach(_browser chromium firefox)
+            file(MAKE_DIRECTORY ${_ext_dir}/extension/${_browser}/icons)
+        endforeach()
+        configure_file(
+            extension/manifest.chromium.json.in
+            ${_ext_dir}/extension/chromium/manifest.json @ONLY)
+        configure_file(
+            extension/manifest.firefox.json.in
+            ${_ext_dir}/extension/firefox/manifest.json @ONLY)
+        configure_file(
+            extension/background.js.in
+            ${_ext_dir}/extension/chromium/background.js @ONLY)
+        configure_file(
+            extension/background.js.in
+            ${_ext_dir}/extension/firefox/background.js @ONLY)
+        configure_file(
+            extension/content.js.in
+            ${_ext_dir}/extension/chromium/content.js @ONLY)
+        configure_file(
+            extension/content.js.in
+            ${_ext_dir}/extension/firefox/content.js @ONLY)
+        configure_file(
+            extension/overrides.js
+            ${_ext_dir}/extension/chromium/overrides.js COPYONLY)
+        configure_file(
+            extension/overrides.js
+            ${_ext_dir}/extension/firefox/overrides.js COPYONLY)
+        configure_file(
+            extension/interstitial.html.in
+            ${_ext_dir}/extension/chromium/interstitial.html @ONLY)
+        configure_file(
+            extension/interstitial.html.in
+            ${_ext_dir}/extension/firefox/interstitial.html @ONLY)
+        configure_file(
+            extension/interstitial.js
+            ${_ext_dir}/extension/chromium/interstitial.js COPYONLY)
+        configure_file(
+            extension/interstitial.js
+            ${_ext_dir}/extension/firefox/interstitial.js COPYONLY)
+        foreach(_browser chromium firefox)
+            configure_file(
+                extension/popup.html.in
+                ${_ext_dir}/extension/${_browser}/popup.html @ONLY)
+            configure_file(
+                extension/popup.css
+                ${_ext_dir}/extension/${_browser}/popup.css COPYONLY)
+            configure_file(
+                extension/popup.js
+                ${_ext_dir}/extension/${_browser}/popup.js COPYONLY)
+            foreach(_size 16 32 48 128)
+                configure_file(
+                    extension/icons/icon${_size}.png
+                    ${_ext_dir}/extension/${_browser}/icons/icon${_size}.png
+                    COPYONLY)
+            endforeach()
+        endforeach()
+        foreach(_mark logo-mark-dark logo-mark-light)
+            configure_file(
+                packaging/desktop/${_mark}.svg.in
+                ${_ext_dir}/extension/chromium/${_mark}.svg @ONLY)
+            configure_file(
+                packaging/desktop/${_mark}.svg.in
+                ${_ext_dir}/extension/firefox/${_mark}.svg @ONLY)
+        endforeach()
+    endforeach()
+    configure_file(
+        extension/README.md
+        ${CMAKE_BINARY_DIR}/extension/README.md COPYONLY)
+    file(READ ${CMAKE_BINARY_DIR}/extension/chromium/overrides.js
+         MZ_OVERRIDES_CORE_WIN)
+    set(MZ_OVERRIDES_MAIN_BRIDGE_WIN [=[
+;(function () {
+  window.__mzMainReady = true;
+  try {
+    document.documentElement.setAttribute("data-mz-main", "1");
+  } catch (err) {}
+  window.addEventListener("mz:cfg", function (e) {
+    try { window.__mzApply(e.detail); } catch (err) {}
+  });
+  if (window.__mzCfg) {
+    try { window.__mzApply(window.__mzCfg); } catch (err) {}
+  }
+})();
+]=])
+    file(WRITE ${CMAKE_BINARY_DIR}/extension/chromium/overrides-main.js
+        "${MZ_OVERRIDES_CORE_WIN}${MZ_OVERRIDES_MAIN_BRIDGE_WIN}")
+    file(WRITE ${CMAKE_SOURCE_DIR}/extension/chromium/overrides-main.js
+        "${MZ_OVERRIDES_CORE_WIN}${MZ_OVERRIDES_MAIN_BRIDGE_WIN}")
+    if(CMAKE_CROSSCOMPILING)
+        string(REPLACE "/" "\\" _mw_win_bin_path "${CMAKE_BINARY_DIR}")
+        set(MW_WIN_NATIVE_HOST_PATH
+            "Z:${_mw_win_bin_path}\\${MW_PRODUCT_SLUG}-win-native-host.exe")
+    else()
+        file(TO_NATIVE_PATH
+            "${CMAKE_BINARY_DIR}/${MW_PRODUCT_SLUG}-win-native-host.exe"
+            MW_WIN_NATIVE_HOST_PATH)
+    endif()
+    string(REPLACE "\\" "\\\\" MW_WIN_NATIVE_HOST_JSON_PATH
+        "${MW_WIN_NATIVE_HOST_PATH}")
+    configure_file(
+        packaging/native-messaging/windows-chromium.json.in
+        ${CMAKE_BINARY_DIR}/${MW_PRODUCT_SLUG}-win-native-host.chromium.json
+        @ONLY)
+    configure_file(
+        packaging/native-messaging/windows-firefox.json.in
+        ${CMAKE_BINARY_DIR}/${MW_PRODUCT_SLUG}-win-native-host.firefox.json
+        @ONLY)
+
     set(MW_APP_ICON_PATH "${CMAKE_SOURCE_DIR}/packaging/desktop/app.ico")
     configure_file(
         packaging/windows/app.rc.in
@@ -425,6 +555,19 @@ if(WIN32)
         target_link_libraries(${MW_PRODUCT_SLUG}-win-test-ui PRIVATE
             mw_win_common mw_win_fw mw_win_hardening cui::cui)
 
+        add_executable(${MW_PRODUCT_SLUG}-win-test-native-host
+            tests/test_win_native_host.c)
+        target_include_directories(${MW_PRODUCT_SLUG}-win-test-native-host
+            PRIVATE ${CMAKE_SOURCE_DIR}/tests)
+        target_compile_definitions(${MW_PRODUCT_SLUG}-win-test-native-host
+            PRIVATE
+            MW_CHROMIUM_EXTENSION_ID="${MW_CHROMIUM_EXTENSION_ID}"
+            MW_FIREFOX_EXTENSION_ID="${MW_FIREFOX_EXTENSION_ID}")
+        target_link_libraries(${MW_PRODUCT_SLUG}-win-test-native-host PRIVATE
+            mw_win_common mw_win_hardening)
+        add_dependencies(${MW_PRODUCT_SLUG}-win-test-native-host
+            ${MW_PRODUCT_SLUG}-win-native-host)
+
         add_executable(${MW_PRODUCT_SLUG}-win-test-http
             tests/test_win_http.c)
         target_include_directories(${MW_PRODUCT_SLUG}-win-test-http PRIVATE
@@ -487,6 +630,8 @@ if(WIN32)
             COMMAND ${MW_PRODUCT_SLUG}-win-test-diagnostics)
         add_test(NAME win_ui
             COMMAND ${MW_PRODUCT_SLUG}-win-test-ui)
+        add_test(NAME win_native_host
+            COMMAND ${MW_PRODUCT_SLUG}-win-test-native-host)
         add_test(NAME win_net
             COMMAND ${MW_PRODUCT_SLUG}-win-test-net)
         add_test(NAME win_ipc
@@ -522,6 +667,14 @@ if(WIN32)
                         --wine ${MW_WINE_EXECUTABLE}
                         --exe $<TARGET_FILE:${MW_PRODUCT_SLUG}-win>)
             endif()
+            find_program(MW_HOST_NODE NAMES node nodejs)
+            if(MW_HOST_NODE)
+                foreach(_js context popup webrtc interstitial)
+                    add_test(NAME win_extension_${_js}
+                        COMMAND ${MW_HOST_NODE}
+                            ${CMAKE_SOURCE_DIR}/tests/test_extension_${_js}.js)
+                endforeach()
+            endif()
         else()
             add_test(NAME win_http
                 COMMAND ${MW_PRODUCT_SLUG}-win-test-http)
@@ -536,8 +689,9 @@ if(WIN32)
             endif()
             set(_mw_win_wine_tests
                 win_wfp_rules win_wfp_backend win_daemon win_svc win_runtime
-                win_core win_diagnostics win_ui win_http win_net win_ipc
-                win_service win_dns win_dns_takeover win_svc_dns_restore)
+                win_core win_diagnostics win_ui win_native_host win_http
+                win_net win_ipc win_service win_dns win_dns_takeover
+                win_svc_dns_restore)
             if(TEST win_ui_screens)
                 list(APPEND _mw_win_wine_tests win_ui_screens)
             endif()
@@ -614,14 +768,6 @@ configure_file(
     @ONLY
 )
 
-# Native messaging host manifests (M10.1), installed for Chrome/Chromium and
-# Firefox. The Chromium extension manifest carries this fixed public key so
-# unpacked loads get a deterministic extension id; the native manifest allow
-# list uses the SHA-256-derived id (BUG-076). Recompute the id if the key
-# changes (packaging test verifies the pair).
-set(MW_FIREFOX_EXTENSION_ID "${MW_PRODUCT_SLUG}@example.invalid")
-set(MW_CHROMIUM_EXTENSION_ID "jfbgmpoggldmpjceelikdnagcblcinhj")
-set(MW_CHROMIUM_EXTENSION_KEY "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEApmFFpqyyPf/zIAoct/3UlTyjgtlViSEkGKPrLFMrm4Mky3aCNb1xIeZSqL+mP8P84QiLnHeLPiNQSSYICFdE8pJj+p3Lvu4ZDonF/6B4/l/IMBPZge9n7A22WFZhAHyfhAT4ywNfihgvX8Loz+UitYUEFbMtMTNJOXMvPSyaVrrlBvDC7Py0h2fMUPmOLG2vHWFp9l9yEJuYSMWl+nNtH5l2cH9TD5D+HvaMgItZQofrgs9kkgwi5sa3tkFkr7B48iqkxnY2qGLqFose6CRyYObjZwbAV6YI0sZ/7mkBUE1Zaph98iS+Ik7YnWpXR5jN6y9QbwG51BYjKIrUOlUI/wIDAQAB")
 configure_file(
     packaging/native-messaging/chromium.json.in
     ${CMAKE_BINARY_DIR}/${MW_PRODUCT_SLUG}-native-host.chromium.json
