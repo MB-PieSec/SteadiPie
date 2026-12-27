@@ -6,11 +6,13 @@
 #include <mw/killswitch.h>
 #include <mw/netmon.h>
 #include <mw/tz.h>
+#ifndef _WIN32
 #include <signal.h>
-#include <stdio.h>
-#include <string.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#endif
+#include <stdio.h>
+#include <string.h>
 
 #include "daemon_client.h"
 #include "desktop.h"
@@ -23,6 +25,8 @@ static const char *settings_hotkey_binary(char *buf, size_t cap)
     (void)buf;
     (void)cap;
     return MW_HOTKEY_BINARY;
+#elif defined(_WIN32)
+    return ui_sibling_binary(MW_PRODUCT_SLUG "-win-hotkey", buf, cap);
 #else
     return ui_sibling_binary(MW_PRODUCT_SLUG "-hotkey", buf, cap);
 #endif
@@ -82,12 +86,18 @@ static void save_done(cui_ctx *ui, int rc, const char *saved,
 /* Reaps the hotkey helper when it exits on its own (or after Stop). */
 static void hotkey_poll(dashboard_state *dashboard)
 {
+#ifdef _WIN32
+    if (dashboard->hotkey_pid > 0 &&
+        !ui_process_running(dashboard->hotkey_pid))
+        dashboard->hotkey_pid = 0;
+#else
     int status;
 
     if (dashboard->hotkey_pid > 0 &&
         waitpid(dashboard->hotkey_pid, &status, WNOHANG) ==
             dashboard->hotkey_pid)
         dashboard->hotkey_pid = 0;
+#endif
 }
 
 /* Starts the helper detached (it must outlive this window: a global
@@ -98,12 +108,29 @@ static void hotkey_toggle(const char *socket_path,
     char hotkey_buf[MW_UI_HELPER_PATH_MAX];
     const char *hotkey_bin = settings_hotkey_binary(hotkey_buf,
                                                     sizeof hotkey_buf);
+#ifdef _WIN32
+    int pid = 0;
+#else
     pid_t pid;
+#endif
 
     if (dashboard->hotkey_pid > 0) {
+#ifdef _WIN32
+        (void)ui_process_terminate(dashboard->hotkey_pid);
+#else
         (void)kill(dashboard->hotkey_pid, SIGTERM);
+#endif
         return; /* hotkey_poll reaps it next frame */
     }
+#ifdef _WIN32
+    if (hotkey_bin[0]) {
+        const char *argv[4] = { hotkey_bin, "--socket", socket_path, NULL };
+
+        (void)ui_process_start(argv, &pid);
+    }
+    if (pid <= 0)
+        goto fail;
+#else
     if (access(hotkey_bin, X_OK) != 0)
         goto fail;
     pid = fork();
@@ -115,6 +142,7 @@ static void hotkey_toggle(const char *socket_path,
     }
     if (pid < 0)
         goto fail;
+#endif
     dashboard->hotkey_pid = (int)pid;
     return;
 fail:

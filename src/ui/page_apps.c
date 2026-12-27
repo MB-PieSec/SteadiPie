@@ -1,9 +1,11 @@
 #include <mw/branding.h>
+#ifndef _WIN32
 #include <errno.h>
-#include <stdio.h>
-#include <string.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#endif
+#include <stdio.h>
+#include <string.h>
 
 #include "daemon_client.h"
 #include "palette.h"
@@ -16,6 +18,8 @@ static const char *apps_run_binary(char *buf, size_t cap)
     (void)buf;
     (void)cap;
     return MW_RUN_BINARY;
+#elif defined(_WIN32)
+    return ui_sibling_binary(MW_PRODUCT_SLUG "-win-run", buf, cap);
 #else
     return ui_sibling_binary(MW_PRODUCT_SLUG "-run", buf, cap);
 #endif
@@ -94,17 +98,26 @@ void apps_reap(apps_state *apps)
     size_t i;
 
     for (i = 0; i < MW_APP_MAX; i++) {
-        int status;
-        pid_t r;
-
         if (!apps->running[i] || apps->pid[i] <= 0)
             continue;
-        r = waitpid(apps->pid[i], &status, WNOHANG);
-        if (r == apps->pid[i] || (r < 0 && errno == ECHILD)) {
+#ifdef _WIN32
+        if (!ui_process_running((int)apps->pid[i])) {
             apps->running[i] = 0;
             apps->pid[i] = 0;
             apps->running_profile[i][0] = '\0';
         }
+#else
+        {
+            int status;
+            pid_t r = waitpid(apps->pid[i], &status, WNOHANG);
+
+            if (r == apps->pid[i] || (r < 0 && errno == ECHILD)) {
+                apps->running[i] = 0;
+                apps->pid[i] = 0;
+                apps->running_profile[i][0] = '\0';
+            }
+        }
+#endif
     }
 }
 
@@ -122,7 +135,11 @@ static void apps_launch(cui_ctx *ui, const char *socket_path,
     const char *run_bin = apps_run_binary(run_buf, sizeof run_buf);
     int argc = 0;
     size_t ntok;
+#ifdef _WIN32
+    int pid = 0;
+#else
     pid_t pid;
+#endif
 
     if (index >= apps->set.count || apps->running[index])
         return;
@@ -155,6 +172,14 @@ static void apps_launch(cui_ctx *ui, const char *socket_path,
     }
     argc += (int)ntok;
     argv[argc] = NULL;
+#ifdef _WIN32
+    if (!run_bin[0] || !ui_process_start((const char *const *)argv,
+                                          &pid)) {
+        apps->notice = text.apps_launch_failed;
+        apps->notice_tone = CUI_TONE_DANGER;
+        return;
+    }
+#else
     if (access(run_bin, X_OK) != 0) {
         apps->notice = text.apps_launch_failed;
         apps->notice_tone = CUI_TONE_DANGER;
@@ -170,6 +195,7 @@ static void apps_launch(cui_ctx *ui, const char *socket_path,
         apps->notice_tone = CUI_TONE_DANGER;
         return;
     }
+#endif
     apps->pid[index] = pid;
     apps->running[index] = 1;
     {

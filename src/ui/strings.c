@@ -122,7 +122,11 @@ const ui_strings text = {
     "Your public IP changed. All traffic is blocked until you resume.",
     "The network connection dropped. All traffic stays blocked until you resume.",
     "Arm the kill switch in Settings, Kill switch to protect this device.",
+#ifdef _WIN32
+    "%s Start the service from an elevated prompt: %s-win-svc.exe start",
+#else
     "%s Start it with: systemctl start %s",
+#endif
     "Tunnel interface present",
     "A tunnel interface exists; it does not say traffic uses it.",
     "Timezone",
@@ -426,7 +430,11 @@ const ui_strings text = {
     "DAEMON NOT RESPONDING",
     "The daemon accepted the connection but did not answer in time. It may be busy or hung; the app keeps retrying by itself.",
     "CONNECTION FAILED",
+#ifdef _WIN32
+    "The service closed the named pipe before answering. It may have stopped or restarted, be rate-limiting clients, or not list this user SID in %ProgramData%\\" MW_PRODUCT_SLUG "\\users.conf; the app keeps retrying by itself.",
+#else
     "The daemon closed the connection before answering. It may have stopped or restarted, be rate-limiting clients, or rejected this user's uid. Check that the uid is listed in /etc/" MW_PRODUCT_SLUG "/users.conf if you expect access; the app keeps retrying by itself.",
+#endif
     "Health",
     "Check the daemon, firewall, DNS, timezone, browser and config files; fix anything marked.",
     "Run health checks",
@@ -446,7 +454,11 @@ const ui_strings text = {
     " cannot see your public IP or know what to align. Nothing is contacted until you choose an endpoint.",
     "Open Settings -> Network",
     "Other tabs stay available from the sidebar at any time. Add your own HTTPS endpoint or fill the suggested list in Settings -> Network.",
+#ifdef _WIN32
+    MW_PRODUCT_SLUG "-win-svc.exe start",
+#else
     "systemctl start " MW_PRODUCT_SLUG ".service",
+#endif
     "Showing the last confirmed status while the daemon is busy; it has not answered this refresh yet.",
     "Network exceptions",
     "Weakening options: leave both off unless a LAN device or tunneled IPv6 truly needs them.",
@@ -517,7 +529,11 @@ const ui_strings text = {
     "Background service stopped.",
     "Background service started.",
     "Could not start the background service.",
+#ifdef _WIN32
+    "Approve the administrator prompt, or run from an elevated prompt: " MW_PRODUCT_SLUG "-win-svc.exe start",
+#else
     "Approve the administrator prompt, or run: sudo systemctl start " MW_PRODUCT_SLUG ".service",
+#endif
     "Could not stop the background service.",
     "Stop background service"
 };

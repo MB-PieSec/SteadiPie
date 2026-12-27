@@ -6,7 +6,11 @@
 #include <cui/cui_app.h>
 #include <mw/branding.h>
 #include <mw/ipc.h>
+#ifndef _WIN32
 #include <signal.h>
+#else
+#include <windows.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,6 +24,13 @@
 #include "ui.h"
 #include "window.h"
 
+#ifdef _WIN32
+static volatile int quit_signal;
+
+static void install_signal_handlers(void)
+{
+}
+#else
 static volatile sig_atomic_t quit_signal;
 
 static void handle_signal(int sig)
@@ -39,6 +50,7 @@ static void install_signal_handlers(void)
     (void)sigaction(SIGINT, &sa, NULL);
     (void)sigaction(SIGTERM, &sa, NULL);
 }
+#endif
 
 /* Applied once per change, not per frame: following the system theme asks the
  * desktop for its setting, which is not free. */
@@ -85,7 +97,6 @@ static ui_tray *ensure_tray(ui_tray *tray)
 static ui_tray_action wait_in_tray(ui_tray *tray, ui_instance *instance)
 {
     while (!quit_signal) {
-        struct timespec ts = { 0, 50 * 1000 * 1000L };
         ui_tray_action action;
 
         ui_tray_poll(tray);
@@ -94,8 +105,16 @@ static ui_tray_action wait_in_tray(ui_tray *tray, ui_instance *instance)
             return action;
         if (ui_instance_poll(instance))
             return UI_TRAY_OPEN;
-        if (nanosleep(&ts, NULL) != 0 && quit_signal)
-            break;
+#ifdef _WIN32
+        Sleep(50);
+#else
+        {
+            struct timespec ts = { 0, 50 * 1000 * 1000L };
+
+            if (nanosleep(&ts, NULL) != 0 && quit_signal)
+                break;
+        }
+#endif
     }
     return UI_TRAY_QUIT;
 }

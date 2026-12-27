@@ -1,17 +1,20 @@
 # Windows build (M12.1-M12.4)
 
-Status: **CUI window, WFP firewall backend (kill switch and per-app rules)
-with the backend-neutral firewall policy layer, the local DNS resolver over
-UDP/TCP with plain/DoT/DoH upstreams, per-interface DNS takeover with a durable
-recovery journal, the Windows service daemon (IP monitor, kill-switch state
-machine, DNS takeover, IANA/Windows timezone state, pause/resume/panic and
-multiplexed IPC), the service runtime with named-pipe IPC, the portable
-HTTP/TLS/geo/reputation layer, Windows network monitoring plus reconnect, SID
-authorization helpers, and service clean-stop/helper-worker infrastructure.**
-`steadipie-win.exe` shows the service state and the timezone controls;
+Status: **full Windows CUI application over the shared Linux UI pages,
+WFP firewall backend with the backend-neutral firewall policy layer, local
+DNS resolver over UDP/TCP with plain/DoT/DoH upstreams, per-interface DNS
+takeover with a durable recovery journal, the Windows service daemon (IP
+monitor, kill-switch state, DNS takeover, timezone, profiles/rules/apps,
+history/site memory, browser context, geo/reputation, selftest and
+diagnostics over multiplexed IPC), and the service runtime with named-pipe
+IPC.**
+`steadipie-win.exe` is the full framed CUI app (Dashboard, Profiles, Rules,
+History, Apps, Browser, Leak test, Event log, Health, Settings);
 `steadipie-win-fw.exe` drives the WFP backend (M12.2, app rules M12.4);
-`steadipie-win-svc.exe` is the Windows service (M12.3). The full Linux
-application (IP monitor, profiles, full daemon) is not ported yet.
+`steadipie-win-svc.exe` is the Windows service (M12.3). Windows desktop
+lifecycle (tray/single-instance/autostart), native messaging host,
+launcher/browser, hotkey helper, installer and release packaging follow in
+WP13–WP18.
 
 ## HTTPS/TLS, geo and reputation (WP4)
 
@@ -597,18 +600,55 @@ product slug and serves the WP11a daemon command set over the pipe (`hello`,
 and the original timezone and disarming WFP on clean stop unless
 `block_on_stop` is set. Launched directly it prints that it must be started
 by the service manager. The
-Windows window (`steadipie-win.exe`) shows the unreachable state in red
-when the service is not running, and otherwise the original/current/applied
-zone with Set zone / Restore original / Refresh controls.
+Windows app (`steadipie-win.exe`) now serves the full shared CUI shell over
+the named pipe and shows the unreachable state in red when the service is not
+running.
 
 Verified here: the pipe round-trip and timezone validation run under Wine
-(`steadipie-win-test-svc.exe`, exit 0), and the window's unreachable state
-renders under Wine. When the privileged timezone apply/restore is unavailable
+(`steadipie-win-test-svc.exe`, exit 0), and the full app's demo screens render
+headlessly under Wine. When the privileged timezone apply/restore is unavailable
 the test prints an explicit SKIP reason; setting `MW_STRICT_SKIPS=1` requires
 `MW_OK` and matching zone readback before and after restore. The SCM
 install/start/stop path and a real `SetDynamicTimeZoneInformation` were
 **not** executed on a Windows machine — verify them elevated on real Windows
 with `MW_STRICT_SKIPS=1` (see the owner steps in the M12.3 report).
+
+## Full Windows CUI application (WP12)
+
+`steadipie-win.exe` builds the same shared UI modules as Linux
+(`src/ui/main.c`, shell, all ten pages, strings, daemon client, refresh, demo,
+palette and brand assets). OS-specific pieces are guarded with `_WIN32` or
+replaced by `src/ui/win32_desktop.c`:
+
+- **Off-frame actions** run as Win32 worker threads instead of forked
+  processes; each thread has its own TLS daemon-client cycle/error state,
+  copies back the reply error code/message, and reports completion through a
+  manual-reset event polled by the UI frame loop. Multiple actions can
+  overlap (Panic stays responsive) and all copies are wiped on release.
+- **Exports** (`export_events`, `export_sites`) accumulate bounded output in
+  memory and write via a unique temp file + `MoveFileExW(REPLACE_EXISTING |
+  WRITE_THROUGH)` using UTF-8 → UTF-16 paths; the Health diagnostics bundle
+  uses a unique `%TEMP%` export and reads it with the shared file API.
+- **Service start** resolves the sibling `steadipie-win-svc.exe` (or installed
+  path), invokes `runas` via `ShellExecuteExW` with fixed `start` arguments
+  and checks the exit code; the UI process stays unprivileged. Sibling helper
+  resolution uses `GetModuleFileNameW` and `.exe` naming.
+- **Apps/Browser launch** use `CreateProcessW` with an argv-to-Windows command
+  line builder; process polling/termination uses process handles. The Windows
+  launcher executable and hardened browser logic arrive in **WP15**; the
+  hotkey helper starts in **WP16**.
+- **Health** runs `diagnostics_win32` in an action thread and builds the
+  shared redacted bundle; all page strings that referenced Linux command names
+  have Windows wording (`steadipie-win-svc.exe`, `steadipie-win-fw.exe`,
+  `%ProgramData%\<slug>\users.conf`).
+- **WP13** replaces the Win32 placeholder instance/tray/autostart hooks with
+  the named-mutex activation channel, native tray icon and HKCU Run entry.
+
+Tests: `steadipie-win-test-ui.exe` (`win_ui`) covers thread actions, Win32
+process start/poll/terminate, sibling resolution, temp paths and site export;
+`tests/test_win_ui.py` (`win_ui_screens`, when host Python is available) runs
+the full app headlessly under Wine for every page using demo states and checks
+the produced PNGs.
 
 ## Cross-build from Linux (MinGW-w64)
 
@@ -640,10 +680,11 @@ cmake --build build-win
 ctest --test-dir build-win --output-on-failure
 ```
 
-`ctest` runs the fourteen Windows tests under Wine (`win_wfp_rules`,
+`ctest` runs the sixteen Windows tests under Wine (`win_wfp_rules`,
 `win_wfp_backend`, `win_daemon`, `win_svc`, `win_runtime`, `win_core`,
-`win_diagnostics`, `win_net`, `win_ipc`, `win_service`, `win_dns`,
-`win_dns_takeover`, `win_http`, `win_svc_dns_restore`). On the
+`win_diagnostics`, `win_ui`, `win_net`, `win_ipc`, `win_service`, `win_dns`,
+`win_dns_takeover`, `win_http`, `win_svc_dns_restore`, and `win_ui_screens`
+with host Python). On the
 Linux cross-build, `win_http` additionally needs host `python3` and `openssl`
 (used to generate the temporary CA/cert and run the loopback HTTPS server);
 if either is missing it falls back to running the executable's portable checks
@@ -658,8 +699,8 @@ console window), `build-win/steadipie-win-fw.exe` (console firewall tool),
 `build-win/steadipie-win-test-wfp-backend.exe` (WFP backend link/read-only smoke),
 and the portable/runtime Windows tests (`steadipie-win-test-svc.exe`,
 `steadipie-win-test-runtime.exe`, `steadipie-win-test-core.exe`,
-`steadipie-win-test-diagnostics.exe`, `steadipie-win-test-http.exe`,
-`steadipie-win-test-net.exe`,
+`steadipie-win-test-diagnostics.exe`, `steadipie-win-test-ui.exe`,
+`steadipie-win-test-http.exe`, `steadipie-win-test-net.exe`,
 `steadipie-win-test-ipc.exe`, `steadipie-win-test-service.exe`,
 `steadipie-win-test-dns.exe`, `steadipie-win-test-dns-takeover.exe`,
 `steadipie-win-test-daemon.exe`), all linkable and runnable under Wine. On
@@ -698,10 +739,12 @@ native app build.
   stop), profiles, rules, apps, appearance, event log/export, unsafe periods,
   local-disarm marker parity, site history/site memory, browser context/
   status, geo derivation, IP reputation, leak self-test and Windows
-  diagnostics. The full framed UI remains WP12. The standalone
+  diagnostics. The full framed UI is implemented in **WP12**. The standalone
   `steadipie-win-fw.exe` tool is still available for local WFP dry-run/recovery.
-- No Windows UI beyond the service/timezone window; the full framed UI
-  stays Linux-only until WP12.
+- Windows desktop lifecycle (tray, named-mutex single instance, autostart,
+  resources/AppUserModelID) is **WP13**; native messaging host/registration is
+  **WP14**; Windows launcher/hardened browser is **WP15**; hotkey helper is
+  **WP16**; installer/signing is **WP17**; CI/release/site/docs are **WP18**.
 - WFP translation is compile-checked only on this Linux host; run it under
   `--dev-revert-after` on real Windows before relying on it.
 - The Linux build is unchanged and remains the only fully tested one;

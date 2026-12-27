@@ -6,15 +6,22 @@
 #include <mw/mem.h>
 #include <mw/mono.h>
 #include <mw/version.h>
+#ifdef _WIN32
+#include <mw/win_path.h>
+#include <windows.h>
+#define MW_UI_TLS __thread
+#else
 #include <signal.h>
 #include <sys/mman.h>
 #include <sys/wait.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <unistd.h>
+#define MW_UI_TLS
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
 
 #include "daemon_client.h"
 #include "ui.h"
@@ -24,13 +31,18 @@
 #define MW_UI_ACTION_TIMEOUT_MS 6000
 #define MW_UI_RECONNECT_TIMEOUT_MS 16000
 #define MW_UI_HISTORY_TIMEOUT_MS 10000
+#ifdef _WIN32
+#define MW_UI_DISARM_CMD MW_PRODUCT_SLUG "-win-fw.exe disarm"
+#else
+#define MW_UI_DISARM_CMD MW_PRODUCT_SLUG "ctl disarm"
+#endif
 
-static int cycle_active;
-static int cycle_timeout_ms = MW_UI_ACTION_TIMEOUT_MS;
-static uint64_t cycle_deadline_ms;
-static mw_err last_error = MW_OK;
-static char last_daemon_code[MW_IPC_MAX_CODE];
-static char last_daemon_message[MW_IPC_MAX_ERROR];
+static MW_UI_TLS int cycle_active;
+static MW_UI_TLS int cycle_timeout_ms = MW_UI_ACTION_TIMEOUT_MS;
+static MW_UI_TLS uint64_t cycle_deadline_ms;
+static MW_UI_TLS mw_err last_error = MW_OK;
+static MW_UI_TLS char last_daemon_code[MW_IPC_MAX_CODE];
+static MW_UI_TLS char last_daemon_message[MW_IPC_MAX_ERROR];
 static char error_notice_buf[512];
 
 /* D6: one plain-language reason + fix for every daemon error code, plus
@@ -98,8 +110,8 @@ static const msg_fix message_fixes[] = {
       "Check the event log and firewall permissions, then retry." },
     { "cannot disable kill switch",
       "The kill switch could not be disabled safely.",
-      "Check the event log; disarm locally with `" MW_PRODUCT_SLUG
-      "ctl disarm` if needed." },
+      "Check the event log; disarm locally with `" MW_UI_DISARM_CMD
+      "` if needed." },
     { "kill switch action failed",
       "The kill switch action failed.",
       "Check the event log and kill-switch state, then retry." },
@@ -339,6 +351,7 @@ static const msg_fix message_fixes[] = {
 
 #define UI_ACTION_PATH_MAX 512
 #define UI_ACTION_SLOTS 8
+#ifndef _WIN32
 #define UI_ACTION_MAGIC 0x55494143u /* result header valid marker */
 typedef struct action_result_hdr {
     uint32_t magic;
@@ -361,6 +374,23 @@ typedef struct ui_pending_action {
     void *result;
     ui_action_done_fn done;
 } ui_pending_action;
+#else
+/* Windows has no fork: worker threads use their own TLS daemon-client
+ * context and report completion through a manual-reset event. */
+typedef struct ui_pending_action {
+    int active;
+    HANDLE thread;
+    HANDLE done_event;
+    char socket_path[UI_ACTION_PATH_MAX];
+    void *arg;
+    size_t arg_size;
+    ui_action_worker_fn worker;
+    int rc;
+    char code[MW_IPC_MAX_CODE];
+    char message[MW_IPC_MAX_ERROR];
+    ui_action_done_fn done;
+} ui_pending_action;
+#endif
 
 static ui_pending_action pending_actions[UI_ACTION_SLOTS];
 static int action_async;
@@ -392,6 +422,122 @@ static void action_release(void *arg, size_t size)
     free(arg);
 }
 
+#ifdef _WIN32
+static DWORD WINAPI action_thread_main(LPVOID arg)
+{
+    ui_pending_action *slot = arg;
+
+    last_daemon_code[0] = '\0';
+    last_daemon_message[0] = '\0';
+    slot->rc = slot->worker(slot->socket_path, slot->arg);
+    (void)snprintf(slot->code, sizeof slot->code, "%s", last_daemon_code);
+    (void)snprintf(slot->message, sizeof slot->message, "%s",
+                   last_daemon_message);
+    SetEvent(slot->done_event);
+    return 0;
+}
+
+int ui_action_submit(cui_ctx *ui, dashboard_state *d,
+                     const char *socket_path, ui_action_worker_fn worker,
+                     const void *arg, size_t arg_size,
+                     ui_action_done_fn done)
+{
+    void *copy = NULL;
+    ui_pending_action *slot = NULL;
+    size_t i;
+
+    if (!socket_path || !worker || strlen(socket_path) >= UI_ACTION_PATH_MAX ||
+        (arg_size > 0 && !arg))
+        return 0;
+    last_daemon_code[0] = '\0';
+    last_daemon_message[0] = '\0';
+    if (arg_size > 0) {
+        copy = malloc(arg_size);
+        if (!copy)
+            return 0;
+        memcpy(copy, arg, arg_size);
+    }
+    if (!action_async) {
+        int rc = worker(socket_path, copy);
+
+        if (done)
+            done(ui, d, rc, copy, socket_path);
+        action_release(copy, arg_size);
+        return 1;
+    }
+    for (i = 0; i < UI_ACTION_SLOTS; i++) {
+        if (!pending_actions[i].active) {
+            slot = &pending_actions[i];
+            break;
+        }
+    }
+    if (!slot) {
+        action_release(copy, arg_size);
+        return 0;
+    }
+    memset(slot, 0, sizeof *slot);
+    slot->done_event = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (!slot->done_event) {
+        action_release(copy, arg_size);
+        return 0;
+    }
+    slot->arg = copy;
+    slot->arg_size = arg_size;
+    slot->worker = worker;
+    slot->done = done;
+    (void)snprintf(slot->socket_path, sizeof slot->socket_path, "%s",
+                   socket_path);
+    slot->active = 1;
+    slot->thread = CreateThread(NULL, 0, action_thread_main, slot, 0, NULL);
+    if (!slot->thread) {
+        slot->active = 0;
+        CloseHandle(slot->done_event);
+        slot->done_event = NULL;
+        action_release(copy, arg_size);
+        slot->arg = NULL;
+        return 0;
+    }
+    return 1;
+}
+
+void ui_action_poll(cui_ctx *ui, dashboard_state *d)
+{
+    size_t i;
+
+    for (i = 0; i < UI_ACTION_SLOTS; i++) {
+        ui_pending_action *slot = &pending_actions[i];
+        int rc;
+
+        if (!slot->active)
+            continue;
+        if (WaitForSingleObject(slot->done_event, 0) != WAIT_OBJECT_0)
+            continue;
+        (void)WaitForSingleObject(slot->thread, INFINITE);
+        CloseHandle(slot->thread);
+        CloseHandle(slot->done_event);
+        slot->thread = NULL;
+        slot->done_event = NULL;
+        last_daemon_code[0] = '\0';
+        last_daemon_message[0] = '\0';
+        (void)snprintf(last_daemon_code, sizeof last_daemon_code, "%s",
+                       slot->code);
+        (void)snprintf(last_daemon_message, sizeof last_daemon_message, "%s",
+                       slot->message);
+        rc = slot->rc;
+        if (slot->done)
+            slot->done(ui, d, rc, slot->arg, slot->socket_path);
+        action_release(slot->arg, slot->arg_size);
+        slot->active = 0;
+        slot->arg = NULL;
+        slot->arg_size = 0;
+        slot->worker = NULL;
+        slot->done = NULL;
+        slot->rc = 0;
+        slot->code[0] = '\0';
+        slot->message[0] = '\0';
+    }
+}
+#else
 int ui_action_submit(cui_ctx *ui, dashboard_state *d,
                      const char *socket_path, ui_action_worker_fn worker,
                      const void *arg, size_t arg_size,
@@ -557,6 +703,7 @@ void ui_action_poll(cui_ctx *ui, dashboard_state *d)
         slot->read_fd = -1;
     }
 }
+#endif
 
 void daemon_client_begin_cycle(int timeout_ms, unsigned budget_ms)
 {
@@ -997,6 +1144,190 @@ int read_unsafe_periods(const char *socket_path, char *periods,
 /* Upper bound on pages, so a broken daemon can never loop forever. Each page
  * carries at least one complete line, so this allows ~a million lines. */
 #define MW_EXPORT_MAX_PAGES 100000
+#ifdef _WIN32
+#define MW_UI_EXPORT_MAX_BYTES (64u * 1024u * 1024u)
+
+struct win_export_buf {
+    char *data;
+    size_t len;
+    size_t cap;
+};
+
+static int export_buf_append(struct win_export_buf *b, const char *s,
+                             size_t n)
+{
+    size_t need;
+    char *next;
+
+    if (n > MW_UI_EXPORT_MAX_BYTES || b->len > MW_UI_EXPORT_MAX_BYTES - n)
+        return 0;
+    need = b->len + n + 1;
+    if (need > b->cap) {
+        size_t cap = b->cap ? b->cap : 4096;
+
+        while (cap < need)
+            cap *= 2;
+        if (cap > MW_UI_EXPORT_MAX_BYTES + 1)
+            cap = MW_UI_EXPORT_MAX_BYTES + 1;
+        next = realloc(b->data, cap);
+        if (!next)
+            return 0;
+        b->data = next;
+        b->cap = cap;
+    }
+    if (n > 0)
+        memcpy(b->data + b->len, s, n);
+    b->len += n;
+    b->data[b->len] = '\0';
+    return 1;
+}
+
+static int export_buf_init(struct win_export_buf *b)
+{
+    memset(b, 0, sizeof *b);
+    return export_buf_append(b, "", 0);
+}
+
+static int win_export_write_file(const char *out_path,
+                                 const struct win_export_buf *b)
+{
+    wchar_t wout[1400], wtmp[1450];
+    char tmp[1400];
+    HANDLE h;
+    size_t off = 0;
+    int ok = 0;
+
+    if (!out_path || !out_path[0])
+        return 0;
+    if (snprintf(tmp, sizeof tmp, "%s.tmp.%lu", out_path,
+                 (unsigned long)GetCurrentProcessId()) >= (int)sizeof tmp)
+        return 0;
+    if (mw_win_utf8_to_wide(tmp, wtmp,
+                            sizeof wtmp / sizeof wtmp[0]) != MW_OK ||
+        mw_win_utf8_to_wide(out_path, wout,
+                            sizeof wout / sizeof wout[0]) != MW_OK)
+        return 0;
+    h = CreateFileW(wtmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
+                    FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE)
+        return 0;
+    while (off < b->len) {
+        size_t left = b->len - off;
+        DWORD want = left > 0x40000000u ? 0x40000000u : (DWORD)left;
+        DWORD wrote = 0;
+
+        if (!WriteFile(h, b->data + off, want, &wrote, NULL) || wrote == 0)
+            goto done;
+        off += wrote;
+    }
+    if (!FlushFileBuffers(h))
+        goto done;
+    CloseHandle(h);
+    h = INVALID_HANDLE_VALUE;
+    if (!MoveFileExW(wtmp, wout,
+                     MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+        goto done;
+    ok = 1;
+done:
+    if (h != INVALID_HANDLE_VALUE)
+        CloseHandle(h);
+    if (!ok) {
+        wchar_t wtmp2[1450];
+
+        if (mw_win_utf8_to_wide(tmp, wtmp2,
+                                sizeof wtmp2 / sizeof wtmp2[0]) == MW_OK)
+            (void)DeleteFileW(wtmp2);
+    }
+    return ok;
+}
+
+int export_events(const char *socket_path, const char *out_path)
+{
+    struct win_export_buf b;
+    char request[128];
+    uint64_t offset = 0;
+    int pages = 0;
+    int ok = 0;
+
+    if (!socket_path || !out_path || !out_path[0])
+        return 0;
+    if (!export_buf_init(&b))
+        return 0;
+    for (;;) {
+        mw_json_obj parsed;
+        const char *chunk;
+        uint64_t next;
+        size_t clen;
+        int n;
+
+        if (pages++ >= MW_EXPORT_MAX_PAGES)
+            goto done;
+        n = snprintf(request, sizeof request,
+                     "{\"" MW_IPC_F_ID "\":10,\"" MW_IPC_F_CMD "\":\""
+                     MW_IPC_CMD_EVENTS_EXPORT "\",\"" MW_IPC_F_OFFSET
+                     "\":%llu}",
+                     (unsigned long long)offset);
+        if (n < 0 || (size_t)n >= sizeof request)
+            goto done;
+        if (call_daemon(socket_path, request, 10, &parsed) != 1)
+            goto done;
+        chunk = mw_json_str(&parsed, MW_IPC_F_CHUNK);
+        if (!chunk || !mw_json_uint(&parsed, MW_IPC_F_NEXT, &next) ||
+            next < offset || next > offset + MW_JSON_STR_MAX)
+            goto done;
+        clen = strlen(chunk);
+        if (clen == 0) {
+            if (next != offset)
+                goto done;
+            break;
+        }
+        if (next != offset + clen)
+            goto done;
+        if (!export_buf_append(&b, chunk, clen))
+            goto done;
+        offset = next;
+    }
+    if (!win_export_write_file(out_path, &b))
+        goto done;
+    ok = 1;
+done:
+    if (b.data) {
+        mw_memzero(b.data, b.cap);
+        free(b.data);
+    }
+    return ok;
+}
+
+int export_sites(const history_state *history, const char *out_path)
+{
+    struct win_export_buf b;
+    size_t i;
+    int ok = 0;
+
+    if (!history || !out_path || !out_path[0])
+        return 0;
+    if (!export_buf_init(&b))
+        return 0;
+    for (i = 0; i < history->sites_count; i++) {
+        char line[MW_HISTORY_HOST_MAX + MW_HISTORY_IP_MAX + 8];
+        int n = snprintf(line, sizeof line, "%s\t%s\n",
+                         history->sites[i].host, history->sites[i].ip);
+
+        if (n < 0 || (size_t)n >= sizeof line ||
+            !export_buf_append(&b, line, (size_t)n))
+            goto done;
+    }
+    if (!win_export_write_file(out_path, &b))
+        goto done;
+    ok = 1;
+done:
+    if (b.data) {
+        mw_memzero(b.data, b.cap);
+        free(b.data);
+    }
+    return ok;
+}
+#else
 
 static int write_all_ui(int fd, const char *buf, size_t len)
 {
@@ -1142,6 +1473,8 @@ int export_sites(const history_state *history, const char *out_path)
         (void)unlink(tmp);
     return ok;
 }
+
+#endif
 
 /* Returns 1 when the daemon accepted the command, -1 when it rejected it, and
  * 0 when the daemon could not be reached or the reply was malformed. */

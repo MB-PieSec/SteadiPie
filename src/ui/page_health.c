@@ -4,13 +4,16 @@
 /* Installation diagnostics (D9): Health panel + redacted bundle copy. */
 #include <mw/branding.h>
 #include <mw/diagnostics.h>
+#include <mw/file_io.h>
 #include <mw/json.h>
 #include <mw/mem.h>
 #include <mw/version.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
 #include <unistd.h>
+#endif
 
 #include "daemon_client.h"
 #include "palette.h"
@@ -73,7 +76,7 @@ typedef struct bundle_ctx {
 
 static void tail_200(const char *path, char *out, size_t cap)
 {
-    FILE *fp = fopen(path, "r");
+    FILE *fp = NULL;
     char all[32768];
     size_t got;
     size_t i, lines = 0;
@@ -82,7 +85,7 @@ static void tail_200(const char *path, char *out, size_t cap)
     if (!out || cap == 0)
         return;
     out[0] = '\0';
-    if (!fp) {
+    if (mw_file_open_read(path, &fp) != MW_OK || !fp) {
         (void)snprintf(out, cap, "(event log unavailable)\n");
         return;
     }
@@ -146,10 +149,26 @@ static int bundle_worker(const char *socket_path, void *arg)
 {
     bundle_ctx *ctx = arg;
     char tmp[256];
+#ifndef _WIN32
     const char *rdir = getenv("XDG_RUNTIME_DIR");
     int fd;
+#endif
     mw_diag_bundle_input in;
 
+#ifdef _WIN32
+    if (ui_temp_file_path(tmp, sizeof tmp, MW_PRODUCT_SLUG "-diag")) {
+        if (socket_path && socket_path[0] &&
+            export_events(socket_path, tmp))
+            tail_200(tmp, ctx->log_tail, sizeof ctx->log_tail);
+        else
+            (void)snprintf(ctx->log_tail, sizeof ctx->log_tail,
+                           "(event log unavailable)\n");
+        ui_temp_file_delete(tmp);
+    } else {
+        (void)snprintf(ctx->log_tail, sizeof ctx->log_tail,
+                       "(event log unavailable)\n");
+    }
+#else
     {
         const char *base = rdir && rdir[0] == '/' ? rdir : "/tmp";
         int tn = snprintf(tmp, sizeof tmp, "%s/" MW_PRODUCT_SLUG
@@ -179,6 +198,7 @@ static int bundle_worker(const char *socket_path, void *arg)
         (void)snprintf(ctx->log_tail, sizeof ctx->log_tail,
                        "(event log unavailable)\n");
     }
+#endif
     memset(&in, 0, sizeof in);
     in.ui_version = ctx->ui_version;
     in.daemon_version = ctx->daemon_version;

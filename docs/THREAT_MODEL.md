@@ -754,6 +754,23 @@ public IP. It does not change the IP; it aligns everything around it.
   Windows diagnostics are implemented in WP11b-6; an Administrator fallback
   while `users.conf` is absent is broader than a strict per-user allowlist
   until WP17 populates it.
+- Windows CUI application (WP12): the full shared UI runs over the Windows
+  named pipe. Off-frame daemon actions use Win32 worker threads with
+  thread-local error/cycle state instead of forked address-space isolation;
+  replies and worker arguments are copied back through synchronized slots and
+  wiped after callbacks. Exports write bounded memory buffers through unique
+  temp files + `MoveFileExW(REPLACE_EXISTING|WRITE_THROUGH)` with UTF-8 to
+  UTF-16 path conversion. Service start uses `ShellExecuteExW` `runas` on the
+  sibling `steadipie-win-svc.exe start` with fixed arguments and no shell; the
+  UI stays unprivileged. Health diagnostics use the Windows check set above.
+  What this does not cover: Wine renders every demo screen headlessly and
+  tests worker threads/process helpers/export paths, but real Windows UI
+  behavior, UAC prompt flow, tray/single-instance/autostart (WP13), launcher
+  and browser discovery (WP15), hotkey helper (WP16), and installer/signing
+  (WP17) remain for their tasks and real-VM checks. The Win32 placeholder
+  instance guard allows multiple UI processes until WP13 installs the named
+  mutex/activation channel, and the service-start helper's elevated child is
+  trusted only by its sibling path resolution and fixed command line.
 - Windows IPC, timezone and service (M12.3): the named pipe uses a protected
   DACL (System/Administrators full control, interactive users read/write),
   rejects remote clients and is first-instance only, so another process

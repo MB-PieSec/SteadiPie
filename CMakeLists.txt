@@ -333,13 +333,32 @@ if(WIN32)
     target_link_libraries(${MW_PRODUCT_SLUG}-win-svc PRIVATE mw_win_common
         mw_win_fw mw_win_hardening)
 
-    add_executable(${MW_PRODUCT_SLUG}-win src/win/main.c)
+    add_executable(${MW_PRODUCT_SLUG}-win
+        src/ui/main.c
+        src/ui/strings.c
+        src/ui/daemon_client.c
+        src/ui/refresh.c
+        src/ui/page_dashboard.c
+        src/ui/page_eventlog.c
+        src/ui/page_settings.c
+        src/ui/page_profiles.c
+        src/ui/page_rules.c
+        src/ui/page_history.c
+        src/ui/page_apps.c
+        src/ui/page_browser.c
+        src/ui/page_leak.c
+        src/ui/page_health.c
+        src/ui/demo.c
+        src/ui/palette.c
+        src/ui/brand_assets.c
+        src/ui/shell.c
+        src/ui/win32_desktop.c)
     cui_app_target(${MW_PRODUCT_SLUG}-win)
     target_include_directories(${MW_PRODUCT_SLUG}-win PRIVATE
         ${CMAKE_BINARY_DIR}/include
         ${CMAKE_SOURCE_DIR}/include)
     target_link_libraries(${MW_PRODUCT_SLUG}-win PRIVATE mw_win_common
-        mw_win_hardening cui::cui)
+        mw_win_fw mw_win_hardening cui::cui)
 
     if(BUILD_TESTING)
         add_executable(${MW_PRODUCT_SLUG}-win-test-wfp-rules
@@ -389,6 +408,16 @@ if(WIN32)
             PRIVATE ${CMAKE_SOURCE_DIR}/tests)
         target_link_libraries(${MW_PRODUCT_SLUG}-win-test-diagnostics PRIVATE
             mw_win_common mw_win_fw mw_win_hardening)
+
+        add_executable(${MW_PRODUCT_SLUG}-win-test-ui
+            tests/test_win_ui.c
+            src/ui/daemon_client.c
+            src/ui/strings.c
+            src/ui/win32_desktop.c)
+        target_include_directories(${MW_PRODUCT_SLUG}-win-test-ui PRIVATE
+            ${CMAKE_SOURCE_DIR}/tests ${CMAKE_SOURCE_DIR}/src/ui)
+        target_link_libraries(${MW_PRODUCT_SLUG}-win-test-ui PRIVATE
+            mw_win_common mw_win_fw mw_win_hardening cui::cui)
 
         add_executable(${MW_PRODUCT_SLUG}-win-test-http
             tests/test_win_http.c)
@@ -450,6 +479,8 @@ if(WIN32)
             COMMAND ${MW_PRODUCT_SLUG}-win-test-core)
         add_test(NAME win_diagnostics
             COMMAND ${MW_PRODUCT_SLUG}-win-test-diagnostics)
+        add_test(NAME win_ui
+            COMMAND ${MW_PRODUCT_SLUG}-win-test-ui)
         add_test(NAME win_net
             COMMAND ${MW_PRODUCT_SLUG}-win-test-net)
         add_test(NAME win_ipc
@@ -478,6 +509,13 @@ if(WIN32)
                 add_test(NAME win_http
                     COMMAND ${MW_PRODUCT_SLUG}-win-test-http)
             endif()
+            if(MW_HOST_PYTHON3)
+                add_test(NAME win_ui_screens
+                    COMMAND ${MW_HOST_PYTHON3}
+                        ${CMAKE_SOURCE_DIR}/tests/test_win_ui.py
+                        --wine ${MW_WINE_EXECUTABLE}
+                        --exe $<TARGET_FILE:${MW_PRODUCT_SLUG}-win>)
+            endif()
         else()
             add_test(NAME win_http
                 COMMAND ${MW_PRODUCT_SLUG}-win-test-http)
@@ -490,10 +528,14 @@ if(WIN32)
                 string(REPLACE "/" "\\" _mw_win_dll_path "${_mw_win_dll_path}")
                 list(APPEND _mw_win_test_env "WINEPATH=${_mw_win_dll_path}")
             endif()
-            set_tests_properties(win_wfp_rules win_wfp_backend win_daemon
-                win_svc win_runtime win_core win_diagnostics win_http win_net
-                win_ipc win_service win_dns win_dns_takeover
-                win_svc_dns_restore
+            set(_mw_win_wine_tests
+                win_wfp_rules win_wfp_backend win_daemon win_svc win_runtime
+                win_core win_diagnostics win_ui win_http win_net win_ipc
+                win_service win_dns win_dns_takeover win_svc_dns_restore)
+            if(TEST win_ui_screens)
+                list(APPEND _mw_win_wine_tests win_ui_screens)
+            endif()
+            set_tests_properties(${_mw_win_wine_tests}
                 PROPERTIES ENVIRONMENT "${_mw_win_test_env}"
                 RESOURCE_LOCK wine)
         endif()

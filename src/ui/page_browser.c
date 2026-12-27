@@ -1,10 +1,12 @@
 #include <mw/branding.h>
+#ifndef _WIN32
 #include <errno.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 #include <stdio.h>
 #include <string.h>
-#include <sys/wait.h>
 #include <time.h>
-#include <unistd.h>
 
 #include "daemon_client.h"
 #include "palette.h"
@@ -17,6 +19,8 @@ static const char *browser_run_binary(char *buf, size_t cap)
     (void)buf;
     (void)cap;
     return MW_RUN_BINARY;
+#elif defined(_WIN32)
+    return ui_sibling_binary(MW_PRODUCT_SLUG "-win-run", buf, cap);
 #else
     return ui_sibling_binary(MW_PRODUCT_SLUG "-run", buf, cap);
 #endif
@@ -27,6 +31,15 @@ static const char *browser_run_binary(char *buf, size_t cap)
  * real child. */
 void browser_reap(browser_state *browser)
 {
+#ifdef _WIN32
+    if (!browser || !browser->running || browser->pid <= 0)
+        return;
+    if (!ui_process_running((int)browser->pid)) {
+        browser->running = 0;
+        browser->pid = 0;
+        browser->running_label[0] = '\0';
+    }
+#else
     int status;
     pid_t r;
 
@@ -38,6 +51,7 @@ void browser_reap(browser_state *browser)
         browser->pid = 0;
         browser->running_label[0] = '\0';
     }
+#endif
 }
 
 static int profile_exists(const browser_state *browser, const char *name)
@@ -65,7 +79,11 @@ static void browser_launch(cui_ctx *ui, const char *socket_path,
     char run_buf[MW_UI_HELPER_PATH_MAX];
     const char *run_bin = browser_run_binary(run_buf, sizeof run_buf);
     int argc = 0;
+#ifdef _WIN32
+    int pid = 0;
+#else
     pid_t pid;
+#endif
 
     if (browser->running)
         return;
@@ -80,11 +98,13 @@ static void browser_launch(cui_ctx *ui, const char *socket_path,
         browser->notice_tone = CUI_TONE_DANGER;
         return;
     }
+#ifndef _WIN32
     if (access(run_bin, X_OK) != 0) {
         browser->notice = text.apps_launch_failed;
         browser->notice_tone = CUI_TONE_DANGER;
         return;
     }
+#endif
     argv[argc++] = (char *)run_bin;
     argv[argc++] = (char *)"--socket";
     argv[argc++] = (char *)socket_path;
@@ -96,7 +116,14 @@ static void browser_launch(cui_ctx *ui, const char *socket_path,
         argv[argc++] = browser->launch_url;
     }
     argv[argc] = NULL;
-
+#ifdef _WIN32
+    if (!run_bin[0] || !ui_process_start((const char *const *)argv,
+                                          &pid)) {
+        browser->notice = text.apps_launch_failed;
+        browser->notice_tone = CUI_TONE_DANGER;
+        return;
+    }
+#else
     pid = fork();
     if (pid == 0) {
         execv(run_bin, argv);
@@ -107,6 +134,7 @@ static void browser_launch(cui_ctx *ui, const char *socket_path,
         browser->notice_tone = CUI_TONE_DANGER;
         return;
     }
+#endif
     browser->pid = pid;
     browser->running = 1;
     (void)snprintf(browser->running_label, sizeof browser->running_label,

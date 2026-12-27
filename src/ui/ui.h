@@ -617,5 +617,13 @@ const char *ui_sibling_binary(const char *name, char *out, size_t cap);
 int ui_service_start_exec(const char *pkexec, const char *systemctl,
                           const char *unit);
 int ui_service_start(void);
+#ifdef _WIN32
+/* Windows launcher/helper process and temp-export helpers. */
+int ui_process_start(const char *const *argv, int *pid_out);
+int ui_process_running(int pid);
+int ui_process_terminate(int pid);
+int ui_temp_file_path(char *out, size_t cap, const char *prefix);
+void ui_temp_file_delete(const char *path);
+#endif
 
 #endif /* MW_UI_H */
