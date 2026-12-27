@@ -301,6 +301,7 @@ typedef struct ui_strings {
     const char *apps_profile;
     const char *apps_netns;
     const char *apps_netns_hint;
+    const char *apps_netns_unsupported;
     const char *apps_running_format;
     const char *apps_launched_format;
     const char *apps_launch_failed;

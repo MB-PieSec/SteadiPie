@@ -353,6 +353,17 @@ if(WIN32)
     target_link_libraries(${MW_PRODUCT_SLUG}-win-native-host PRIVATE
         mw_win_common mw_win_hardening)
 
+    # Windows per-app/hardened-browser launcher (WP15). No cgroups: the child
+    # gets the profile environment and optional private browser profile dir.
+    add_executable(${MW_PRODUCT_SLUG}-win-run src/launcher/win_main.c)
+    target_include_directories(${MW_PRODUCT_SLUG}-win-run PRIVATE
+        ${CMAKE_BINARY_DIR}/include
+        ${CMAKE_SOURCE_DIR}/include)
+    target_compile_definitions(${MW_PRODUCT_SLUG}-win-run PRIVATE
+        _WIN32_WINNT=0x0A00 WIN32_LEAN_AND_MEAN)
+    target_link_libraries(${MW_PRODUCT_SLUG}-win-run PRIVATE
+        mw_win_common mw_win_hardening)
+
     # Windows browser extension bundle and native-host manifests.
     foreach(_ext_dir ${CMAKE_BINARY_DIR} ${CMAKE_SOURCE_DIR})
         foreach(_browser chromium firefox)
@@ -495,6 +506,7 @@ if(WIN32)
         ${CMAKE_SOURCE_DIR}/include)
     target_link_libraries(${MW_PRODUCT_SLUG}-win PRIVATE mw_win_common
         mw_win_fw mw_win_hardening cui::cui)
+    add_dependencies(${MW_PRODUCT_SLUG}-win ${MW_PRODUCT_SLUG}-win-run)
 
     if(BUILD_TESTING)
         add_executable(${MW_PRODUCT_SLUG}-win-test-wfp-rules
@@ -632,6 +644,17 @@ if(WIN32)
             COMMAND ${MW_PRODUCT_SLUG}-win-test-ui)
         add_test(NAME win_native_host
             COMMAND ${MW_PRODUCT_SLUG}-win-test-native-host)
+
+        add_executable(${MW_PRODUCT_SLUG}-win-test-launcher
+            tests/test_win_launcher.c)
+        target_include_directories(${MW_PRODUCT_SLUG}-win-test-launcher
+            PRIVATE ${CMAKE_SOURCE_DIR}/tests)
+        target_link_libraries(${MW_PRODUCT_SLUG}-win-test-launcher PRIVATE
+            mw_win_common mw_win_hardening)
+        add_dependencies(${MW_PRODUCT_SLUG}-win-test-launcher
+            ${MW_PRODUCT_SLUG}-win-run)
+        add_test(NAME win_launcher
+            COMMAND ${MW_PRODUCT_SLUG}-win-test-launcher)
         add_test(NAME win_net
             COMMAND ${MW_PRODUCT_SLUG}-win-test-net)
         add_test(NAME win_ipc
@@ -691,7 +714,7 @@ if(WIN32)
                 win_wfp_rules win_wfp_backend win_daemon win_svc win_runtime
                 win_core win_diagnostics win_ui win_native_host win_http
                 win_net win_ipc win_service win_dns win_dns_takeover
-                win_svc_dns_restore)
+                win_svc_dns_restore win_launcher)
             if(TEST win_ui_screens)
                 list(APPEND _mw_win_wine_tests win_ui_screens)
             endif()

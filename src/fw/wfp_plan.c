@@ -439,3 +439,39 @@ mw_err mw_wfp_plan_apps(const mw_wfp_rules *rules, mw_wfp_plan *out)
     out->app_count = app_count;
     return MW_OK;
 }
+
+mw_err mw_wfp_plan_user_apps(const mw_fw_user_rules *rules,
+                             mw_wfp_plan *out)
+{
+    mw_wfp_rules text;
+    size_t i;
+
+    if (!rules || !out)
+        return MW_ERR_INVALID;
+    if (rules->count == 0)
+        return MW_ERR_INVALID;
+    if (rules->count > MW_WFP_MAX_APPS)
+        return MW_ERR_RANGE;
+    memset(&text, 0, sizeof text);
+    for (i = 0; i < rules->count; i++) {
+        const mw_fw_user_rule *r = &rules->items[i];
+        mw_wfp_rule *dst = &text.rules[text.count];
+        size_t n;
+
+        if ((r->direct != 0 && r->direct != 1) ||
+            !mw_fw_win_exec_path_valid(r->cgroup))
+            return MW_ERR_INVALID;
+        n = strlen(r->cgroup);
+        if (n >= sizeof dst->app)
+            return MW_ERR_RANGE;
+        for (size_t j = 0; j < n; j++)
+            dst->app[j] = r->cgroup[j] == '/' ? '\\' : r->cgroup[j];
+        dst->app[n] = '\0';
+        if (!mw_wfp_app_path_valid(dst->app))
+            return MW_ERR_INVALID;
+        dst->type = r->direct ? MW_WFP_RULE_APP_ALLOW
+                              : MW_WFP_RULE_APP_BLOCK;
+        text.count++;
+    }
+    return mw_wfp_plan_apps(&text, out);
+}

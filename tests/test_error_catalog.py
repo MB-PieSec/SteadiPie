@@ -18,7 +18,8 @@ product_slug = re.search(r'^set\(MW_PRODUCT_SLUG "([^"]+)"\)',
                          cmake, re.M).group(1)
 
 TOKEN_RE = re.compile(
-    r'"(?:[^"\\]|\\.)*"|MW_PRODUCT_NAME|MW_PRODUCT_SLUG')
+    r'"(?:[^"\\]|\\.)*"|MW_PRODUCT_NAME|MW_PRODUCT_SLUG|'
+    r'MW_UI_DISARM_CMD')
 
 def c_string(expr):
     out = ""
@@ -31,6 +32,8 @@ def c_string(expr):
             out += product_name
         elif tok == "MW_PRODUCT_SLUG":
             out += product_slug
+        elif tok == "MW_UI_DISARM_CMD":
+            out += product_slug + "ctl disarm"
         else:
             out += ast.literal_eval(tok)
         pos = match.end()
@@ -58,7 +61,8 @@ for msg in sorted(msgs):
 
 start = client.index("static const msg_fix message_fixes[] = {")
 end = client.index("};", start)
-atom = r'(?:"(?:[^"\\]|\\.)*"|MW_PRODUCT_NAME|MW_PRODUCT_SLUG)'
+atom = (r'(?:"(?:[^"\\]|\\.)*"|MW_PRODUCT_NAME|MW_PRODUCT_SLUG|'
+        r'MW_UI_DISARM_CMD)')
 field = rf'((?:{atom}\s*)+)'
 raw_pairs = re.findall(
     r'\{\s*' + field + r',\s*' + field + r',\s*' + field + r'\s*\}',

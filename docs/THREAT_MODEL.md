@@ -745,8 +745,11 @@ public IP. It does not change the IP; it aligns everything around it.
   (verified marker write/read, clear/disables/remove, clear-failure retry,
   stale-marker startup discard); profiles/rules/apps/appearance IPC is
   segmented in WP11b-1 (validated, persisted atomically in the private data
-  dir, with resolver rules synced to the forwarder; WFP rejects cgroup user
-  rules until WP15); WP11b-2 also adds event log/export and unsafe-period
+  dir, with resolver rules synced to the forwarder; WP15 maps Windows
+  executable-path rules to WFP app-id filters and clears/replaces the app key
+  range in the same WFP transaction, with live truth reconstructed from
+  filter descriptions and checked app-id blobs; real WFP app-id behavior is
+  still VM-only); WP11b-2 also adds event log/export and unsafe-period
   tracking; WP11b-3 adds encrypted site history, mismatch/action IPC and
   resolver history hooks (locked until unlocked/created, passphrases hex-only
   and wiped, hostnames only); browser context/status is implemented in
@@ -766,9 +769,10 @@ public IP. It does not change the IP; it aligns everything around it.
   What this does not cover: Wine renders every demo screen headlessly and
   tests worker threads/process helpers/export paths, but real Windows UI
   behavior, UAC prompt flow, tray/single-instance/autostart interaction with
-  Explorer (WP13 implements the mechanics), launcher and browser discovery
-  (WP15), hotkey helper (WP16), and installer/signing (WP17) remain for their
-  tasks and real-VM checks. WP13 adds a per-session named mutex and
+  Explorer (WP13 implements the mechanics), real browser discovery and WFP
+  app-id enforcement (WP15 logic is Wine-tested), hotkey helper (WP16), and
+  installer/signing (WP17) remain for their tasks and real-VM checks. WP13
+  adds a per-session named mutex and
   activation event (`Local\<slug>-ui-*`), a native tray icon with
   `TaskbarCreated` recovery, HKCU Run autostart (`<slug>` value with quoted
   exe path + `--minimized`), AppUserModelID and icon/version resources; the
@@ -784,6 +788,25 @@ public IP. It does not change the IP; it aligns everything around it.
   cover: real browser launch/registration was not exercised live on Windows
   here (Wine tests use a fake named-pipe daemon); registry keys are per-user
   HKCU, so all-user installs need installer-side registration in WP17.
+- Windows Tier-2 launcher and hardened browser (WP15): `steadipie-win-run.exe`
+  never uses a shell; it forwards an argv array to `CreateProcessW` with
+  Windows quoting, passes a UTF-16 sorted environment block, and places the
+  child in a kill-on-close Job Object. Profile timezone/locale come from the
+  service over the named pipe; Windows profile zone keys are mapped through the
+  CLDR table to IANA for `TZ`. Browser profile directories are created under
+  `%LOCALAPPDATA%\<slug>\browsers\<profile>\<kind>` (or an explicit absolute
+  drive `--browser-root`) with a private product DACL; ancestors are validated
+  as real directories without being re-tightened, reparse points and relative
+  or UNC browser roots are refused, and Firefox prefs are written atomically
+  inside the private directory. Windows rules/apps normalize backslash paths
+  to `/` and validate absolute executable paths (drive or UNC), rejecting
+  wildcard/control characters and `..` components. `--netns` is refused with
+  exit 125 (the Apps UI disables the switch and rejects stored netns rows);
+  Windows cgroup roots are not used. What this does not cover: real Windows
+  WFP app-id enforcement/live truth, real browser discovery/launch and ACL
+  behavior, and UAC/Job Object interactions on the target OS were not run
+  natively; Wine covers launcher exit codes/quoting/environment, fake browser
+  argv/prefs/private dirs, rule parsing and the mock WFP policy path.
 - Windows IPC, timezone and service (M12.3): the named pipe uses a protected
   DACL (System/Administrators full control, interactive users read/write),
   rejects remote clients and is first-instance only, so another process

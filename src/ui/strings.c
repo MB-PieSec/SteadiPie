@@ -175,7 +175,11 @@ const ui_strings text = {
     "(unnamed profile)",
     "Follow IP uses the current IP's region; System leaves the zone unchanged; Custom uses the IANA id below.",
     "Rules",
+#ifdef _WIN32
+    "What each site, domain or executable may do. The first matching rule wins, so order matters.",
+#else
     "What each site, domain or cgroup may do. The first matching rule wins, so order matters.",
+#endif
     "No rules yet",
     "Add rule",
     "Delete",
@@ -183,24 +187,40 @@ const ui_strings text = {
     "Move down",
     "Apply",
     "Rules saved and applied.",
+#ifdef _WIN32
+    "Check the rules: site/domain patterns are hostnames, executable patterns are absolute Windows paths, and the profile target must exist. App-match rules are not supported.",
+#else
     "Check the rules: site/domain patterns are hostnames, cgroup paths are relative, and the profile target must exist. App-match rules are not supported.",
+#endif
     "Could not read rules from the daemon.",
     "Rule %zu",
     "Match",
     "Site",
     "Domain",
+#ifdef _WIN32
+    "Executable",
+#else
     "Cgroup",
+#endif
     "Action",
     "Require profile",
     "Require IP/region",
     "Block",
     "Direct",
     "Pattern",
+#ifdef _WIN32
+    "example.com, *.example.com, or C:/Program Files/App/app.exe",
+#else
     "example.com, *.example.com, or user.slice/app.scope",
+#endif
     "Target",
     "Profile name (Profiles screen).",
     "IP address or two-letter region, e.g. 203.0.113.7 or DE.",
+#ifdef _WIN32
+    "Applied now: executable Block/Direct as Windows Filtering Platform app-id rules while the kill switch is armed (a triggered kill switch always wins), and site/domain Block and Require rules in the DNS forwarder. App-match rules are not supported.",
+#else
     "Applied now: cgroup Block/Direct in the firewall while the kill switch is healthy (a triggered kill switch always wins), and site/domain Block and Require rules in the DNS forwarder. App-match rules are not supported.",
+#endif
     "Site history",
     "One encrypted file remembers hostnames and IPs. It locks when the daemon starts, and site checks stay off until you unlock it.",
     "Could not read the site history from the daemon.",
@@ -283,29 +303,52 @@ const ui_strings text = {
     "Timezone settings saved.",
     "Timezone for sites on this profile: %s",
     "Apps",
+#ifdef _WIN32
+    "Launch programs with a profile's timezone and locale. Only launches from here get these settings; Windows uses executable-path firewall rules instead of cgroups.",
+#else
     "Launch programs with a profile's timezone, locale and cgroup, optionally isolated from the network. Only launches from here get these settings.",
+#endif
     "No apps yet",
     "Add app",
     "Delete",
     "Launch",
     "Apply",
     "Apps saved.",
+#ifdef _WIN32
+    "Check the apps: names must be unique, the executable path must be absolute, and the profile must exist in Profiles.",
+#else
     "Check the apps: names must be unique, command and profile are required, and the profile must exist in Profiles.",
+#endif
     "Could not read apps from the daemon.",
     "(unnamed app)",
     "Name",
+#ifdef _WIN32
+    "Executable path",
+#else
     "Command",
+#endif
     "Arguments (space-separated, no quoting)",
     "Profile",
+#ifdef _WIN32
+    "Isolate network (Linux only)",
+    "Network namespace isolation is not supported on Windows. Leave this off to launch the app.",
+    "Network isolation is not supported on Windows. Turn it off before launching.",
+#else
     "Isolate network (loopback only)",
     "Runs the app in its own network namespace with only loopback: it cannot reach the network.",
+    "",
+#endif
     "Running as %s",
     "Started %s under %s.",
     "Could not start the launcher.",
     "Set a command and a profile before launching.",
     "The daemon is unreachable, so the app cannot be launched under a profile.",
     "Browser",
+#ifdef _WIN32
+    "Extension: aligns WebRTC, timezone, language and location with your IP. Hardened launch: dedicated per-profile browser data under the user's LocalAppData with the profile timezone and locale.",
+#else
     "Extension: aligns WebRTC, timezone, language and location with your IP. Hardened launch: dedicated browser profile under the same identity.",
+#endif
     "Could not read browser status from the daemon.",
     "Extension connection",
     "No extension activity seen yet. Load the extension in your browser (see extension/README.md) and visit a page — the daemon counts what arrives through the native host.",

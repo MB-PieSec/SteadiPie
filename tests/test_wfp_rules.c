@@ -426,6 +426,51 @@ int main(void)
         }
         app_rules.count = 0;
         MW_CHECK(mw_wfp_plan_apps(&app_rules, &app_plan) == MW_ERR_INVALID);
+        /* WP15: neutral user rules (stored Windows paths using '/') map to
+         * the same app-id plan; direct is a v4-only runtime allow. */
+        {
+            mw_fw_user_rules ur;
+            mw_wfp_plan up;
+            const mw_wfp_plan_entry *ub, *ua;
+
+            MW_CHECK(mw_fw_win_exec_path_valid(
+                "C:/Program Files/App/blocked.exe"));
+            MW_CHECK(mw_fw_win_exec_path_valid(
+                "//server/share/tool.exe"));
+            MW_CHECK(!mw_fw_win_exec_path_valid("tool.exe"));
+            MW_CHECK(!mw_fw_win_exec_path_valid("C:/a/../b.exe"));
+            MW_CHECK(!mw_fw_win_exec_path_valid("C:/bad<.exe"));
+            memset(&ur, 0, sizeof ur);
+            ur.count = 2;
+            strcpy(ur.items[0].cgroup,
+                   "C:/Program Files/App/blocked.exe");
+            ur.items[0].direct = 0;
+            strcpy(ur.items[1].cgroup, "//server/share/tool.exe");
+            ur.items[1].direct = 1;
+#ifdef _WIN32
+            MW_CHECK(mw_fw_user_rules_valid(&ur));
+#endif
+            MW_CHECK(mw_wfp_plan_user_apps(&ur, &up) == MW_OK);
+            MW_CHECK(up.app_count == 2 && up.count == 3);
+            MW_CHECK_STR(up.apps[0],
+                         "C:\\Program Files\\App\\blocked.exe");
+            MW_CHECK_STR(up.apps[1], "\\\\server\\share\\tool.exe");
+            ub = find_key(&up, MW_WFP_PLAN_KEY_APP);
+            ua = find_key(&up, MW_WFP_PLAN_KEY_APP + 2);
+            MW_CHECK(ub && ua && find_key(&up, MW_WFP_PLAN_KEY_APP + 3) ==
+                                    NULL);
+            if (ub && ua) {
+                MW_CHECK(ub->block && ub->persistent &&
+                         ub->layer == MW_WFP_LAYER_V4_CONNECT);
+                MW_CHECK(find_key(&up, MW_WFP_PLAN_KEY_APP + 1) != NULL);
+                MW_CHECK(!ua->block && !ua->persistent &&
+                         ua->layer == MW_WFP_LAYER_V4_CONNECT);
+                MW_CHECK(ub->weight > ua->weight);
+            }
+            ur.items[0].cgroup[0] = '/';
+            MW_CHECK(mw_wfp_plan_user_apps(&ur, &up) == MW_ERR_INVALID);
+            MW_CHECK(mw_wfp_plan_user_apps(NULL, &up) == MW_ERR_INVALID);
+        }
         {
             size_t i;
 

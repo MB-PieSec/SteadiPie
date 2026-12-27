@@ -155,6 +155,13 @@ static void apps_launch(cui_ctx *ui, const char *socket_path,
         apps->notice_tone = CUI_TONE_DANGER;
         return;
     }
+#ifdef _WIN32
+    if (a->netns) {
+        apps->notice = text.apps_netns_unsupported;
+        apps->notice_tone = CUI_TONE_DANGER;
+        return;
+    }
+#endif
     (void)snprintf(argbuf, sizeof argbuf, "%s", a->args);
     argv[argc++] = (char *)run_bin;
     argv[argc++] = (char *)"--socket";
@@ -275,6 +282,11 @@ void draw_apps(cui_ctx *ui, const char *socket_path,
     size_t launch_at = SIZE_MAX;
     int save_clicked = 0;
     size_t i;
+#ifdef _WIN32
+    const char *cmd_placeholder = "C:/Program Files/App/app.exe";
+#else
+    const char *cmd_placeholder = "/usr/bin/firefox";
+#endif
 
     apps_reap(apps);
 
@@ -380,7 +392,7 @@ void draw_apps(cui_ctx *ui, const char *socket_path,
                         if (cui_input(ui, id, a->command,
                                       sizeof a->command,
                                       .label = text.apps_command,
-                                      .placeholder = "/usr/bin/firefox") &
+                                      .placeholder = cmd_placeholder) &
                             CUI_CHANGED)
                             apps->dirty = 1;
                         (void)snprintf(id, sizeof id, "a%u_args", rid);
@@ -393,11 +405,20 @@ void draw_apps(cui_ctx *ui, const char *socket_path,
                     cui_separator(ui);
                     (void)snprintf(id, sizeof id, "%s###apps-netns-%u",
                                    text.apps_netns, rid);
+#ifdef _WIN32
+                    if (cui_switch(ui, id, &netns,
+                                   .description = text.apps_netns_hint,
+                                   .disabled = !netns)) {
+                        a->netns = netns ? 1 : 0;
+                        apps->dirty = 1;
+                    }
+#else
                     if (cui_switch(ui, id, &netns,
                                    .description = text.apps_netns_hint)) {
                         a->netns = netns ? 1 : 0;
                         apps->dirty = 1;
                     }
+#endif
                 }
             }
         }

@@ -20,7 +20,7 @@ When iterating on templates, re-run `cmake -S . -B <build>` so the
 gitignored `extension/{chromium,firefox}/` folders are regenerated, then
 reload the unpacked extension in the browser's extensions page.
 
-On Windows, run `steadipie-win-native-host.exe --register` once to register
+On Windows, run `<slug>-win-native-host.exe --register` once to register
 the per-user native host and stage the extension bundle under
 `%LOCALAPPDATA%\<slug>\extension\{chromium,firefox}`; load the matching
 folder unpacked in Chromium/Edge/Brave or load `manifest.json` as a temporary

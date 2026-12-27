@@ -1341,13 +1341,15 @@ int main(int argc, char **argv)
     MW_CHECK(request_ok(d,
                         "{\"id\":168,\"cmd\":\"set-rules\","
                         "\"rules\":\"site|example.com|profile|home\\n"
-                        "cgroup|steadipie.slice/mw-home.scope|block|\\n\"}",
+                        "cgroup|C:\\\\Program Files\\\\App\\\\blocked.exe"
+                        "|block|\\n\"}",
                         sid, 0, reply, sizeof reply));
     MW_CHECK(request_ok(d, "{\"id\":169,\"cmd\":\"rules\"}", sid, 0,
                         reply, sizeof reply));
     MW_CHECK(read_int_field(reply, "count", &nv) && nv == 2);
     MW_CHECK(strstr(reply, "site|example.com|profile|home"));
-    MW_CHECK(strstr(reply, "cgroup|steadipie.slice/mw-home.scope|block|"));
+    MW_CHECK(strstr(reply,
+                    "cgroup|C:/Program Files/App/blocked.exe|block|"));
     MW_CHECK(request_ok(d,
                         "{\"id\":178,\"cmd\":\"history-status\"}", sid, 0,
                         reply, sizeof reply));
@@ -1388,12 +1390,13 @@ int main(int argc, char **argv)
                          sid, 0, reply, sizeof reply));
     MW_CHECK(request_ok(d,
                         "{\"id\":171,\"cmd\":\"set-apps\","
-                        "\"apps\":\"browser|browser.exe||home|0\\n\"}",
+                        "\"apps\":\"browser|C:/Program Files/App/app.exe||home|0\\n\"}",
                         sid, 0, reply, sizeof reply));
     MW_CHECK(request_ok(d, "{\"id\":172,\"cmd\":\"apps\"}", sid, 0,
                         reply, sizeof reply));
     MW_CHECK(read_int_field(reply, "count", &nv) && nv == 1);
-    MW_CHECK(strstr(reply, "browser|browser.exe||home|0"));
+    MW_CHECK(strstr(reply,
+                    "browser|C:/Program Files/App/app.exe||home|0"));
     MW_CHECK(!request_ok(d,
                          "{\"id\":173,\"cmd\":\"set-profiles\","
                          "\"profiles\":\"other|203.0.113.1||system||\\n\"}",
@@ -1563,6 +1566,17 @@ int main(int argc, char **argv)
     MW_CHECK(request_ok(d, "{\"id\":21,\"cmd\":\"status\"}", sid, 0, reply,
                         sizeof reply));
     MW_CHECK(json_str_eq(reply, "fw_truth", "armed"));
+    /* WP15: a Windows executable path user rule applies through the policy
+     * backend and live truth matches (mock backend fixture under Wine). */
+    MW_CHECK(request_ok(d,
+                        "{\"id\":51,\"cmd\":\"set-rules\","
+                        "\"rules\":\"site|example.com|profile|home\\n"
+                        "cgroup|C:\\\\Program Files\\\\App\\\\blocked.exe"
+                        "|block|\\n\"}",
+                        sid, 0, reply, sizeof reply));
+    MW_CHECK(request_ok(d, "{\"id\":52,\"cmd\":\"status\"}", sid, 0, reply,
+                        sizeof reply));
+    MW_CHECK(json_str_eq(reply, "app_rules_truth", "match"));
     MW_CHECK(request_ok(
         d, "{\"id\":22,\"cmd\":\"kill-switch-settings\"}", sid, 0, reply,
         sizeof reply));
@@ -1743,7 +1757,8 @@ int main(int argc, char **argv)
         MW_CHECK(request_ok(d,
                             "{\"id\":147,\"cmd\":\"set-rules\","
                             "\"rules\":\"site|example.com|profile|home\\n"
-                            "cgroup|steadipie.slice/mw-home.scope|block|\\n\"}",
+                            "cgroup|C:\\\\Program Files\\\\App\\\\blocked.exe"
+                            "|block|\\n\"}",
                             sid, 0, reply, sizeof reply));
         MW_CHECK(fake.last_dns_rule_count == 2);
     }

@@ -81,7 +81,13 @@ mw_err mw_fw_pin_format(const mw_fw_pin *pin, char *out, size_t cap);
 int mw_fw_cgroup_path_valid(const char *path);
 size_t mw_fw_cgroup_level(const char *path);
 
-/* Validates count, direct flag and cgroup paths. */
+/* Windows executable path accepted in persisted Windows rules/apps after
+ * backslashes are stored as '/': drive or UNC, printable, no wildcard or
+ * shell metacharacters, non-empty components, shorter than MW_FW_CGROUP_MAX. */
+int mw_fw_win_exec_path_valid(const char *path);
+
+/* Validates count, direct flag and target paths (cgroup paths everywhere;
+ * cgroup or Windows executable paths on Windows). */
 int mw_fw_user_rules_valid(const mw_fw_user_rules *rules);
 
 /* Exact order/flag/path equality (NULL is equal only to NULL). */

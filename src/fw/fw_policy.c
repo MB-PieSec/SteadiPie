@@ -114,6 +114,50 @@ int mw_fw_cgroup_path_valid(const char *s)
     return 1;
 }
 
+int mw_fw_win_exec_path_valid(const char *path)
+{
+    size_t len = 0, i;
+    int is_drive, is_unc;
+
+    if (!path)
+        return 0;
+    while (len < MW_FW_CGROUP_MAX && path[len] != '\0')
+        len++;
+    if (len < 4 || len >= MW_FW_CGROUP_MAX)
+        return 0;
+    for (i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)path[i];
+
+        if (c < 0x20 || c >= 0x7f || c == '<' || c == '>' || c == '"' ||
+            c == '|' || c == '?' || c == '*')
+            return 0;
+    }
+    is_drive = ((path[0] >= 'A' && path[0] <= 'Z') ||
+                (path[0] >= 'a' && path[0] <= 'z')) &&
+               path[1] == ':' && (path[2] == '\\' || path[2] == '/');
+    is_unc = (path[0] == '\\' && path[1] == '\\') ||
+             (path[0] == '/' && path[1] == '/');
+    if (!is_drive && !is_unc)
+        return 0;
+    i = 2;
+    while (i < len) {
+        size_t start;
+
+        while (i < len && (path[i] == '\\' || path[i] == '/'))
+            i++;
+        if (i >= len)
+            return 0; /* trailing separator or bare root */
+        start = i;
+        while (i < len && path[i] != '\\' && path[i] != '/')
+            i++;
+        if ((i - start == 1 && path[start] == '.') ||
+            (i - start == 2 && path[start] == '.' &&
+             path[start + 1] == '.'))
+            return 0;
+    }
+    return 1;
+}
+
 size_t mw_fw_cgroup_level(const char *path)
 {
     size_t level = 1;
@@ -135,9 +179,15 @@ int mw_fw_user_rules_valid(const mw_fw_user_rules *rules)
     for (i = 0; i < rules->count; i++) {
         const mw_fw_user_rule *r = &rules->items[i];
 
-        if ((r->direct != 0 && r->direct != 1) ||
-            !mw_fw_cgroup_path_valid(r->cgroup))
+        if (r->direct != 0 && r->direct != 1)
             return 0;
+#ifdef _WIN32
+        if (!mw_fw_win_exec_path_valid(r->cgroup))
+            return 0;
+#else
+        if (!mw_fw_cgroup_path_valid(r->cgroup))
+            return 0;
+#endif
     }
     return 1;
 }

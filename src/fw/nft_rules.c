@@ -344,8 +344,15 @@ static int nft_live_add_app_rule(mw_fw_live *out, const char *body,
         return -1;
     memcpy(path, body + i, n - i - 1);
     path[n - i - 1] = '\0';
+#ifdef _WIN32
+    /* The Windows test/mock backend reuses the nft text fixture; neutral
+     * Windows app-path rules use forward-slash executable paths. */
+    if (!mw_fw_win_exec_path_valid(path))
+        return -1;
+#else
     if (!mw_fw_cgroup_path_valid(path))
         return -1;
+#endif
     errno = 0;
     level = strtoul(num, &end, 10);
     if (errno != 0 || *end != '\0' || level != mw_fw_cgroup_level(path))

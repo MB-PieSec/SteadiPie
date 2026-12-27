@@ -114,6 +114,11 @@ mw_err mw_wfp_plan_policy(const mw_fw_policy *policy, int armed,
  * allow rules are runtime-only so a reboot fails closed. */
 mw_err mw_wfp_plan_apps(const mw_wfp_rules *rules, mw_wfp_plan *out);
 
+/* Windows WP15: compile neutral user rules (cgroup entries carrying Windows
+ * executable paths) into the same reserved app-id plan: block -> v4+v6
+ * persistent app block; direct -> v4-only runtime app allow. */
+mw_err mw_wfp_plan_user_apps(const mw_fw_user_rules *rules, mw_wfp_plan *out);
+
 /* Expected LAN ranges used by the planner and live-truth validation. */
 int mw_wfp_plan_lan_v4(unsigned index, uint32_t *addr, uint32_t *mask);
 int mw_wfp_plan_lan_v6(unsigned index, unsigned char addr[16],

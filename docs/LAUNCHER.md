@@ -70,3 +70,33 @@ after a UI restart).
 that browser kind with a dedicated per-profile browser directory and preset
 prefs/flags, everything else (env, cgroup, netns) unchanged. See
 [docs/BROWSER.md](BROWSER.md).
+
+
+## Windows launcher (`steadipie-win-run.exe`, WP15)
+
+The Windows build ships `steadipie-win-run.exe` with the same option shape:
+
+```
+steadipie-win-run.exe [--socket PATH] [--cgroup-root PATH] [--netns]
+    [--browser firefox|chromium] [--browser-root PATH]
+    <profile> -- <command> [args...]
+```
+
+It reads profiles (and status for `follow-ip`) from the service named pipe,
+builds a UTF-16 Unicode environment block (`TZ` mapped from Windows zone keys
+to IANA when possible, plus `LANG`/`LC_ALL` from a non-empty profile locale),
+starts the child with `CreateProcessW` in a kill-on-close Job Object and
+returns its exit code. Arguments are quoted with the Windows command-line
+rules; no shell is used. `system` unsets `TZ`; an empty locale leaves inherited
+`LANG`/`LC_ALL` alone.
+
+Windows has no cgroup or network-namespace launcher path: `--cgroup-root` is
+ignored for compatibility, `--netns` exits 125 before contacting the service,
+and the Apps screen disables the isolation switch and refuses stored netns
+rows with a clear notice. Per-app firewall rules use Windows executable paths
+(`cgroup|C:/Program Files/App/app.exe|block|` / `direct`) enforced as WFP
+app-id rules while the kill switch is armed; see `docs/WINDOWS.md` (WP15).
+Windows app entries require an absolute executable path (drive or UNC;
+backslashes typed in the UI are normalized to `/`). The Apps/Rules screens
+show Windows path labels and hints. Browser launch details are in
+`docs/BROWSER.md`.

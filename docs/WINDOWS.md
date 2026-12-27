@@ -182,17 +182,25 @@ Persistence is split deliberately:
   the standalone tool no longer rejects `--app-block`/`--allow-app`
   combinations; `--app-only` remains for app-only rules.
 
-`mw_fw_apply_policy()` returns `MW_ERR_UNSUPPORTED` for non-empty neutral
-cgroup user rules until Windows app-path mapping lands in WP15; the CLI and
-future service policy path keep app rules layered as above. Policy/live/clear
-operations take a cross-session named mutex and one WFP transaction, so a
-concurrent `disarm` and apply linearize instead of racing half-deleted
-filters. Live truth (`mw_fw_read_live_facts`) queries the installed product
-filters directly: metadata on key 0 identifies armed/blocked and options, and
-every required base filter, DNS drop, pin, exempt LUID (reverse-resolved to
-its alias), tunnel LUID permit and blocked override is validated with its
-action/layer/persistence; missing or inconsistent pieces report unknown or
-mismatch rather than trusting cached state.
+WP15 connects `mw_fw_apply_policy()` to Windows executable-path app rules:
+neutral user rules (stored with `/` separators) map to the reserved app-id
+plan through `mw_wfp_plan_user_apps()`: `block` becomes a persistent IPv4+IPv6
+connection block and `direct` a runtime-only IPv4 connection allow. One policy
+apply replaces the policy range and app range in a single WFP transaction,
+including clearing app rules when the list is empty or the kill switch blocks;
+paths must exist (the app-id lookup fails the transaction otherwise) and more
+than 32 app rules are rejected. Live truth (`mw_fw_read_live_facts`) queries
+the installed product filters directly: metadata on key 0 identifies
+armed/blocked and options, every required base filter, DNS drop, pin, exempt
+LUID (reverse-resolved to its alias), tunnel LUID permit and blocked override
+is validated with its action/layer/persistence, and the reserved app range is
+reconstructed from app-filter descriptions and checked against fresh
+`FwpmGetAppIdFromFileName0` blobs. Missing, malformed or inconsistent pieces
+report unknown or mismatch rather than trusting cached state.
+
+Policy/live/clear operations take a cross-session named mutex and one WFP
+transaction, so a concurrent `disarm` and apply linearize instead of racing
+half-deleted filters.
 
 Text grammar extensions in `include/mw/wfp_rules.h` (all optional, old output
 unchanged): `armed`, `dns-takeover`, `allow-ipv6-tunnel`, with `block` first
@@ -480,10 +488,12 @@ reads are public. Rules validate profile references before save, and profile
 changes are rejected while a rule or app still references the old profile.
 Site/domain rules are installed into the Windows DNS forwarder through
 `mw_dns_set_rules()` (with daemon endpoint/DoH/DoT hosts exempted and the
-current public IP updated on IP changes). Cgroup `block`/`direct` rules are
-validated, persisted and compiled into the shared firewall user-rule set, but
-the production WFP backend rejects non-empty cgroup user rules until WP15's
-app-id integration; Wine tests use the mock backend to verify the rule path.
+current public IP updated on IP changes). Windows `cgroup` match rules are
+validated as absolute executable paths (`C:/Program Files/App/app.exe` or a
+UNC path; backslash input is normalized to `/`) and compiled into the shared
+firewall user-rule set. WP15 maps them to WFP app-id filters in the production
+backend; Wine tests use the mock backend (whose text fixture accepts the same
+Windows path shape) to verify the rule path and live truth.
 The `win_daemon` tests cover profile/rule/app CRUD, validation and reference
 protection, persistence across restart, appearance defaults/updates,
 resolver-policy/endpoint-exemption sync on DNS enable/rule change, and status
@@ -532,9 +542,10 @@ WFP backend reachability, Windows timezone registry, native-host registry
 manifests/helper/extension id, and private config readability, with restricted
 ProgramData ACLs reported as explained warnings. `launch-prep` is now a known
 restricted command that returns an honest "launch preparation is not supported
-on Windows" error (Windows Tier-2 launch avoids cgroups; launcher work is WP15).
-The full command surface except future launcher/browser-specific behavior is
-covered.
+on Windows" error (Windows Tier-2 launch avoids cgroups; `steadipie-win-run`
+handles profiles/browsers in WP15 below).
+The full command surface except the Windows launcher/browser-specific behavior
+is covered.
 
 WP11b-5 adds `geo-settings`/`set-geo` (off, online https `{ip}` template, or
 offline MaxMind MMDB opened before swapping and reopened at startup) and
@@ -634,8 +645,8 @@ replaced by `src/ui/win32_desktop.c`:
   and checks the exit code; the UI process stays unprivileged. Sibling helper
   resolution uses `GetModuleFileNameW` and `.exe` naming.
 - **Apps/Browser launch** use `CreateProcessW` with an argv-to-Windows command
-  line builder; process polling/termination uses process handles. The Windows
-  launcher executable and hardened browser logic arrive in **WP15**; the
+  line builder; process polling/termination uses process handles. WP15 adds the
+  sibling `steadipie-win-run.exe` launcher and hardened browser logic; the
   hotkey helper starts in **WP16**.
 - **Health** runs `diagnostics_win32` in an action thread and builds the
   shared redacted bundle; all page strings that referenced Linux command names
@@ -710,6 +721,69 @@ On a Windows browser install, load unpacked `extension\chromium` or
 `extension\firefox` from the installed bundle (or `%LOCALAPPDATA%\...` after
 `--register`), then use the extension popup/interstitial against the service.
 
+## Windows launcher, hardened browser and WFP app rules (WP15)
+
+`steadipie-win-run.exe` is the Windows Tier-2 launcher and hardened-browser
+starter:
+
+```
+steadipie-win-run.exe [--socket PATH] [--cgroup-root PATH] [--netns]
+    [--browser firefox|chromium] [--browser-root PATH]
+    <profile> -- <command> [args...]
+```
+
+- It asks the Windows service over the named pipe for profiles and, for
+  `follow-ip`, status timezone. `TZ` is set from the profile's custom timezone
+  (Windows registry key mapped to IANA via the CLDR table, or an accepted IANA
+  id) or the daemon's geo timezone; `system` and unusable ids warn and unset
+  `TZ`. A non-empty profile locale sets `LANG` and `LC_ALL`; an empty locale
+  leaves inherited values untouched. The environment block is UTF-16, sorted
+  case-insensitively and passed with `CREATE_UNICODE_ENVIRONMENT`.
+- The child starts with `CreateProcessW`: arguments are quoted with the
+  Windows backslash/quote rules, the application path has `/` normalized to
+  `\`, and the child is assigned to a kill-on-close Job Object before
+  resuming. There is no shell. The launcher waits for the child and returns its
+  exit code. `--netns` is Linux-only and exits 125 before connecting to the
+  service; `--cgroup-root` is accepted for CLI compatibility and ignored
+  because Windows uses WFP app-id rules, not cgroups.
+- Hardened browser launch discovers Firefox or Chromium/Chrome/Edge/Brave under
+  `ProgramFiles`, `ProgramFiles(x86)`, `LOCALAPPDATA`, then `PATH` (missing
+  browser exits 127). Per-profile data lives under
+  `%LOCALAPPDATA%\<slug>\browsers\<profile>\<kind>` (override:
+  `--browser-root`): the root, profile and kind directories are created with
+  private product ACLs, existing ancestors are validated as real directories
+  without being re-tightened, reparse points are refused, and relative or UNC
+  browser roots are refused. Firefox gets `-profile <dir>` and a rewritten
+  `user.js` (`intl.accept_languages`, tracking protection, ICE host hiding);
+  Chromium gets `--user-data-dir=<dir>` and `--lang=<locale>`. Extra args after
+  `--` pass through unchanged; offline/profile directory failures refuse the
+  launch (exit 1) rather than leaving hardened mode.
+- UI: the shared Apps and Rules pages use Windows wording (`Executable path`,
+  absolute executable path/pattern hint, Windows WFP enforcement text).
+  Windows apps require an absolute executable path (drive or UNC); typed
+  backslashes are normalized to `/` on format/compile. The Apps
+  `Isolate network` switch is disabled with an unsupported hint, and Launch
+  refuses stored `netns=1` rows instead of silently ignoring isolation. The
+  Browser page explains the LocalAppData hardened profile; Apps and Browser
+  launch the sibling `steadipie-win-run.exe` through `ui_process_start`.
+
+Tests: `win_launcher` drives the real launcher under Wine against a fake
+named-pipe daemon and the test executable copied as fake `firefox.exe` /
+`chrome.exe` children, covering usage/netns/browser-root errors, unknown
+profile, profile TZ mapping, follow-ip/system env, argv quoting, exit-code
+propagation, private browser dirs/prefs, and Firefox/Chromium arguments.
+`win_core` covers Windows executable-path parsing/validation and normalization
+for rules/apps; `win_daemon` verifies a Windows-path rule applies through the
+mock backend and `app_rules_truth=match`; `win_wfp_rules` covers
+`mw_wfp_plan_user_apps()` block/direct mapping and rejects malformed paths.
+Full Windows CTest passes 22/22 under Wine (including `win_launcher`).
+
+Real Windows VM acceptance still needed: actual WFP app-id filters and live
+truth extraction, real browser discovery/launch and ACL inspection, and
+Job Object behavior on the target OS. Wine covers all launcher logic and fake
+browser paths only; actual Windows zone mapping for every locale and real
+browser profile writing are first-run checks.
+
 ## Cross-build from Linux (MinGW-w64)
 
 Windows 10 and Windows 11 x64 are the target floor (`_WIN32_WINNT=0x0A00`).
@@ -742,8 +816,8 @@ ctest --test-dir build-win --output-on-failure
 
 `ctest` runs the Windows tests under Wine (`win_wfp_rules`,
 `win_wfp_backend`, `win_daemon`, `win_svc`, `win_runtime`, `win_core`,
-`win_diagnostics`, `win_ui`, `win_native_host`, `win_net`, `win_ipc`,
-`win_service`, `win_dns`, `win_dns_takeover`, `win_http`,
+`win_diagnostics`, `win_ui`, `win_native_host`, `win_launcher`, `win_net`,
+`win_ipc`, `win_service`, `win_dns`, `win_dns_takeover`, `win_http`,
 `win_svc_dns_restore`; plus `win_ui_screens` when host Python and
 `win_extension_*` when host Node are available). On the
 Linux cross-build, `win_http` additionally needs host `python3` and `openssl`
@@ -757,13 +831,15 @@ This produces `build-win/steadipie-win.exe` (a GUI subsystem binary; no
 console window), `build-win/steadipie-win-fw.exe` (console firewall tool),
 `build-win/steadipie-win-svc.exe` (service host/manager),
 `build-win/steadipie-win-native-host.exe` (browser native messaging host;
-`--register`/`--unregister`),
+`--register`/`--unregister`), `build-win/steadipie-win-run.exe` (Tier-2
+launcher and hardened browser),
 `build-win/steadipie-win-test-wfp-rules.exe` (text-only render/parse),
 `build-win/steadipie-win-test-wfp-backend.exe` (WFP backend link/read-only smoke),
 and the portable/runtime Windows tests (`steadipie-win-test-svc.exe`,
 `steadipie-win-test-runtime.exe`, `steadipie-win-test-core.exe`,
 `steadipie-win-test-diagnostics.exe`, `steadipie-win-test-ui.exe`,
-`steadipie-win-test-native-host.exe`, `steadipie-win-test-http.exe`,
+`steadipie-win-test-native-host.exe`,
+`steadipie-win-test-launcher.exe`, `steadipie-win-test-http.exe`,
 `steadipie-win-test-net.exe`,
 `steadipie-win-test-ipc.exe`, `steadipie-win-test-service.exe`,
 `steadipie-win-test-dns.exe`, `steadipie-win-test-dns-takeover.exe`,
@@ -807,11 +883,13 @@ native app build.
   `steadipie-win-fw.exe` tool is still available for local WFP dry-run/recovery.
 - Windows desktop lifecycle (tray, named-mutex single instance, autostart,
   resources/AppUserModelID) is implemented in **WP13**. Native messaging
-  host/registration is implemented in **WP14**; Windows launcher/hardened
-  browser is **WP15**; hotkey helper is **WP16**; installer/signing is
-  **WP17**; CI/release/site/docs are **WP18**.
-- WFP translation is compile-checked only on this Linux host; run it under
-  `--dev-revert-after` on real Windows before relying on it.
+  host/registration is implemented in **WP14**. Windows launcher/hardened
+  browser and WFP app-id rule mapping are implemented in **WP15** (below);
+  hotkey helper is **WP16**; installer/signing is **WP17**;
+  CI/release/site/docs are **WP18**.
+- WFP translation and WFP app-id live truth are compile-checked and portable
+  plan-verified only; run them under `--dev-revert-after` on real Windows
+  before relying on them.
 - The Linux build is unchanged and remains the only fully tested one;
   the cross-build was verified with MinGW-w64 GCC 13 under Wine, not on
   a native Windows machine or MSVC.

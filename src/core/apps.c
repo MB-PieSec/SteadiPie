@@ -1,6 +1,7 @@
 #include <mw/apps.h>
 #include <mw/atomic_file.h>
 #include <mw/file_io.h>
+#include <mw/fw_policy.h>
 #include <mw/text.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -20,12 +21,46 @@ static mw_err copy_field(char *dst, size_t cap, const char *src, size_t len)
     return MW_OK;
 }
 
+#ifdef _WIN32
+/* Windows command paths may arrive with backslashes; the line format is
+ * printable ASCII without '\\', so store the equivalent forward-slash path
+ * (Win32 accepts it and the launcher normalizes it before CreateProcessW). */
+static mw_err copy_command_field(char *dst, size_t cap, const char *src,
+                                 size_t len)
+{
+    size_t i;
+
+    if (len >= cap)
+        return MW_ERR_RANGE;
+    for (i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)src[i];
+
+        if (c == '\\') {
+            dst[i] = '/';
+            continue;
+        }
+        if (c < 0x20 || c >= 0x7f || c == '|' || c == '"')
+            return MW_ERR_INVALID;
+        dst[i] = (char)c;
+    }
+    dst[len] = '\0';
+    return mw_fw_win_exec_path_valid(dst) ? MW_OK : MW_ERR_INVALID;
+}
+#endif
+
 static mw_err app_check(const mw_app *a)
 {
     if (!a->name[0] || !mw_text_field_ok(a->name, strlen(a->name)))
         return MW_ERR_INVALID;
+#ifdef _WIN32
+    if (!a->command[0] || strchr(a->command, '\\') != NULL ||
+        !mw_fw_win_exec_path_valid(a->command) ||
+        !mw_text_field_ok(a->command, strlen(a->command)))
+        return MW_ERR_INVALID;
+#else
     if (!a->command[0] || !mw_text_field_ok(a->command, strlen(a->command)))
         return MW_ERR_INVALID;
+#endif
     if (!mw_text_field_ok(a->args, strlen(a->args)))
         return MW_ERR_INVALID;
     if (!a->profile[0] || !mw_text_field_ok(a->profile, strlen(a->profile)))
@@ -61,8 +96,14 @@ static mw_err parse_line(const char *line, size_t len, mw_app *a)
         return MW_ERR_PARSE;
 
     rc = copy_field(a->name, sizeof a->name, field[0], flen[0]);
+#ifdef _WIN32
+    if (rc == MW_OK)
+        rc = copy_command_field(a->command, sizeof a->command, field[1],
+                                flen[1]);
+#else
     if (rc == MW_OK)
         rc = copy_field(a->command, sizeof a->command, field[1], flen[1]);
+#endif
     if (rc == MW_OK)
         rc = copy_field(a->args, sizeof a->args, field[2], flen[2]);
     if (rc == MW_OK)
@@ -127,12 +168,22 @@ mw_err mw_apps_format(const mw_app_set *set, char *out, size_t cap,
 
     for (i = 0; i < set->count; i++) {
         const mw_app *a = &set->items[i];
+        const mw_app *v = a;
         int n;
+#ifdef _WIN32
+        mw_app normalized = *a;
 
-        if (app_check(a) != MW_OK)
+        if (copy_command_field(normalized.command,
+                                sizeof normalized.command, a->command,
+                                strlen(a->command)) != MW_OK)
             return MW_ERR_INVALID;
-        n = snprintf(out + off, cap - off, "%s|%s|%s|%s|%d\n", a->name,
-                     a->command, a->args, a->profile, a->netns ? 1 : 0);
+        v = &normalized;
+#endif
+
+        if (app_check(v) != MW_OK)
+            return MW_ERR_INVALID;
+        n = snprintf(out + off, cap - off, "%s|%s|%s|%s|%d\n", v->name,
+                     v->command, v->args, v->profile, v->netns ? 1 : 0);
         if (n < 0 || (size_t)n >= cap - off)
             return MW_ERR_RANGE;
         off += (size_t)n;

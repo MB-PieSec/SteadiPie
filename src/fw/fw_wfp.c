@@ -529,7 +529,9 @@ static void add_plan_entry(struct build *b, const mw_wfp_plan *plan,
         return;
     }
 
-    /* APP and DAEMON share the ALE_APP_ID condition. */
+    /* APP and DAEMON share the ALE_APP_ID condition. App filters carry the
+     * path in their description so live truth can report neutral user rules
+     * (WFP has no reverse app-id-to-file API). */
     if (!app_path || !app_path[0] ||
         utf8_to_wide(app_path, wide_app,
                      sizeof wide_app / sizeof wide_app[0]) != MW_OK ||
@@ -537,6 +539,8 @@ static void add_plan_entry(struct build *b, const mw_wfp_plan *plan,
         b->failed = 1;
         return;
     }
+    if (e->kind == MW_WFP_PLAN_APP)
+        desc = wide_app;
     memset(c, 0, sizeof c[0]);
     c[0].fieldKey = mw_cond_ale_app_id;
     c[0].matchType = FWP_MATCH_EQUAL;
@@ -616,7 +620,7 @@ static int key0_present(HANDLE engine)
 }
 
 static mw_err apply_plans(struct wfp_ctx *w, const mw_wfp_plan *policy_plan,
-                          const mw_wfp_plan *app_plan)
+                          const mw_wfp_plan *app_plan, int reset_apps)
 {
     mw_err rc = MW_OK;
     DWORD trc;
@@ -639,7 +643,7 @@ static mw_err apply_plans(struct wfp_ctx *w, const mw_wfp_plan *policy_plan,
             rc = delete_key_range(w->engine, 1, 129);
         }
     }
-    if (rc == MW_OK && app_plan)
+    if (rc == MW_OK && (app_plan || reset_apps))
         rc = delete_key_range(w->engine, MW_WFP_PLAN_KEY_APP,
                               MW_WFP_MAX_FILTERS);
     if (rc == MW_OK && !ensure_provider(w->engine, w->name))
@@ -802,7 +806,7 @@ static mw_err wfp_apply(void *ctx, const char *ruleset)
     }
     if (!policy_plan && !app_plan)
         return MW_ERR_INVALID;
-    rc = apply_plans(w, policy_plan, app_plan);
+    rc = apply_plans(w, policy_plan, app_plan, 0);
     free(policy_plan);
     free(app_plan);
     return rc;
@@ -815,12 +819,10 @@ static mw_err wfp_apply_policy(void *ctx, const mw_fw_policy *policy,
     struct wfp_ctx *w = ctx;
     mw_wfp_iface_luid *ifaces = NULL;
     size_t iface_count = 0;
-    mw_wfp_plan *plan;
+    mw_wfp_plan *plan = NULL, *app_plan = NULL;
     char self[MW_WFP_APP_MAX];
     mw_err rc;
 
-    if (user_rules && user_rules->count != 0)
-        return MW_ERR_UNSUPPORTED; /* Windows cgroup rules are WP15 scope */
     rc = self_path(self, sizeof self);
     if (rc != MW_OK)
         return rc;
@@ -834,9 +836,17 @@ static mw_err wfp_apply_policy(void *ctx, const mw_fw_policy *policy,
     }
     rc = mw_wfp_plan_policy(policy, armed, self, ifaces, iface_count, plan);
     free(ifaces);
+    if (rc == MW_OK && user_rules && user_rules->count != 0) {
+        app_plan = calloc(1, sizeof *app_plan);
+        if (!app_plan)
+            rc = MW_ERR_NOMEM;
+        else
+            rc = mw_wfp_plan_user_apps(user_rules, app_plan);
+    }
     if (rc == MW_OK)
-        rc = apply_plans(w, plan, NULL);
+        rc = apply_plans(w, plan, app_plan, 1);
     free(plan);
+    free(app_plan);
     return rc;
 }
 
@@ -1431,6 +1441,116 @@ static int extract_tunnels(HANDLE engine, int armed, int v6tun,
     return 1;
 }
 
+static int app_filter_path(const FWPM_FILTER0 *f, char *out, size_t cap)
+{
+    char utf8[MW_WFP_APP_MAX], normalized[MW_WFP_APP_MAX];
+    wchar_t wide[MW_WFP_APP_MAX];
+    const FWPM_FILTER_CONDITION0 *c;
+    FWP_BYTE_BLOB *app_id = NULL;
+    size_t i, len;
+
+    if (!f || !cond_app_id(f) || !f->displayData.description)
+        return 0;
+    if (wide_to_utf8(f->displayData.description, utf8, sizeof utf8) !=
+        MW_OK)
+        return 0;
+    if (!mw_wfp_app_path_valid(utf8) ||
+        utf8_to_wide(utf8, wide, sizeof wide / sizeof wide[0]) != MW_OK)
+        return 0;
+    if (FwpmGetAppIdFromFileName0(wide, &app_id) != ERROR_SUCCESS)
+        return 0;
+    c = find_cond(f, &mw_cond_ale_app_id);
+    if (!c || !c->conditionValue.byteBlob ||
+        c->conditionValue.byteBlob->size != app_id->size ||
+        (app_id->size != 0 &&
+         memcmp(c->conditionValue.byteBlob->data, app_id->data,
+                app_id->size) != 0)) {
+        FwpmFreeMemory0((void **)&app_id);
+        return 0;
+    }
+    FwpmFreeMemory0((void **)&app_id);
+    len = strlen(utf8);
+    if (len >= sizeof normalized)
+        return 0;
+    for (i = 0; i < len; i++)
+        normalized[i] = utf8[i] == '\\' ? '/' : utf8[i];
+    normalized[len] = '\0';
+    if (len == 0 || len >= cap || !mw_fw_win_exec_path_valid(normalized))
+        return 0;
+    memcpy(out, normalized, len + 1);
+    return 1;
+}
+
+/* Reconstructs the neutral user app rules from the reserved app key range.
+ * Any malformed, incomplete or out-of-order filter pair fails the whole live
+ * parse so truth reports unknown instead of a false match. */
+static int extract_user_apps(HANDLE engine, mw_fw_live *out)
+{
+    unsigned i;
+    int gap = 0;
+
+    for (i = 0; i < MW_WFP_MAX_APPS; i++) {
+        unsigned base = MW_WFP_PLAN_KEY_APP + i * 2u;
+        uint64_t weight = MW_WFP_W_APP_BASE -
+                          (uint64_t)i * MW_WFP_W_APP_STEP;
+        FWPM_FILTER0 *f4 = NULL, *f6 = NULL;
+        int r4 = fetch_filter(engine, base, &f4);
+        int r6 = fetch_filter(engine, base + 1u, &f6);
+        char p[MW_FW_CGROUP_MAX];
+
+        if (r4 < 0 || r6 < 0) {
+            drop_filter(&f4);
+            drop_filter(&f6);
+            return 0;
+        }
+        if (r4 == 0 && r6 == 0) {
+            gap = 1;
+            continue;
+        }
+        if (gap || out->user_rules.count >= MW_FW_MAX_USER_RULES) {
+            drop_filter(&f4);
+            drop_filter(&f6);
+            return 0;
+        }
+        if (r4 == 1 && r6 == 1) {
+            char p6[MW_FW_CGROUP_MAX];
+            mw_fw_user_rule *ur;
+
+            if (!filter_is(f4, MW_WFP_LAYER_V4_CONNECT, 1, 1, weight) ||
+                !filter_is(f6, MW_WFP_LAYER_V6_CONNECT, 1, 1, weight) ||
+                !app_filter_path(f4, p, sizeof p) ||
+                !app_filter_path(f6, p6, sizeof p6) ||
+                strcmp(p, p6) != 0) {
+                drop_filter(&f4);
+                drop_filter(&f6);
+                return 0;
+            }
+            ur = &out->user_rules.items[out->user_rules.count++];
+            ur->direct = 0;
+            memcpy(ur->cgroup, p, strlen(p) + 1);
+        } else if (r4 == 1 && r6 == 0) {
+            mw_fw_user_rule *ur;
+
+            if (!filter_is(f4, MW_WFP_LAYER_V4_CONNECT, 0, 0, weight) ||
+                !app_filter_path(f4, p, sizeof p)) {
+                drop_filter(&f4);
+                drop_filter(&f6);
+                return 0;
+            }
+            ur = &out->user_rules.items[out->user_rules.count++];
+            ur->direct = 1;
+            memcpy(ur->cgroup, p, strlen(p) + 1);
+        } else {
+            drop_filter(&f4);
+            drop_filter(&f6);
+            return 0;
+        }
+        drop_filter(&f4);
+        drop_filter(&f6);
+    }
+    return 1;
+}
+
 static mw_err live_facts_locked(struct wfp_ctx *w, mw_fw_live *out)
 {
     int armed = 0, lan = 0, dns = 0, v6tun = 0;
@@ -1521,6 +1641,8 @@ static mw_err live_facts_locked(struct wfp_ctx *w, mw_fw_live *out)
         return MW_OK;
     }
     free(ifaces);
+    if (!extract_user_apps(w->engine, out))
+        return MW_OK;
     out->allow_lan = allow_lan;
     out->dns_takeover = dns_takeover;
     out->parsed = 1;

@@ -162,7 +162,7 @@ static void test_rules(const char *path)
     static const char text[] =
         "site|example.com|profile|work\n"
         "domain|*.bank.example|direct|\n"
-        "cgroup|steadipie.slice/mw-home.scope|block|\n";
+        "cgroup|C:\\Program Files\\App\\blocked.exe|block|\n";
     mw_rule_set set, loaded;
     mw_profile_set profiles;
     static const char ptext[] =
@@ -177,8 +177,7 @@ static void test_rules(const char *path)
     MW_CHECK_STR(set.items[1].pattern, "*.bank.example");
     MW_CHECK(mw_rules_format(&set, out, sizeof out, &used) == MW_OK);
     MW_CHECK(mw_rules_compile_nft(&set, nft, sizeof nft, &used) == MW_OK);
-    MW_CHECK(strstr(nft, "cgroupv2 level 2") != NULL);
-    MW_CHECK(strstr(nft, "mw-home.scope") != NULL);
+    MW_CHECK(strstr(nft, "C:/Program Files/App/blocked.exe") != NULL);
     MW_CHECK(mw_profiles_parse(&profiles, ptext, sizeof ptext - 1) == MW_OK);
     MW_CHECK(mw_rules_dns_decide(&set, &profiles, "example.com",
                                  "203.0.113.7", "DE") ==
@@ -194,7 +193,48 @@ static void test_rules(const char *path)
     MW_CHECK(mw_rules_save(path, &set) == MW_OK);
     MW_CHECK(mw_rules_load(path, &loaded) == MW_OK);
     MW_CHECK(loaded.count == 3);
-    MW_CHECK_STR(loaded.items[2].pattern, "steadipie.slice/mw-home.scope");
+    MW_CHECK_STR(loaded.items[2].pattern,
+                 "C:/Program Files/App/blocked.exe");
+    /* WP15: Windows executable paths may contain spaces and arrive with
+     * backslashes; they are stored with '/' and compile as app rules. */
+    {
+        static const char wtext[] =
+            "cgroup|C:\\Program Files\\App\\blocked.exe|block|\n";
+        mw_rule_set wset;
+        mw_fw_user_rules wr;
+        static const char bad1[] = "cgroup|C:/a/../b.exe|block|\n";
+        static const char bad2[] = "cgroup|C:/bad*.exe|block|\n";
+
+        MW_CHECK(mw_rules_parse(&wset, wtext, sizeof wtext - 1) == MW_OK);
+        MW_CHECK(wset.count == 1);
+        MW_CHECK_STR(wset.items[0].pattern,
+                     "C:/Program Files/App/blocked.exe");
+        MW_CHECK(wset.items[0].action == MW_RULE_BLOCK);
+        MW_CHECK(mw_rules_compile_fw(&wset, &wr) == MW_OK);
+        MW_CHECK(wr.count == 1 && wr.items[0].direct == 0);
+        MW_CHECK_STR(wr.items[0].cgroup,
+                     "C:/Program Files/App/blocked.exe");
+        MW_CHECK(mw_fw_user_rules_valid(&wr));
+        MW_CHECK(mw_fw_win_exec_path_valid(wr.items[0].cgroup));
+        MW_CHECK(mw_rules_parse(&wset, bad1, sizeof bad1 - 1) ==
+                 MW_ERR_INVALID);
+        MW_CHECK(mw_rules_parse(&wset, bad2, sizeof bad2 - 1) ==
+                 MW_ERR_INVALID);
+        /* Rules UI edits the pattern in place; format/compile normalize. */
+        memset(&wset, 0, sizeof wset);
+        wset.count = 1;
+        wset.items[0].match = MW_RULE_CGROUP;
+        wset.items[0].action = MW_RULE_BLOCK;
+        strcpy(wset.items[0].pattern,
+               "C:\\Program Files\\App\\blocked.exe");
+        MW_CHECK(mw_rules_format(&wset, out, sizeof out, &used) == MW_OK);
+        MW_CHECK(strstr(out,
+                        "cgroup|C:/Program Files/App/blocked.exe|block|") !=
+                 NULL);
+        MW_CHECK(mw_rules_compile_fw(&wset, &wr) == MW_OK);
+        MW_CHECK_STR(wr.items[0].cgroup,
+                     "C:/Program Files/App/blocked.exe");
+    }
 }
 
 static void test_apps(const char *path)
@@ -222,6 +262,34 @@ static void test_apps(const char *path)
     MW_CHECK(loaded.count == 1);
     MW_CHECK_STR(loaded.items[0].args, "--flag one");
     MW_CHECK(loaded.items[0].netns == 0);
+    {
+        static const char wtext[] =
+            "browser|C:\\Program Files\\App\\app.exe|--flag one|work|0\n";
+
+        MW_CHECK(mw_apps_parse(&set, wtext, sizeof wtext - 1) == MW_OK);
+        MW_CHECK_STR(set.items[0].command,
+                     "C:/Program Files/App/app.exe");
+        MW_CHECK(mw_apps_format(&set, out, sizeof out, &used) == MW_OK);
+        MW_CHECK(strstr(out, "C:/Program Files/App/app.exe") != NULL);
+        /* Format normalizes a direct backslash edit (Rules/Apps UI path). */
+        MW_CHECK(mw_apps_parse(&set, wtext, sizeof wtext - 1) == MW_OK);
+        strcpy(set.items[0].command,
+               "C:\\Program Files\\App\\app.exe");
+        MW_CHECK(mw_apps_format(&set, out, sizeof out, &used) == MW_OK);
+        MW_CHECK(strstr(out, "C:/Program Files/App/app.exe") != NULL);
+        {
+            static const char rel[] = "browser|browser.exe||work|0\n";
+            static const char dot[] = "browser|C:/a/../b.exe||work|0\n";
+            static const char wild[] = "browser|C:/a/*.exe||work|0\n";
+
+            MW_CHECK(mw_apps_parse(&set, rel, sizeof rel - 1) ==
+                     MW_ERR_INVALID);
+            MW_CHECK(mw_apps_parse(&set, dot, sizeof dot - 1) ==
+                     MW_ERR_INVALID);
+            MW_CHECK(mw_apps_parse(&set, wild, sizeof wild - 1) ==
+                     MW_ERR_INVALID);
+        }
+    }
 }
 
 static void test_psl(void)

@@ -141,3 +141,28 @@ aligned; the HTTP header on Brave public sites may carry the real
   running browser on the next context fetch, with turning off logging that a
   previously applied WebRTC setting remains until the browser resets it), and
   hardened launch controls.
+
+
+## Windows hardened launch (WP15)
+
+`steadipie-win-run.exe --browser firefox|chromium <profile> [-- <args...>]`
+provides the Windows equivalent of the hardened profile launch:
+
+- Dedicated data directory under `%LOCALAPPDATA%\<slug>\browsers\<profile>\<kind>`
+  (or `--browser-root PATH`), created with private product ACLs. Ancestors are
+  validated as real directories without tightening them, reparse points are
+  refused, and relative or UNC browser roots fail closed.
+- Firefox: `-profile <dir>` plus a rewritten `user.js` (`intl.accept_languages`
+  from the profile locale, tracking protection, ICE host hiding). Chromium:
+  `--user-data-dir=<dir>` and `--lang=<locale>`.
+- Browser discovery: Firefox or Chromium/Chrome/Edge/Brave under
+  `ProgramFiles`, `ProgramFiles(x86)`, `LOCALAPPDATA`, then `PATH`; missing
+  browser exits 127. Extra arguments after `--` pass through unchanged.
+- Profile timezone/locale environment is applied by the same Windows launcher
+  path (`TZ` mapped to IANA when possible, `LANG`/`LC_ALL`). `--netns` remains
+  unsupported (exit 125). The Browser UI card shows this Windows LocalAppData
+  description and launches the sibling `steadipie-win-run.exe`.
+
+Wine tests (`win_launcher`) cover fake browser discovery, argument quoting,
+private directory/prefs creation and Firefox/Chromium flags. Real installed
+browsers and Windows profile behavior still need a real-VM launch check.

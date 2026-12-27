@@ -91,9 +91,28 @@ static mw_err set_pattern(mw_rule *r, const char *src, size_t len)
 {
     size_t i;
 
-    if (len == 0 || len >= sizeof r->pattern || !mw_text_field_ok(src, len))
+    if (len == 0 || len >= sizeof r->pattern)
         return MW_ERR_INVALID;
-    memcpy(r->pattern, src, len);
+#ifdef _WIN32
+    if (r->match == MW_RULE_CGROUP) {
+        for (i = 0; i < len; i++) {
+            unsigned char c = (unsigned char)src[i];
+
+            if (c == '\\') {
+                r->pattern[i] = '/';
+                continue;
+            }
+            if (c < 0x20 || c >= 0x7f || c == '|' || c == '"')
+                return MW_ERR_INVALID;
+            r->pattern[i] = (char)c;
+        }
+    } else
+#endif
+    {
+        if (!mw_text_field_ok(src, len))
+            return MW_ERR_INVALID;
+        memcpy(r->pattern, src, len);
+    }
     r->pattern[len] = '\0';
 
     if (r->match == MW_RULE_SITE || r->match == MW_RULE_DOMAIN) {
@@ -106,8 +125,13 @@ static mw_err set_pattern(mw_rule *r, const char *src, size_t len)
         if (!hostname_ok(r->pattern, r->match == MW_RULE_DOMAIN))
             return MW_ERR_INVALID;
     } else if (r->match == MW_RULE_CGROUP) {
+#ifdef _WIN32
+        if (!mw_fw_win_exec_path_valid(r->pattern))
+            return MW_ERR_INVALID;
+#else
         if (!mw_fw_cgroup_path_valid(r->pattern))
             return MW_ERR_INVALID;
+#endif
     }
     return MW_OK;
 }
@@ -152,23 +176,41 @@ static mw_err set_target(mw_rule *r, const char *src, size_t len)
     return MW_OK;
 }
 
+/* Canonical stored form: Windows executable paths use '/' separators. The
+ * Rules screen edits pattern fields directly, so formatting/compiling must
+ * canonicalize a typed backslash path instead of rejecting it. */
+static void rule_canonical(const mw_rule *in, mw_rule *out)
+{
+    *out = *in;
+#ifdef _WIN32
+    size_t i;
+
+    if (out->match == MW_RULE_CGROUP) {
+        for (i = 0; out->pattern[i]; i++)
+            if (out->pattern[i] == '\\')
+                out->pattern[i] = '/';
+    }
+#endif
+}
+
 /* Re-validates a stored rule; format and compile never emit unvalidated text. */
 static mw_err rule_check(const mw_rule *r)
 {
-    mw_rule copy;
+    mw_rule copy, canon;
 
     if (!match_index(r->match) || !action_index(r->action))
         return MW_ERR_INVALID;
+    rule_canonical(r, &canon);
     memset(&copy, 0, sizeof copy);
-    copy.match = r->match;
-    copy.action = r->action;
-    if (set_pattern(&copy, r->pattern, strlen(r->pattern)) != MW_OK)
+    copy.match = canon.match;
+    copy.action = canon.action;
+    if (set_pattern(&copy, canon.pattern, strlen(canon.pattern)) != MW_OK)
         return MW_ERR_INVALID;
-    if (strcmp(copy.pattern, r->pattern) != 0)
+    if (strcmp(copy.pattern, canon.pattern) != 0)
         return MW_ERR_INVALID; /* not in canonical form */
-    if (set_target(&copy, r->target, strlen(r->target)) != MW_OK)
+    if (set_target(&copy, canon.target, strlen(canon.target)) != MW_OK)
         return MW_ERR_INVALID;
-    return strcmp(copy.target, r->target) == 0 ? MW_OK : MW_ERR_INVALID;
+    return strcmp(copy.target, canon.target) == 0 ? MW_OK : MW_ERR_INVALID;
 }
 
 static mw_err parse_line(const char *line, size_t len, mw_rule *r)
@@ -259,14 +301,15 @@ mw_err mw_rules_format(const mw_rule_set *set, char *out, size_t cap,
         return MW_ERR_RANGE;
 
     for (i = 0; i < set->count; i++) {
-        const mw_rule *r = &set->items[i];
+        mw_rule canon;
         int n;
 
-        if (rule_check(r) != MW_OK)
+        rule_canonical(&set->items[i], &canon);
+        if (rule_check(&canon) != MW_OK)
             return MW_ERR_INVALID;
         n = snprintf(out + off, cap - off, "%s|%s|%s|%s\n",
-                     match_names[r->match], r->pattern,
-                     action_names[r->action], r->target);
+                     match_names[canon.match], canon.pattern,
+                     action_names[canon.action], canon.target);
         if (n < 0 || (size_t)n >= cap - off)
             return MW_ERR_RANGE;
         off += (size_t)n;
@@ -323,19 +366,21 @@ mw_err mw_rules_compile_fw(const mw_rule_set *set, mw_fw_user_rules *out)
         return MW_ERR_RANGE;
     memset(out, 0, sizeof *out);
     for (i = 0; i < set->count; i++) {
-        const mw_rule *r = &set->items[i];
+        mw_rule canon;
         mw_fw_user_rule *dst;
 
-        if (rule_check(r) != MW_OK)
+        rule_canonical(&set->items[i], &canon);
+        if (rule_check(&canon) != MW_OK)
             return MW_ERR_INVALID;
-        if (r->match != MW_RULE_CGROUP ||
-            (r->action != MW_RULE_BLOCK && r->action != MW_RULE_DIRECT))
+        if (canon.match != MW_RULE_CGROUP ||
+            (canon.action != MW_RULE_BLOCK &&
+             canon.action != MW_RULE_DIRECT))
             continue; /* profile/ip need the launcher or the resolver */
         if (out->count >= MW_FW_MAX_USER_RULES)
             return MW_ERR_RANGE;
         dst = &out->items[out->count++];
-        dst->direct = r->action == MW_RULE_DIRECT;
-        (void)snprintf(dst->cgroup, sizeof dst->cgroup, "%s", r->pattern);
+        dst->direct = canon.action == MW_RULE_DIRECT;
+        (void)snprintf(dst->cgroup, sizeof dst->cgroup, "%s", canon.pattern);
     }
     return mw_fw_user_rules_valid(out) ? MW_OK : MW_ERR_INVALID;
 }
