@@ -1191,24 +1191,43 @@ static int export_buf_init(struct win_export_buf *b)
 static int win_export_write_file(const char *out_path,
                                  const struct win_export_buf *b)
 {
+    static volatile LONG temp_seq;
     wchar_t wout[1400], wtmp[1450];
     char tmp[1400];
-    HANDLE h;
+    HANDLE h = INVALID_HANDLE_VALUE;
     size_t off = 0;
-    int ok = 0;
+    int attempt, ok = 0;
 
     if (!out_path || !out_path[0])
         return 0;
-    if (snprintf(tmp, sizeof tmp, "%s.tmp.%lu", out_path,
-                 (unsigned long)GetCurrentProcessId()) >= (int)sizeof tmp)
-        return 0;
-    if (mw_win_utf8_to_wide(tmp, wtmp,
-                            sizeof wtmp / sizeof wtmp[0]) != MW_OK ||
-        mw_win_utf8_to_wide(out_path, wout,
+    if (mw_win_utf8_to_wide(out_path, wout,
                             sizeof wout / sizeof wout[0]) != MW_OK)
         return 0;
-    h = CreateFileW(wtmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
-                    FILE_ATTRIBUTE_NORMAL, NULL);
+    {
+        DWORD attrs = GetFileAttributesW(wout);
+
+        if (attrs != INVALID_FILE_ATTRIBUTES &&
+            (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0)
+            return 0;
+    }
+    for (attempt = 0; attempt < 16; attempt++) {
+        LONG n = InterlockedIncrement(&temp_seq);
+
+        if (snprintf(tmp, sizeof tmp, "%s.tmp.%lu.%lu.%ld", out_path,
+                     (unsigned long)GetCurrentProcessId(),
+                     (unsigned long)GetCurrentThreadId(), (long)n) >=
+            (int)sizeof tmp)
+            return 0;
+        if (mw_win_utf8_to_wide(tmp, wtmp,
+                                sizeof wtmp / sizeof wtmp[0]) != MW_OK)
+            return 0;
+        h = CreateFileW(wtmp, GENERIC_WRITE, 0, NULL, CREATE_NEW,
+                        FILE_ATTRIBUTE_NORMAL, NULL);
+        if (h != INVALID_HANDLE_VALUE)
+            break;
+        if (GetLastError() != ERROR_FILE_EXISTS)
+            return 0;
+    }
     if (h == INVALID_HANDLE_VALUE)
         return 0;
     while (off < b->len) {

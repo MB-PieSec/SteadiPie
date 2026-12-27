@@ -12,6 +12,7 @@
 #include <mw/branding.h>
 #include <mw/win_path.h>
 #include <windows.h>
+#include <objbase.h>
 #include <shellapi.h>
 #include <shobjidl.h>
 #include <stdio.h>
@@ -186,6 +187,8 @@ int ui_service_start(void)
     wchar_t wpath[4096];
     wchar_t wargs[128];
     SHELLEXECUTEINFOW sei;
+    HRESULT hr;
+    int com = 0;
     int ok = 0;
 
     (void)ui_sibling_binary(MW_PRODUCT_SLUG "-win-svc", sibling,
@@ -198,6 +201,11 @@ int ui_service_start(void)
     if (mw_win_utf8_to_wide(args, wargs,
                             sizeof wargs / sizeof wargs[0]) != MW_OK)
         return 0;
+    hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    if (SUCCEEDED(hr))
+        com = 1;
+    else if (hr == RPC_E_CHANGED_MODE)
+        com = 0;
     memset(&sei, 0, sizeof sei);
     sei.cbSize = sizeof sei;
     sei.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI;
@@ -205,8 +213,11 @@ int ui_service_start(void)
     sei.lpFile = wpath;
     sei.lpParameters = wargs;
     sei.nShow = SW_HIDE;
-    if (!ShellExecuteExW(&sei) || !sei.hProcess)
+    if (!ShellExecuteExW(&sei) || !sei.hProcess) {
+        if (com)
+            CoUninitialize();
         return 0;
+    }
     if (WaitForSingleObject(sei.hProcess, 60000) == WAIT_OBJECT_0) {
         DWORD code = 1;
 
@@ -214,73 +225,102 @@ int ui_service_start(void)
             ok = code == 0;
     }
     CloseHandle(sei.hProcess);
+    if (com)
+        CoUninitialize();
     return ok;
+}
+
+struct tracked_proc {
+    DWORD pid;
+    HANDLE h;
+};
+
+static struct tracked_proc tracked_procs[64];
+
+static int cmd_append(char *cmd, size_t cap, size_t *used, const char *s,
+                      size_t n)
+{
+    if (*used + n >= cap)
+        return 0;
+    memcpy(cmd + *used, s, n);
+    *used += n;
+    cmd[*used] = '\0';
+    return 1;
+}
+
+static int cmd_append_char(char *cmd, size_t cap, size_t *used, char ch)
+{
+    return cmd_append(cmd, cap, used, &ch, 1);
+}
+
+static int cmd_append_arg(char *cmd, size_t cap, size_t *used, const char *arg)
+{
+    int quote = *arg == '\0' || strpbrk(arg, " \t\"") != NULL;
+    const char *p = arg;
+
+    if (quote && !cmd_append_char(cmd, cap, used, '"'))
+        return 0;
+    while (*p) {
+        size_t bs = 0;
+
+        while (*p == '\\') {
+            bs++;
+            p++;
+        }
+        if (*p == '"') {
+            size_t i;
+
+            for (i = 0; i < bs * 2 + 1; i++)
+                if (!cmd_append_char(cmd, cap, used, '\\'))
+                    return 0;
+            if (!cmd_append_char(cmd, cap, used, '"'))
+                return 0;
+            p++;
+        } else if (*p == '\0') {
+            size_t i;
+
+            for (i = 0; i < bs * (quote ? 2u : 1u); i++)
+                if (!cmd_append_char(cmd, cap, used, '\\'))
+                    return 0;
+        } else {
+            size_t i;
+
+            for (i = 0; i < bs; i++)
+                if (!cmd_append_char(cmd, cap, used, '\\'))
+                    return 0;
+            if (!cmd_append_char(cmd, cap, used, *p))
+                return 0;
+            p++;
+        }
+    }
+    if (quote && !cmd_append_char(cmd, cap, used, '"'))
+        return 0;
+    return 1;
 }
 
 int ui_process_start(const char *const *argv, int *pid_out)
 {
     char cmd[16384];
     size_t used = 0;
-    int i;
+    size_t i;
     wchar_t *wcmd = NULL, *wexe = NULL;
     STARTUPINFOW si;
     PROCESS_INFORMATION pi;
     int ok = 0;
     size_t needed;
+    DWORD pid;
+    int stored = 0;
 
     if (!argv || !argv[0] || !argv[0][0])
         return 0;
+    cmd[0] = '\0';
     for (i = 0; argv[i]; i++) {
-        const char *p = argv[i];
-        int quote = (*p == '\0') || strpbrk(p, " \t\"") != NULL;
-
-        if (quote) {
-            if (used + 1 >= sizeof cmd)
-                return 0;
-            cmd[used++] = '"';
-        }
-        for (; *p; p++) {
-            if (*p == '"') {
-                size_t bs = 0;
-
-                while (p[bs] == '\\')
-                    bs++;
-                if (used + bs * 2 + 2 >= sizeof cmd)
-                    return 0;
-                while (bs-- > 0) {
-                    cmd[used++] = '\\';
-                    cmd[used++] = '\\';
-                }
-                cmd[used++] = '\\';
-                cmd[used++] = '"';
-            } else {
-                if (used + 1 >= sizeof cmd)
-                    return 0;
-                cmd[used++] = *p;
-            }
-        }
-        if (quote) {
-            size_t bs = 0;
-            const char *end = p;
-
-            while (end > argv[i] && end[-1] == '\\') {
-                bs++;
-                end--;
-            }
-            if (used + bs + 2 >= sizeof cmd)
-                return 0;
-            while (bs-- > 0)
-                cmd[used++] = '\\';
-            cmd[used++] = '"';
-        }
-        if (argv[i + 1]) {
-            if (used + 1 >= sizeof cmd)
-                return 0;
-            cmd[used++] = ' ';
-        }
+        if (i > 0 && !cmd_append_char(cmd, sizeof cmd, &used, ' '))
+            return 0;
+        if (!cmd_append_arg(cmd, sizeof cmd, &used, argv[i]))
+            return 0;
     }
-    cmd[used] = '\0';
-    needed = strlen(cmd) + 1;
+    needed = used + 1;
     wcmd = calloc(needed, sizeof(wchar_t));
     if (!wcmd)
         return 0;
@@ -300,11 +340,25 @@ int ui_process_start(const char *const *argv, int *pid_out)
     if (!CreateProcessW(wexe, wcmd, NULL, NULL, FALSE, 0, NULL, NULL, &si,
                         &pi))
         goto done;
-    if (pid_out)
-        *pid_out = (int)GetProcessId(pi.hProcess);
+    pid = GetProcessId(pi.hProcess);
+    if (pid_out) {
+        size_t slot;
+
+        *pid_out = (int)pid;
+        for (slot = 0; slot < sizeof tracked_procs /
+                                      sizeof tracked_procs[0]; slot++) {
+            if (!tracked_procs[slot].h) {
+                tracked_procs[slot].pid = pid;
+                tracked_procs[slot].h = pi.hProcess;
+                stored = 1;
+                break;
+            }
+        }
+    }
     ok = 1;
     CloseHandle(pi.hThread);
-    CloseHandle(pi.hProcess);
+    if (!stored)
+        CloseHandle(pi.hProcess);
 done:
     free(wcmd);
     free(wexe);
@@ -313,32 +367,85 @@ done:
 
 int ui_process_running(int pid)
 {
-    HANDLE h;
-    DWORD rc;
+    size_t i;
 
     if (pid <= 0)
         return 0;
-    h = OpenProcess(SYNCHRONIZE, FALSE, (DWORD)pid);
-    if (!h)
-        return 0;
-    rc = WaitForSingleObject(h, 0);
-    CloseHandle(h);
-    return rc == WAIT_TIMEOUT;
+    for (i = 0; i < sizeof tracked_procs / sizeof tracked_procs[0]; i++) {
+        if (tracked_procs[i].h && tracked_procs[i].pid == (DWORD)pid) {
+            DWORD rc = WaitForSingleObject(tracked_procs[i].h, 0);
+
+            if (rc == WAIT_OBJECT_0) {
+                CloseHandle(tracked_procs[i].h);
+                tracked_procs[i].h = NULL;
+                tracked_procs[i].pid = 0;
+                return 0;
+            }
+            return 1;
+        }
+    }
+    {
+        HANDLE h = OpenProcess(SYNCHRONIZE, FALSE, (DWORD)pid);
+        DWORD rc;
+
+        if (!h)
+            return 0;
+        rc = WaitForSingleObject(h, 0);
+        CloseHandle(h);
+        return rc == WAIT_TIMEOUT;
+    }
 }
 
 int ui_process_terminate(int pid)
 {
-    HANDLE h;
-    int ok;
+    size_t i;
 
     if (pid <= 0)
         return 0;
-    h = OpenProcess(PROCESS_TERMINATE, FALSE, (DWORD)pid);
-    if (!h)
+    for (i = 0; i < sizeof tracked_procs / sizeof tracked_procs[0]; i++) {
+        if (tracked_procs[i].h && tracked_procs[i].pid == (DWORD)pid)
+            return TerminateProcess(tracked_procs[i].h, 1) ? 1 : 0;
+    }
+    {
+        HANDLE h = OpenProcess(PROCESS_TERMINATE, FALSE, (DWORD)pid);
+        int ok;
+
+        if (!h)
+            return 0;
+        ok = TerminateProcess(h, 1) ? 1 : 0;
+        CloseHandle(h);
+        return ok;
+    }
+}
+
+int ui_process_wait(int pid, int timeout_ms, int *exit_code)
+{
+    size_t i;
+
+    if (pid <= 0)
         return 0;
-    ok = TerminateProcess(h, 1) ? 1 : 0;
-    CloseHandle(h);
-    return ok;
+    for (i = 0; i < sizeof tracked_procs / sizeof tracked_procs[0]; i++) {
+        if (tracked_procs[i].h && tracked_procs[i].pid == (DWORD)pid) {
+            DWORD rc = WaitForSingleObject(tracked_procs[i].h,
+                                           timeout_ms < 0 ? INFINITE
+                                                          : (DWORD)timeout_ms);
+
+            if (rc == WAIT_OBJECT_0) {
+                DWORD code = 1;
+
+                if (exit_code && GetExitCodeProcess(tracked_procs[i].h, &code))
+                    *exit_code = (int)code;
+                else if (exit_code)
+                    *exit_code = 1;
+                CloseHandle(tracked_procs[i].h);
+                tracked_procs[i].h = NULL;
+                tracked_procs[i].pid = 0;
+                return 1;
+            }
+            return 0;
+        }
+    }
+    return 0;
 }
 
 int ui_temp_file_path(char *out, size_t cap, const char *prefix)

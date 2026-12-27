@@ -623,6 +623,7 @@ void ui_desktop_init(void);
 int ui_process_start(const char *const *argv, int *pid_out);
 int ui_process_running(int pid);
 int ui_process_terminate(int pid);
+int ui_process_wait(int pid, int timeout_ms, int *exit_code);
 int ui_temp_file_path(char *out, size_t cap, const char *prefix);
 void ui_temp_file_delete(const char *path);
 #endif

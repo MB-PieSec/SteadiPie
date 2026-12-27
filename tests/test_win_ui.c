@@ -299,6 +299,17 @@ static int child_mode(int argc, char **argv)
         Sleep(10000);
         return 1;
     }
+    if (argc == 4 && strcmp(argv[1], "--check-arg") == 0) {
+        const char *expected = NULL;
+
+        if (strcmp(argv[2], "space") == 0)
+            expected = "hello world";
+        else if (strcmp(argv[2], "trail") == 0)
+            expected = "trail\\";
+        else if (strcmp(argv[2], "quote") == 0)
+            expected = "a\"b";
+        return expected && strcmp(argv[3], expected) == 0 ? 1 : 0;
+    }
     return 0;
 }
 
@@ -327,8 +338,12 @@ static void test_process_and_sibling(void)
     argv[2] = NULL;
     MW_CHECK(ui_process_start(argv, &pid) == 1);
     MW_CHECK(pid > 0);
-    for (i = 0; i < 500 && ui_process_running(pid); i++)
-        Sleep(10);
+    {
+        int code = 9;
+
+        MW_CHECK(ui_process_wait(pid, 5000, &code) == 1);
+        MW_CHECK(code == 0);
+    }
     MW_CHECK(ui_process_running(pid) == 0);
 
     argv[1] = "--sleep-child";
@@ -352,6 +367,28 @@ static void test_process_and_sibling(void)
     ui_sibling_binary("custom-name", child_sib, sizeof child_sib);
     MW_CHECK(strlen(child_sib) > 4 &&
              strcmp(child_sib + strlen(child_sib) - 4, ".exe") == 0);
+
+    /* Argument quoting with spaces, trailing backslashes and quotes. */
+    {
+        static const char *const modes[3] = { "space", "trail", "quote" };
+        static const char *const values[3] = {
+            "hello world", "trail\\", "a\"b"
+        };
+        size_t k;
+
+        for (k = 0; k < 3; k++) {
+            const char *argvq[5] = {
+                self, "--check-arg", modes[k], values[k], NULL
+            };
+            int code = 9;
+
+            pid = 0;
+            MW_CHECK(ui_process_start(argvq, &pid) == 1);
+            MW_CHECK(pid > 0);
+            MW_CHECK(ui_process_wait(pid, 5000, &code) == 1);
+            MW_CHECK(code == 0);
+        }
+    }
 }
 
 int main(int argc, char **argv)

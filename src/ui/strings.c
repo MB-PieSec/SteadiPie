@@ -389,7 +389,11 @@ const ui_strings text = {
     "Suggested sources filled in (IPFighter, Scamalytics). Press Save to use them.",
     "Checking services…",
     "Global panic shortcut",
+#ifdef _WIN32
+    "Ctrl+Alt+P anywhere blocks all traffic and reverts the timezone, even when this window is not focused. Needs the small helper program below running.",
+#else
     "Super+Shift+P anywhere blocks all traffic and reverts the timezone, even when this window is not focused. Needs the small helper program below running; on Wayland, bind `" MW_PRODUCT_SLUG "ctl panic` in your desktop's shortcut settings instead.",
+#endif
     "Start helper",
     "Stop helper",
     "Helper running (pid %d).",
@@ -426,7 +430,11 @@ const ui_strings text = {
     "DAEMON NOT RUNNING",
     "The daemon is not running. The app keeps retrying and reconnects by itself when the service starts.",
     "PERMISSION DENIED",
+#ifdef _WIN32
+    "The system denied access to the service named pipe. Check that the service is running and your Windows account is allowed to connect.",
+#else
     "The system denied access to the daemon socket (permission denied). Check the socket's permissions and that this user is allowed to connect.",
+#endif
     "DAEMON NOT RESPONDING",
     "The daemon accepted the connection but did not answer in time. It may be busy or hung; the app keeps retrying by itself.",
     "CONNECTION FAILED",
