@@ -754,7 +754,8 @@ def main():
           "MW_MINGW_PREFIX" in toolchain_text and
           "CMAKE_CROSSCOMPILING_EMULATOR" in cmake_text,
           "Windows build must wire the dependency interface and Wine emulator")
-    for win_test in ("win_wfp_rules", "win_wfp_backend", "win_svc"):
+    for win_test in ("win_wfp_rules", "win_wfp_backend", "win_svc",
+                     "win_runtime"):
         check(f"add_test(NAME {win_test}" in cmake_text,
               f"Windows build must register CTest test {win_test}")
     tests_cmake = (repo / "tests" / "CMakeLists.txt").read_text()

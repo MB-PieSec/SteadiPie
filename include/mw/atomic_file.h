@@ -32,7 +32,17 @@
  * If the parent directory fsync fails after rename, the target is already
  * replaced but durability is unconfirmed; mw_atomic_save returns
  * MW_ERR_DURABILITY, closes all fds, and does not unlink the target. Callers
- * must treat MW_ERR_DURABILITY as a committed save with a warning. */
+ * must treat MW_ERR_DURABILITY as a committed save with a warning.
+ *
+ * Windows backend: the parent is opened once with OPEN_REPARSE_POINT and must
+ * be a non-reparse directory owned by the current user, SYSTEM or
+ * Administrators, whose DACL grants no write access to Everyone, Anonymous,
+ * Builtin Users or Authenticated Users. A unique CREATE_NEW temp file is
+ * created under the validated directory handle's canonical path, receives a
+ * protected private DACL, is flushed with FlushFileBuffers, and is renamed
+ * with a handle-based replace; parent durability uses FlushFileBuffers on the
+ * directory handle (returning MW_ERR_DURABILITY if only that final flush
+ * fails). */
 typedef mw_err (*mw_atomic_fill_fn)(int fd, void *ctx);
 
 /* Writes all bytes, retrying on EINTR. MW_ERR_IO on any failure. */
