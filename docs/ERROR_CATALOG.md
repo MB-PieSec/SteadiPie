@@ -34,6 +34,7 @@ Every daemon wire error code maps to plain-language UI text and a suggested fix.
 | `MW_ERR_UNSUPPORTED` | This app/daemon version does not support that operation. | Update app and daemon to matching versions. |
 | `MW_ERR_DURABILITY` | The change was saved but could not be confirmed durable. | Check disk health/free space; verify the setting after a restart. |
 | `MW_ERR_PERM` | Permission was denied for the socket or file. | Check socket/file permissions and the daemon user allow-list, then retry. |
+| `MW_ERR_INUSE` | The address or port is already in use. | Stop the program using that port or choose another address/port, then retry. |
 
 ## Daemon `failed` handler detail messages
 

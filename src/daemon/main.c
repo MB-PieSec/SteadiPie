@@ -8447,6 +8447,7 @@ int main(int argc, char **argv)
         int ipc_index = -1;
         int netmon_index = -1;
         int dns_index = -1;
+        int dns_tcp_index = -1;
         int check_index = -1;
         int check_fd_polled = -1;
         pid_t check_pid_polled = 0;
@@ -8490,7 +8491,9 @@ int main(int argc, char **argv)
 
         if (d.dns) {
             if (mw_event_loop_add_fd(&loop, mw_dns_fd(d.dns), MW_LOOP_READ,
-                                     &dns_index) != MW_OK) {
+                                     &dns_index) != MW_OK ||
+                mw_event_loop_add_fd(&loop, mw_dns_tcp_fd(d.dns),
+                                     MW_LOOP_READ, &dns_tcp_index) != MW_OK) {
                 log_line(&d, MW_LOG_ERROR, "event loop: cannot add source");
                 exit_code = EXIT_FAILURE;
                 break;
@@ -8789,6 +8792,18 @@ int main(int argc, char **argv)
             /* One datagram per wake-up keeps a DNS flood from starving the
              * rest of the loop; the socket stays readable, so poll returns. */
             if (mw_dns_handle(d.dns) != MW_OK) {
+                if (!d.dns_failing)
+                    log_line(&d, MW_LOG_WARN,
+                             "dns: upstream did not answer");
+                d.dns_failing = 1;
+            } else {
+                d.dns_failing = 0;
+            }
+        }
+
+        if (dns_tcp_index >= 0 &&
+            (mw_event_loop_revents(&loop, dns_tcp_index) & MW_LOOP_READ)) {
+            if (mw_dns_handle_tcp(d.dns) != MW_OK) {
                 if (!d.dns_failing)
                     log_line(&d, MW_LOG_WARN,
                              "dns: upstream did not answer");

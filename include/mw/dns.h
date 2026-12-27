@@ -7,6 +7,7 @@
 #include <mw/profile.h>
 #include <mw/rules.h>
 #include <stddef.h>
+#include <stdint.h>
 
 /* The daemon's local DNS forwarder (M4.1): DNS over UDP to one configured
  * upstream using plain UDP, HTTPS POST, or TLS. It is how user traffic reaches
@@ -25,7 +26,9 @@ typedef struct mw_dns mw_dns;
 /* Both specs are "ADDR:PORT" or "[ADDR]:PORT" literals; port 0 in the listen
  * spec asks the kernel for a free port. Hostnames are rejected: a forwarder
  * must not need DNS to find its upstream, or a kill switch block could never
- * be resolved. */
+ * be resolved. The listener binds both UDP and TCP on the same address/port;
+ * a bind conflict returns MW_ERR_INUSE (permission denied returns
+ * MW_ERR_PERM), and a partial UDP/TCP bind is rolled back before returning. */
 mw_err mw_dns_open(const char *listen_spec, const char *upstream_spec,
                    mw_dns **out);
 
@@ -40,8 +43,17 @@ mw_err mw_dns_open_doh(const char *listen_spec, const char *doh_url,
 mw_err mw_dns_open_dot(const char *listen_spec, const char *dot_spec,
                        mw_dns **out);
 
-/* The listening socket, for the daemon's poll loop. */
+#ifndef _WIN32
+/* The listening sockets, for the daemon's poll loop (UDP and TCP). */
 int mw_dns_fd(const mw_dns *dns);
+int mw_dns_tcp_fd(const mw_dns *dns);
+#endif
+
+/* Native socket handles for event loops (SOCKET cast to uintptr_t on Windows,
+ * fd cast on POSIX). MW_DNS_HANDLE_INVALID when absent. */
+#define MW_DNS_HANDLE_INVALID ((uintptr_t)-1)
+uintptr_t mw_dns_udp_handle(const mw_dns *dns);
+uintptr_t mw_dns_tcp_handle(const mw_dns *dns);
 
 /* The port actually bound (useful when the spec asked for 0). */
 unsigned mw_dns_port(const mw_dns *dns);
@@ -52,14 +64,23 @@ unsigned mw_dns_port(const mw_dns *dns);
  * a port field nor a sensible meaning for "every address". */
 mw_err mw_dns_nameserver(const mw_dns *dns, char *out, size_t cap);
 
-/* Reads one pending datagram, forwards it, and sends the reply back to the
- * sender. Blocks for a bounded time per query (plain UDP and DoT share one
- * ~2s deadline; DoH uses a 2s HTTP cap, plus its separate marked-DNS client
- * bootstrap when the URL is a hostname), so it is safe to call from the poll
- * loop. Invalid or oversized queries are dropped and count as success;
- * MW_ERR_TIMEOUT/IO means the upstream did not answer, and malformed/short
- * upstream replies return MW_ERR_PARSE without sending anything back. */
+/* Reads one pending UDP datagram, forwards it, and sends the reply back to
+ * the sender. Blocks for a bounded time per query (~2s per upstream stage;
+ * DoH uses the shared 2s HTTP cap and Windows bootstrap uses the system DNS
+ * client), so it is safe to call from the poll loop. Invalid or oversized
+ * queries are dropped and count as success; MW_ERR_TIMEOUT/IO means the
+ * upstream did not answer, and malformed/short upstream replies return
+ * MW_ERR_PARSE without sending anything back. A truncated plain-UDP reply
+ * (TC bit) is retried over TCP to the same upstream; if that fallback fails a
+ * UDP client gets the original truncated reply and a TCP client gets the
+ * error. */
 mw_err mw_dns_handle(mw_dns *dns);
+
+/* Accepts and serves one pending TCP connection: 2-byte length-prefixed DNS
+ * query in, same framing out, one query per connection. Returns MW_OK when no
+ * connection was pending or an invalid client frame was dropped, upstream
+ * errors map like mw_dns_handle. */
+mw_err mw_dns_handle_tcp(mw_dns *dns);
 
 /* Installs the resolver identity used to enforce site/domain rules
  * (mw_rules_dns_decide) on every query. The set and profiles are copied, so

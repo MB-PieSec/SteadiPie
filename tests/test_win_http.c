@@ -5,8 +5,11 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #include "mw_test.h"
 #include <mw/atomic_file.h>
+#include <mw/dns.h>
 #include <mw/geo.h>
 #include <mw/geodb.h>
 #include <mw/http.h>
@@ -228,6 +231,83 @@ static void test_pure_and_invalid(const char *root, const char *empty_path)
     MW_CHECK(db == NULL);
 }
 
+static const unsigned char dns_query_wire[] = {
+    0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00,
+    0x05, 'c', 'h', 'e', 'c', 'k',
+    0x04, 't', 'e', 's', 't', 0x00,
+    0x00, 0x01, 0x00, 0x01
+};
+
+static const unsigned char dns_answer_wire[] = {
+    0xc0, 0x0c, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00,
+    0x00, 0x3c, 0x00, 0x04, 0x0a, 0x09, 0x00, 0x02
+};
+
+static int dns_query_through(mw_dns *dns)
+{
+    SOCKET s;
+    struct sockaddr_in to;
+    DWORD timeout = 3000;
+    unsigned char resp[256];
+    int n;
+
+    s = socket(AF_INET, SOCK_DGRAM, 0);
+    if (s == INVALID_SOCKET)
+        return 0;
+    memset(&to, 0, sizeof to);
+    to.sin_family = AF_INET;
+    to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    to.sin_port = htons((u_short)mw_dns_port(dns));
+    if (setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char *)&timeout,
+                   sizeof timeout) != 0 ||
+        sendto(s, (const char *)dns_query_wire,
+               (int)sizeof dns_query_wire, 0, (struct sockaddr *)&to,
+               sizeof to) != (int)sizeof dns_query_wire ||
+        mw_dns_handle(dns) != MW_OK) {
+        closesocket(s);
+        return 0;
+    }
+    n = recv(s, (char *)resp, sizeof resp, 0);
+    closesocket(s);
+    if (n != (int)(sizeof dns_query_wire + sizeof dns_answer_wire))
+        return 0;
+    if (resp[0] != 0x12 || resp[1] != 0x34 || !(resp[2] & 0x80) ||
+        resp[7] != 1)
+        return 0;
+    return memcmp(resp + sizeof dns_query_wire, dns_answer_wire,
+                  sizeof dns_answer_wire) == 0;
+}
+
+static void expect_dns_dot_doh(unsigned dot_port, unsigned http_port)
+{
+    mw_dns *dns = NULL;
+    char spec[64], url[160];
+
+    if (dot_port == 0 || http_port == 0)
+        return;
+    (void)snprintf(spec, sizeof spec, "127.0.0.1:%u", dot_port);
+    MW_CHECK(mw_dns_open_dot("127.0.0.1:0", spec, &dns) == MW_OK);
+    if (dns) {
+        MW_CHECK(dns_query_through(dns));
+        mw_dns_close(dns);
+        dns = NULL;
+    }
+    (void)snprintf(url, sizeof url, "https://127.0.0.1:%u/doh-query",
+                   http_port);
+    MW_CHECK(mw_dns_open_doh("127.0.0.1:0", url, &dns) == MW_OK);
+    if (dns) {
+        MW_CHECK(dns_query_through(dns));
+        mw_dns_close(dns);
+    }
+    MW_CHECK(mw_dns_open_dot("127.0.0.1:0", "127.0.0.1:1", &dns) ==
+             MW_OK);
+    if (dns) {
+        MW_CHECK(!dns_query_through(dns));
+        mw_dns_close(dns);
+    }
+}
+
 static void test_local_server(const char *root, const char *ca_file,
                               const char *ca2_file)
 {
@@ -235,8 +315,11 @@ static void test_local_server(const char *root, const char *ca_file,
     char url[256];
     char template[512];
     const char *port_s = getenv("MW_TEST_HTTP_PORT");
+    const char *dot_s = getenv("MW_TEST_DOT_PORT");
     char *end = NULL;
+    char *dot_end = NULL;
     long port = port_s ? strtol(port_s, &end, 10) : 0;
+    long dot_port = dot_s ? strtol(dot_s, &dot_end, 10) : 0;
     size_t len = 0;
     mw_public_ip ip;
     mw_geo geo;
@@ -255,6 +338,8 @@ static void test_local_server(const char *root, const char *ca_file,
 
     MW_CHECK(unset_env("SSL_CERT_DIR"));
     MW_CHECK(set_env("SSL_CERT_FILE", ca_dst));
+    if (dot_port > 0 && dot_port < 65536)
+        expect_dns_dot_doh((unsigned)dot_port, (unsigned)port);
     (void)snprintf(url, sizeof url, "https://127.0.0.1:%ld/ip", port);
     MW_CHECK(mw_http_get(url, buf, sizeof buf, &len) == MW_OK);
     MW_CHECK(len == strlen("203.0.113.10\n") &&
@@ -307,6 +392,7 @@ static void test_local_server(const char *root, const char *ca_file,
 
 int main(void)
 {
+    WSADATA wsa;
     char tmp[1024], leaf[128], root[1200], empty[1200];
     uint64_t nonce = 0;
     const char *ca_file = getenv("MW_TEST_CA_FILE");
@@ -332,10 +418,12 @@ int main(void)
         return 1;
     MW_CHECK(mw_atomic_write(empty, "", 0) == MW_OK);
 
+    MW_CHECK(WSAStartup(MAKEWORD(2, 2), &wsa) == 0);
     test_pure_and_invalid(root, empty);
     if (ca_file_copy[0] != '\0' && ca2_file_copy[0] != '\0')
         test_local_server(root, ca_file_copy, ca2_file_copy);
 
+    WSACleanup();
     remove_file(empty);
     remove_dir(root);
     return mw_test_failures ? 1 : 0;

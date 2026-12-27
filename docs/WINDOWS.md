@@ -1,10 +1,11 @@
 # Windows build (M12.1-M12.4)
 
 Status: **CUI window, WFP firewall backend (kill switch and per-app rules)
-with the backend-neutral firewall policy layer, the service runtime with
-named-pipe IPC and the timezone backend, the portable HTTP/TLS/geo/reputation
-layer, Windows network monitoring plus reconnect, multiplexed named-pipe IPC
-with SID authorization helpers, and service clean-stop/helper-worker
+with the backend-neutral firewall policy layer, the local DNS resolver over
+UDP/TCP with plain/DoT/DoH upstreams, the service runtime with named-pipe IPC
+and the timezone backend, the portable HTTP/TLS/geo/reputation layer, Windows
+network monitoring plus reconnect, multiplexed named-pipe IPC with SID
+authorization helpers, and service clean-stop/helper-worker
 infrastructure.**
 `steadipie-win.exe` shows the service state and the timezone controls;
 `steadipie-win-fw.exe` drives the WFP backend (M12.2, app rules M12.4);
@@ -256,6 +257,42 @@ steadipie-win-fw.exe status   (kill-switch state only; app rules are not "armed"
 As with the WFP policy above, live app-layer behavior needs the real Windows
 VM matrix.
 
+## Local DNS resolver (WP10a)
+
+`src/net/dns.c` now builds on Windows (and keeps the Linux implementation
+byte-for-byte compatible): Winsock sockets are abstracted by
+`src/net/net_sock.h`, with deadline-bounded nonblocking connect/read/write/wait
+helpers. `mw_dns_open()`/`_open_doh()`/`_open_dot()` bind **both UDP and TCP**
+listeners on the same resolved address/port; a bind conflict returns the new
+`MW_ERR_INUSE` ("address or port already in use") and permission failure
+returns `MW_ERR_PERM`, rolling back any partial UDP/TCP bind. `mw_dns_fd` and
+`mw_dns_tcp_fd` remain the POSIX poll fds; native `mw_dns_udp_handle()` /
+`mw_dns_tcp_handle()` expose the SOCKET/fd for Windows/WP11a event loops.
+`mw_dns_handle()` serves UDP datagrams and `mw_dns_handle_tcp()` accepts one
+length-prefixed TCP query per connection (backlog 8, 250 ms client-read and
+500 ms write deadlines) so a silent local client cannot stall the single-
+threaded daemon loop for the whole upstream budget; both share the same
+policy/site-memory decision path. Plain UDP upstream
+replies with the TC bit are retried over TCP to the same upstream (full answer
+overrides; UDP clients keep the truncated reply only if fallback fails, TCP
+clients get the error). DoT and DoH use the shared WFP/HTTP policy; on Windows
+DoT trusts either the validated `SSL_CERT_FILE` bytes (never re-resolved by
+path) or the Windows ROOT store via CryptoAPI, and drives OpenSSL with memory
+BIOs so 64-bit SOCKET handles are never cast to int. Upstream bootstrap for
+DoT hostnames uses `src/net/dnsquery_win32.c`: TCP A/AAAA queries against the
+system adapter DNS servers (loopback/unspecified servers skipped) with a 2 s
+deadline and the shared wire parser (`src/net/dns_wire.c`); the durable Windows
+DNS takeover journal remains WP10b.
+
+The local test `steadipie-win-test-dns.exe` (`win_dns`, runs under Wine) covers
+argument validation, UDP/TCP listener handles, UDP/TCP client queries through
+the forwarder, truncation→TCP upstream fallback, port conflicts (UDP/TCP pair,
+TCP-only and UDP-only occupants), and the explicit-server bootstrap helper.
+`win_http` additionally exercises the Windows forwarder with DoT and DoH
+against the loopback TLS/HTTPS fixture. Native Windows behavior (real Windows
+system DNS servers, CryptoAPI root store, port 53 binding) still needs the real
+VM acceptance in WP11b/WP17.
+
 ## Named-pipe IPC, timezone and service (M12.3)
 
 The server also checks the client process token before the service reads a
@@ -343,9 +380,9 @@ cmake --build build-win
 ctest --test-dir build-win --output-on-failure
 ```
 
-`ctest` runs the nine Windows tests under Wine (`win_wfp_rules`,
+`ctest` runs the ten Windows tests under Wine (`win_wfp_rules`,
 `win_wfp_backend`, `win_svc`, `win_runtime`, `win_core`, `win_net`,
-`win_ipc`, `win_service`, `win_http`). On the
+`win_ipc`, `win_service`, `win_dns`, `win_http`). On the
 Linux cross-build, `win_http` additionally needs host `python3` and `openssl`
 (used to generate the temporary CA/cert and run the loopback HTTPS server);
 if either is missing it falls back to running the executable's portable checks
@@ -361,8 +398,8 @@ console window), `build-win/steadipie-win-fw.exe` (console firewall tool),
 and the portable/runtime Windows tests (`steadipie-win-test-svc.exe`,
 `steadipie-win-test-runtime.exe`, `steadipie-win-test-core.exe`,
 `steadipie-win-test-http.exe`, `steadipie-win-test-net.exe`,
-`steadipie-win-test-ipc.exe`, `steadipie-win-test-service.exe`), all linkable
-and runnable under Wine. On
+`steadipie-win-test-ipc.exe`, `steadipie-win-test-service.exe`,
+`steadipie-win-test-dns.exe`), all linkable and runnable under Wine. On
 Linux the same tree configures and builds exactly as before — the Windows
 guards in `CMakeLists.txt` only skip the Linux-only targets (daemon, CLI,
 launcher, hotkey helper, tests) when the target system is Windows.

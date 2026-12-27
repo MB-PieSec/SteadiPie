@@ -12,6 +12,7 @@
 #include <mw/branding.h>
 #include <mw/heartbeat.h>
 #include <mw/dnsquery.h>
+#include "dns_wire.h"
 #include <mw/mono.h>
 #include <mw/nft_rules.h>
 #include <arpa/inet.h>
@@ -35,8 +36,8 @@
 #define MW_DNS_QUERY_BUDGET_MS 2000
 #define MW_DNS_QUERY_MAX    512
 #define MW_DNS_ANSWER_MAX   1400
-#define MW_DNS_TYPE_A       1
-#define MW_DNS_TYPE_AAAA    28
+#define MW_DNS_TYPE_A       MW_DNS_WIRE_TYPE_A
+#define MW_DNS_TYPE_AAAA    MW_DNS_WIRE_TYPE_AAAA
 #define MW_DNS_SNAPSHOT_MAX 512
 
 static mw_err wait_fd(int fd, short events, int timeout_ms, uint64_t deadline)
@@ -136,110 +137,6 @@ static mw_err connect_marked(int fd, const struct sockaddr *sa, socklen_t len,
             return MW_ERR_IO;
     }
     return MW_OK;
-}
-
-static const unsigned char *skip_name(const unsigned char *p,
-                                      const unsigned char *end)
-{
-    for (;;) {
-        unsigned char c;
-
-        if (p >= end)
-            return NULL;
-        c = *p++;
-        if (c == 0)
-            return p;
-        if ((c & 0xc0) == 0xc0)
-            return (size_t)(end - p) >= 1 ? p + 1 : NULL; /* pointer */
-        if ((c & 0xc0) != 0 || (size_t)(end - p) < c)
-            return NULL; /* reserved label type or truncated label */
-        p += c;
-    }
-}
-
-size_t mw_dns_answer_addrs(const unsigned char *pkt, size_t len,
-                           char addrs[][MW_DNS_ADDR_MAX], size_t max)
-{
-    const unsigned char *p;
-    const unsigned char *end;
-    size_t qd, an, i, count = 0;
-
-    if (!pkt || !addrs || max == 0 || len < 12)
-        return 0;
-    if (!(pkt[2] & 0x80) || (pkt[3] & 0x0f) != 0)
-        return 0; /* not a response, or an error code */
-    qd = (size_t)(pkt[4] << 8 | pkt[5]);
-    an = (size_t)(pkt[6] << 8 | pkt[7]);
-    p = pkt + 12;
-    end = pkt + len;
-
-    for (i = 0; i < qd; i++) {
-        p = skip_name(p, end);
-        if (!p || (size_t)(end - p) < 4)
-            return 0;
-        p += 4;
-    }
-    for (i = 0; i < an && count < max; i++) {
-        unsigned type, rclass, rdlen;
-
-        p = skip_name(p, end);
-        if (!p || (size_t)(end - p) < 10)
-            break;
-        type = (unsigned)(p[0] << 8 | p[1]);
-        rclass = (unsigned)(p[2] << 8 | p[3]);
-        rdlen = (unsigned)(p[8] << 8 | p[9]);
-        p += 10;
-        if ((size_t)(end - p) < rdlen)
-            break;
-        if (rclass == 1 && rdlen == 4 && type == MW_DNS_TYPE_A) {
-            if (inet_ntop(AF_INET, p, addrs[count], MW_DNS_ADDR_MAX))
-                count++;
-        } else if (rclass == 1 && rdlen == 16 && type == MW_DNS_TYPE_AAAA) {
-            if (inet_ntop(AF_INET6, p, addrs[count], MW_DNS_ADDR_MAX))
-                count++;
-        }
-        p += rdlen;
-    }
-    return count;
-}
-
-static size_t build_query(unsigned char *buf, size_t cap, uint16_t id,
-                          const char *host, unsigned qtype)
-{
-    const char *label = host;
-    size_t n = 12;
-
-    if (cap < 12)
-        return 0;
-    buf[0] = (unsigned char)(id >> 8);
-    buf[1] = (unsigned char)(id & 0xff);
-    buf[2] = 0x01; /* recursion desired */
-    buf[3] = 0x00;
-    buf[4] = 0x00;
-    buf[5] = 0x01; /* one question */
-    memset(buf + 6, 0, 6);
-
-    while (*label) {
-        const char *dot = strchr(label, '.');
-        size_t l = dot ? (size_t)(dot - label) : strlen(label);
-
-        if (l == 0 || l > 63 || n + 1 + l >= cap)
-            return 0;
-        buf[n++] = (unsigned char)l;
-        memcpy(buf + n, label, l);
-        n += l;
-        if (!dot)
-            break;
-        label = dot + 1;
-    }
-    if (n + 5 > cap)
-        return 0;
-    buf[n++] = 0;
-    buf[n++] = (unsigned char)(qtype >> 8);
-    buf[n++] = (unsigned char)(qtype & 0xff);
-    buf[n++] = 0x00;
-    buf[n++] = 0x01; /* IN */
-    return n;
 }
 
 static int same_server(const struct sockaddr_storage *a,
@@ -412,7 +309,7 @@ static size_t resolv_servers(struct sockaddr_storage *ss, socklen_t *lens,
     size_t n;
 
     /* Prefer the pre-takeover snapshot: while takeover is active the system
-     * files can contain only our own UDP-only 127.0.0.1 listener, which this
+     * files can contain only our own UDP/TCP 127.0.0.1 listener, which this
      * TCP client must never query (it would deadlock the single-threaded
      * main loop). */
     n = read_snapshot_servers(ss, lens, max);
@@ -606,6 +503,8 @@ void mw_dns_query_remove_snapshot(int dir_fd)
         (void)unlinkat(dir_fd, MW_DNS_SNAPSHOT_FILE, 0);
 }
 
+
+
 static mw_err query_one(const struct sockaddr *ns, socklen_t nslen,
                         const unsigned char *q, size_t qlen,
                         unsigned char *ans, size_t ans_cap, size_t *alen,
@@ -693,7 +592,8 @@ mw_err mw_dns_query(const char *host, char addrs[][MW_DNS_ADDR_MAX],
     /* IPv4 first: it is what most endpoints use. AAAA is the fallback for a
      * v6-only name. */
     for (t = 0; t < 2 && got == 0; t++) {
-        size_t qlen = build_query(q, sizeof q, id, host, types[t]);
+        size_t qlen = mw_dns_wire_build_query(q, sizeof q, id, host,
+                                              types[t]);
 
         if (qlen == 0)
             return MW_ERR_INVALID;

@@ -71,20 +71,28 @@ def main():
         srv_key, srv_cert = make_server_cert(
             args.openssl, workdir, ca_key, ca_cert)
         portfile = os.path.join(workdir, "port.txt")
+        dotportfile = os.path.join(workdir, "dotport.txt")
         server = subprocess.Popen(
-            [sys.executable, args.server, srv_cert, srv_key, portfile],
+            [sys.executable, args.server, srv_cert, srv_key, portfile,
+             dotportfile],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         port = None
+        dot_port = None
         for _ in range(200):
             if os.path.exists(portfile):
                 text = open(portfile, encoding="utf-8").read().strip()
                 if text.isdigit():
                     port = int(text)
-                    break
+            if os.path.exists(dotportfile):
+                text = open(dotportfile, encoding="utf-8").read().strip()
+                if text.isdigit():
+                    dot_port = int(text)
+            if port and dot_port:
+                break
             if server.poll() is not None:
                 break
             time.sleep(0.05)
-        if not port:
+        if not port or not dot_port:
             print("win_http: test server did not start", file=sys.stderr)
             return 1
         trap = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -113,6 +121,7 @@ def main():
             env["MW_TEST_CA_FILE"] = wine_path(ca_cert)
             env["MW_TEST_CA2_FILE"] = wine_path(ca2_cert)
             env["MW_TEST_HTTP_PORT"] = str(port)
+            env["MW_TEST_DOT_PORT"] = str(dot_port)
             env["MW_TEST_TRAP_URL"] = f"https://127.0.0.1:{trap_port}"
             proc = subprocess.run([args.wine, args.exe], env=env)
         finally:

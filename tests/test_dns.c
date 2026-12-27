@@ -139,9 +139,105 @@ static pid_t fake_upstream(int fd, int mode)
                 buf[0] = (unsigned char)(buf[0] ^ 0xff);
             else if (mode == 3)
                 buf[2] = (unsigned char)(buf[2] | 0x08);
+            else if (mode == 4) {
+                buf[2] = (unsigned char)(buf[2] | 0x02); /* TC only */
+                buf[6] = buf[7] = 0;
+                buf[8] = buf[9] = buf[10] = buf[11] = 0;
+            }
             (void)sendto(fd, buf, (size_t)n, 0, (struct sockaddr *)&from,
                          from_len);
         }
+    }
+    _exit(0);
+}
+
+/* UDP answers truncated (TC), then a TCP connection on the same port answers
+ * fully unless tcp_ok is 0 (failure disposition tests). */
+static pid_t fake_upstream_tc(int udp_fd, unsigned port, int tcp_ok)
+{
+    pid_t pid = fork();
+
+    if (pid != 0)
+        return pid;
+    {
+        unsigned char buf[512], frame[2 + 512];
+        struct sockaddr_in sa;
+        struct sockaddr_storage from;
+        socklen_t from_len = sizeof from;
+        struct timeval tv = { 5, 0 };
+        int tfd = -1, cfd = -1;
+        ssize_t n;
+
+        if (tcp_ok) {
+            /* Listen before sending TC so the client cannot race the bind. */
+            int one = 1;
+
+            tfd = socket(AF_INET, SOCK_STREAM, 0);
+            if (tfd < 0)
+                _exit(1);
+            (void)setsockopt(tfd, SOL_SOCKET, SO_REUSEADDR, &one,
+                             sizeof one);
+            memset(&sa, 0, sizeof sa);
+            sa.sin_family = AF_INET;
+            sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            sa.sin_port = htons((uint16_t)port);
+            if (bind(tfd, (struct sockaddr *)&sa, sizeof sa) != 0 ||
+                listen(tfd, 2) != 0)
+                _exit(1);
+        }
+        (void)setsockopt(udp_fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+        n = recvfrom(udp_fd, buf, sizeof buf, 0,
+                     (struct sockaddr *)&from, &from_len);
+        if (n < 12)
+            _exit(1);
+        buf[2] = (unsigned char)(buf[2] | 0x82);
+        buf[3] = 0;
+        buf[6] = buf[7] = 0;
+        buf[8] = buf[9] = buf[10] = buf[11] = 0;
+        (void)sendto(udp_fd, buf, (size_t)n, 0,
+                     (struct sockaddr *)&from, from_len);
+        if (!tcp_ok)
+            _exit(0);
+        cfd = accept(tfd, NULL, NULL);
+        if (cfd < 0)
+            _exit(1);
+        {
+            size_t got = 0, qlen;
+            unsigned char rpl[600];
+
+            while (got < 2) {
+                ssize_t r = recv(cfd, frame + got, 2 - got, 0);
+
+                if (r <= 0)
+                    _exit(1);
+                got += (size_t)r;
+            }
+            qlen = (size_t)(frame[0] << 8 | frame[1]);
+            if (qlen < 12 || qlen > 512)
+                _exit(1);
+            got = 0;
+            while (got < qlen) {
+                ssize_t r = recv(cfd, buf + got, qlen - got, 0);
+
+                if (r <= 0)
+                    _exit(1);
+                got += (size_t)r;
+            }
+            memcpy(rpl, buf, qlen);
+            rpl[2] = (unsigned char)(rpl[2] | 0x80);
+            rpl[6] = 0;
+            rpl[7] = 1;
+            memcpy(rpl + qlen,
+                   "\xc0\x0c\x00\x01\x00\x01\x00\x00\x00\x3c"
+                   "\x00\x04\xc0\x00\x02\x07", 16);
+            frame[0] = (unsigned char)((qlen + 16) >> 8);
+            frame[1] = (unsigned char)(qlen + 16);
+            if (send(cfd, frame, 2, 0) != 2 ||
+                send(cfd, rpl, qlen + 16, 0) != (ssize_t)(qlen + 16))
+                _exit(1);
+        }
+        close(cfd);
+        close(tfd);
     }
     _exit(0);
 }
@@ -251,6 +347,118 @@ int main(void)
         MW_CHECK((reply[2] & 0x80) != 0); /* came back as a response */
         reply[2] = q[2];                  /* ignore the bit the fake set */
         MW_CHECK(memcmp(reply, q, (size_t)n) == 0);
+    }
+
+    /* TCP listener: same query forwarded to the UDP upstream and framed back. */
+    {
+        int tcp = socket(AF_INET, SOCK_STREAM, 0);
+        unsigned char hdr[2], treply[512];
+        struct timeval tv = { 3, 0 };
+        size_t got = 0, need;
+
+        MW_CHECK(tcp >= 0);
+        if (tcp >= 0) {
+            MW_CHECK(setsockopt(tcp, SOL_SOCKET, SO_RCVTIMEO, &tv,
+                                sizeof tv) == 0);
+            MW_CHECK(connect(tcp, (struct sockaddr *)&to, sizeof to) == 0);
+            qlen = make_named_query(q, 0xbeef, "a.test");
+            hdr[0] = (unsigned char)(qlen >> 8);
+            hdr[1] = (unsigned char)qlen;
+            MW_CHECK(send(tcp, hdr, 2, 0) == 2);
+            MW_CHECK(send(tcp, q, qlen, 0) == (ssize_t)qlen);
+            pid = fake_upstream(up, 0);
+            MW_CHECK(mw_dns_handle_tcp(dns) == MW_OK);
+            MW_CHECK(wait_ok(pid));
+            while (got < 2) {
+                n = recv(tcp, hdr + got, 2 - got, 0);
+                MW_CHECK(n > 0);
+                if (n <= 0)
+                    break;
+                got += (size_t)n;
+            }
+            need = (size_t)(hdr[0] << 8 | hdr[1]);
+            MW_CHECK(need == qlen);
+            got = 0;
+            while (got < need) {
+                n = recv(tcp, treply + got, need - got, 0);
+                MW_CHECK(n > 0);
+                if (n <= 0)
+                    break;
+                got += (size_t)n;
+            }
+            if (got == need) {
+                MW_CHECK(treply[0] == 0xbe && treply[1] == 0xef);
+                MW_CHECK((treply[2] & 0x80) != 0);
+            }
+            close(tcp);
+        }
+    }
+
+    /* UDP/TCP listener conflict reports MW_ERR_INUSE. */
+    {
+        mw_dns *dup = NULL;
+        char spec[64];
+
+        (void)snprintf(spec, sizeof spec, "127.0.0.1:%u", mw_dns_port(dns));
+        MW_CHECK(mw_dns_open(spec, "127.0.0.1:53", &dup) == MW_ERR_INUSE);
+        MW_CHECK(dup == NULL);
+    }
+
+    /* Truncated UDP upstream reply retries over TCP and returns the full
+     * answer. */
+    {
+        unsigned char hbuf[2];
+        size_t got;
+
+        qlen = make_query(q, 0x4c4c);
+        MW_CHECK(sendto(client, q, qlen, 0, (struct sockaddr *)&to,
+                        sizeof to) == (ssize_t)qlen);
+        pid = fake_upstream_tc(up, up_port, 1);
+        MW_CHECK(mw_dns_handle(dns) == MW_OK);
+        MW_CHECK(wait_ok(pid));
+        n = recv(client, reply, sizeof reply, MSG_DONTWAIT);
+        MW_CHECK(n == (ssize_t)(qlen + 16));
+        if (n == (ssize_t)(qlen + 16)) {
+            MW_CHECK(reply[0] == 0x4c && reply[1] == 0x4c);
+            MW_CHECK((reply[2] & 0x82) == 0x80 && reply[7] == 1);
+        }
+
+        /* Fallback failure for a UDP client keeps the truncated reply. */
+        qlen = make_query(q, 0x5d5d);
+        MW_CHECK(sendto(client, q, qlen, 0, (struct sockaddr *)&to,
+                        sizeof to) == (ssize_t)qlen);
+        pid = fake_upstream_tc(up, up_port, 0);
+        MW_CHECK(mw_dns_handle(dns) == MW_OK);
+        MW_CHECK(wait_ok(pid));
+        n = recv(client, reply, sizeof reply, MSG_DONTWAIT);
+        MW_CHECK(n == (ssize_t)qlen);
+        if (n == (ssize_t)qlen)
+            MW_CHECK((reply[2] & 0x82) == 0x82 && reply[7] == 0);
+
+        /* Fallback failure for a TCP client is an error, not a truncated
+         * answer over TCP. */
+        {
+            int tcp = socket(AF_INET, SOCK_STREAM, 0);
+
+            MW_CHECK(tcp >= 0);
+            if (tcp >= 0) {
+                MW_CHECK(connect(tcp, (struct sockaddr *)&to, sizeof to) ==
+                         0);
+                qlen = make_query(q, 0x6e6e);
+                hbuf[0] = (unsigned char)(qlen >> 8);
+                hbuf[1] = (unsigned char)qlen;
+                MW_CHECK(send(tcp, hbuf, 2, 0) == 2);
+                MW_CHECK(send(tcp, q, qlen, 0) == (ssize_t)qlen);
+                pid = fake_upstream_tc(up, up_port, 0);
+                MW_CHECK(mw_dns_handle_tcp(dns) == MW_ERR_IO);
+                MW_CHECK(wait_ok(pid));
+                got = (size_t)recv(tcp, reply, sizeof reply, MSG_DONTWAIT);
+                MW_CHECK(got == 0 || (got == (size_t)-1 &&
+                                      (errno == EAGAIN ||
+                                       errno == EWOULDBLOCK)));
+                close(tcp);
+            }
+        }
     }
 
     /* A reply with the wrong transaction ID is discarded, not passed on. */

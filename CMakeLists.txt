@@ -155,6 +155,7 @@ add_library(mw_common STATIC
     src/net/ipcheck.c
     src/net/ip_parse.c
     src/net/dnsquery.c
+    src/net/dns_wire.c
     src/net/dns.c
     src/net/resolvconf.c
     src/net/reconnect.c
@@ -274,6 +275,9 @@ if(WIN32)
         src/daemon/core.c
         src/daemon/net_job.c
         src/net/ip_parse.c
+        src/net/dns.c
+        src/net/dns_wire.c
+        src/net/dnsquery_win32.c
         src/net/netmon_win32.c
         src/net/gwmon_win32.c
         src/net/reconnect.c
@@ -289,7 +293,7 @@ if(WIN32)
     target_compile_definitions(mw_win_common PUBLIC
         _WIN32_WINNT=0x0A00 WIN32_LEAN_AND_MEAN)
     target_link_libraries(mw_win_common PUBLIC advapi32 iphlpapi mw_win_deps
-        bcrypt shell32 ole32 uuid ws2_32 PRIVATE mw_win_hardening)
+        bcrypt shell32 ole32 uuid ws2_32 crypt32 PRIVATE mw_win_hardening)
     add_library(mw_win_fw STATIC
         src/common/err.c
         src/fw/fw.c
@@ -387,6 +391,13 @@ if(WIN32)
         target_link_libraries(${MW_PRODUCT_SLUG}-win-test-service PRIVATE
             mw_win_common mw_win_hardening)
 
+        add_executable(${MW_PRODUCT_SLUG}-win-test-dns
+            tests/test_win_dns.c)
+        target_include_directories(${MW_PRODUCT_SLUG}-win-test-dns PRIVATE
+            ${CMAKE_SOURCE_DIR}/tests ${CMAKE_SOURCE_DIR}/src/net)
+        target_link_libraries(${MW_PRODUCT_SLUG}-win-test-dns PRIVATE
+            mw_win_common mw_win_hardening)
+
         configure_file(
             ${CMAKE_SOURCE_DIR}/tests/fixtures/GeoLite2-City-Test.mmdb
             ${CMAKE_BINARY_DIR}/GeoLite2-City-Test.mmdb COPYONLY)
@@ -407,6 +418,8 @@ if(WIN32)
             COMMAND ${MW_PRODUCT_SLUG}-win-test-ipc)
         add_test(NAME win_service
             COMMAND ${MW_PRODUCT_SLUG}-win-test-service)
+        add_test(NAME win_dns
+            COMMAND ${MW_PRODUCT_SLUG}-win-test-dns)
         if(CMAKE_CROSSCOMPILING)
             find_program(MW_HOST_PYTHON3 NAMES python3)
             find_program(MW_HOST_OPENSSL NAMES openssl)
@@ -436,6 +449,7 @@ if(WIN32)
             endif()
             set_tests_properties(win_wfp_rules win_wfp_backend win_svc
                 win_runtime win_core win_http win_net win_ipc win_service
+                win_dns
                 PROPERTIES ENVIRONMENT "${_mw_win_test_env}"
                 RESOURCE_LOCK wine)
         endif()

@@ -23,14 +23,20 @@ fields; the UI can replace them while the daemon runs.
 steadipie-daemon --dns-listen 127.0.0.1:53 --dns-upstream 203.0.113.9:53
 ```
 
-- Plain DNS over **UDP only**, one upstream, no cache, no recursion of its own.
-  Queries are forwarded byte for byte, so EDNS, DNSSEC records, and every record
-  type behave exactly as the upstream says. TCP is not handled: the plain
-  listener is UDP only (TCP appears only on the DoT upstream path), so clients
-  that fall back to TCP fail.
+- Plain DNS over **UDP and TCP**, one upstream, no cache, no recursion of its
+  own. Queries are forwarded byte for byte, so EDNS, DNSSEC records, and every
+  record type behave exactly as the upstream says. The listener binds UDP and
+  TCP on the same address/port (port conflict returns `MW_ERR_INUSE`); TCP
+  clients use two-byte length-prefixed framing with one query per connection.
+  A truncated (TC-bit) plain-UDP upstream reply is retried over TCP to the same
+  upstream; the full TCP answer replaces it, or a UDP client gets the original
+  truncated reply (and can retry TCP against this listener) if fallback fails.
 - Both arguments are **literal addresses** (`1.2.3.4:53`, `[2001:db8::1]:53`).
   Hostnames are rejected: the forwarder must not need DNS to find its upstream,
-  or a kill switch block could never be resolved.
+  or a kill switch block could never be resolved. Windows uses the same
+  Winsock UDP/TCP implementation, with port conflicts reported as
+  `MW_ERR_INUSE` and DoT trust from `SSL_CERT_FILE` or the Windows ROOT store
+  (see `docs/WINDOWS.md` WP10a).
 - Port **53 needs root** (the systemd unit already has
   `CAP_NET_BIND_SERVICE`, and the daemon keeps it permitted and enables it in
   the effective set only around a low-port bind). Use a high port for development. Binding to anything
@@ -146,7 +152,7 @@ steadipie-daemon --dns-listen 127.0.0.1:53 \
   socket, so it remains allowed while the kill-switch rules block direct DNS.
   Hostnames are supported: they are resolved through the daemon's marked DNS
   client, while libcurl keeps the hostname for SNI and certificate checks. If
-  system DNS has been taken over by this UDP-only forwarder, hostname bootstrap
+  system DNS has been taken over by this local UDP/TCP forwarder, hostname bootstrap
   may fail; use an available system nameserver or avoid takeover during bootstrap.
   A literal IP only works when the resolver certificate is valid for that IP.
 
@@ -453,7 +459,7 @@ validated runtime directory, written by temp+rename with file and directory
 fsync) and this client prefers that snapshot while it exists. This matters
 because takeover rewrites both `/etc/resolv.conf` and systemd-resolved's
 `/run/systemd/resolve/resolv.conf` (including policy-table links) to point at
-the local UDP-only `127.0.0.1` forwarder; without the snapshot, the daemon's
+the local UDP/TCP `127.0.0.1` forwarder; without the snapshot, the daemon's
 own TCP DNS lookup could query its own listener and deadlock the
 single-threaded loop. A crash-left resolv.conf backup is restored first so a
 marker can never become the snapshot, and a startup with no usable nameserver

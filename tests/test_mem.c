@@ -65,6 +65,8 @@ int main(void)
     MW_CHECK_STR(mw_strerror(MW_ERR_UNSUPPORTED), "unsupported option");
     MW_CHECK_STR(mw_strerror(MW_ERR_DURABILITY),
                  "saved, but durability not confirmed");
+    MW_CHECK_STR(mw_strerror(MW_ERR_INUSE),
+                 "address or port already in use");
     MW_CHECK_STR(mw_strerror((mw_err)9999), "unknown error");
 
     return mw_test_failures ? 1 : 0;

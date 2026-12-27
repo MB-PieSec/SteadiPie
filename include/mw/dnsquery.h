@@ -9,7 +9,7 @@
 
 /* Runtime-dir file holding the daemon's endpoint-query nameserver snapshot
  * while a DNS takeover rewrites /etc/resolv.conf and /run/systemd/resolve/
- * resolv.conf to point at the local UDP-only forwarder. */
+ * resolv.conf to point at the local UDP/TCP forwarder. */
 #define MW_DNS_SNAPSHOT_FILE "dns-upstreams"
 
 /* Copies the A/AAAA records out of one DNS response, skipping CNAMEs and
@@ -41,7 +41,9 @@ mw_err mw_dns_query(const char *host, char addrs[][MW_DNS_ADDR_MAX],
  * when no usable non-excluded nameserver exists. */
 mw_err mw_dns_query_save_snapshot(int dir_fd, const char *exclude_addr);
 
-/* Removes the snapshot file; safe when absent or dir_fd < 0. */
+/* Removes the snapshot file; safe when absent or dir_fd < 0.
+ * Windows builds keep the durable takeover journal in WP10b and currently
+ * return MW_ERR_UNSUPPORTED/no-op for these POSIX dir_fd snapshot helpers. */
 void mw_dns_query_remove_snapshot(int dir_fd);
 
 #endif /* MW_DNSQUERY_H */

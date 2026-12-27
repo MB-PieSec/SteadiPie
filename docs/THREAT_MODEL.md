@@ -157,13 +157,14 @@ public IP. It does not change the IP; it aligns everything around it.
   this does not cover: a caller who controls the daemon environment can still
   install a valid CA file and intercept these connections; the environment is
   trusted operator configuration.
-- The DNS forwarder (M4.1) answers whoever can reach its listen address. It is
-  off unless configured, and the intended address is loopback; binding it to a
-  non-loopback address makes it an open resolver. It applies configured
-  resolver/site rules and site-memory halting, and forwards allowed queries
-  verbatim over plain UDP only (there is no TCP listener). Anything that can
-  reach it can resolve what the upstream allows except names the configured
-  policy refuses.
+- The DNS forwarder (M4.1) answers whoever can reach its listen address over
+  UDP or framed TCP (one query per connection, bounded lengths and deadlines).
+  It is off unless configured, and the intended address is loopback; binding
+  it to a non-loopback address makes it an open resolver. It applies
+  configured resolver/site rules and site-memory halting, and forwards
+  allowed queries verbatim over plain UDP with TCP fallback on truncation, or
+  through the configured DoT/DoH upstream. Anything that can reach it can
+  resolve what the upstream allows except names the configured policy refuses.
 - The resolver takeover (M4.2a/M4.2b) edits `/etc/resolv.conf`, a
   NetworkManager drop-in, and `resolvectl` per-link DNS through helpers that
   return errors and retain undo state. `/etc/resolv.conf` is written only when
@@ -677,6 +678,17 @@ public IP. It does not change the IP; it aligns everything around it.
   were taken from the Windows SDK headers (the MinGW headers omit them) and,
   like all WFP calls here, were cross-compiled only, not run against a live
   BFE.
+- Windows local DNS resolver (WP10a): the daemon forwarder binds UDP and TCP
+  on the configured loopback/listen address (conflicts return `MW_ERR_INUSE`),
+  applies the same standard-query validation, resolver/site policy and
+  bounded upstream deadlines as Linux, retries TC-bit UDP replies over TCP,
+  and uses the validated `SSL_CERT_FILE` bytes or Windows ROOT store for DoT.
+  Its DoT hostname bootstrap queries Windows adapter DNS servers directly over
+  TCP with a bounded deadline (skipping loopback/unspecified servers so it
+  cannot recurse into itself). What this does not cover: native Windows
+  system DNS takeover/restore and journaling are WP10b, DoT bootstrap through
+  a system resolver that points at this listener can fail, and live Windows
+  behavior awaits VM acceptance.
 - Windows IPC, timezone and service (M12.3): the named pipe uses a protected
   DACL (System/Administrators full control, interactive users read/write),
   rejects remote clients and is first-instance only, so another process
