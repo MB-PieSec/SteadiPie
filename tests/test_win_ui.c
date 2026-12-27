@@ -274,6 +274,8 @@ static void test_autostart(void)
     int had = read_run_value(&orig, &orig_type, &orig_size);
 
     MW_CHECK(had >= 0);
+    if (had < 0)
+        return;
     MW_CHECK(ui_autostart_available() == 1);
     if (had == 1) {
         restore_run_value(NULL, 0, 0);
@@ -282,8 +284,19 @@ static void test_autostart(void)
     MW_CHECK(ui_autostart_set(1) == MW_OK);
     MW_CHECK(ui_autostart_enabled() == 1);
     MW_CHECK(read_run_value(&after, &after_type, &after_size) == 1);
-    MW_CHECK(after && wcsstr(after, L"--minimized") != NULL);
-    MW_CHECK(after && wcsstr(after, L"steadipie-win-test-ui.exe") != NULL);
+    {
+        wchar_t self[4096], expected[4200];
+        DWORD n = GetModuleFileNameW(NULL, self,
+                                     (DWORD)(sizeof self / sizeof self[0]));
+
+        MW_CHECK(n > 0 && n < sizeof self / sizeof self[0]);
+        if (n > 0 && n < sizeof self / sizeof self[0]) {
+            (void)swprintf(expected,
+                           sizeof expected / sizeof expected[0],
+                           L"\"%ls\" --minimized", self);
+            MW_CHECK(after && wcscmp(after, expected) == 0);
+        }
+    }
     free(after);
     MW_CHECK(ui_autostart_set(0) == MW_OK);
     MW_CHECK(ui_autostart_enabled() == 0);

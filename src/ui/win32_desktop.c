@@ -39,6 +39,9 @@ void ui_desktop_init(void)
     char app_id[128];
     wchar_t wide[128];
 
+    /* Must be set before any HWND (including the tray window). */
+    if (!SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2))
+        (void)SetProcessDPIAware();
     (void)snprintf(app_id, sizeof app_id, "MB-PieSec." MW_PRODUCT_SLUG);
     if (widen(app_id, wide, sizeof wide / sizeof wide[0]))
         (void)SetCurrentProcessExplicitAppUserModelID(wide);
@@ -713,7 +716,14 @@ ui_tray *ui_tray_create(const char *app_id, const char *icon_name,
                                 IMAGE_ICON, cx, cy, LR_DEFAULTCOLOR);
     if (!t->icon)
         t->icon = LoadIconW(NULL, MAKEINTRESOURCEW(32512));
-    (void)tray_add_icon(t);
+    if (!tray_add_icon(t)) {
+        DestroyWindow(t->hwnd);
+        t->hwnd = NULL;
+        if (tray_class[0])
+            (void)UnregisterClassW(tray_class, GetModuleHandleW(NULL));
+        free(t);
+        return NULL;
+    }
     return t;
 }
 
