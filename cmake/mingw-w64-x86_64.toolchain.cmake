@@ -1,6 +1,10 @@
-# MinGW-w64 cross toolchain (M12.1): build the Windows targets from Linux
-# with `cmake -S . -B build-win -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64-x86_64.toolchain.cmake`
-# and `cmake --build build-win`. Needs gcc-mingw-w64-x86-64 (Debian/Ubuntu).
+# MinGW-w64 cross toolchain (M12.1, Windows 10/11 x64 floor): build the
+# Windows targets from Linux with
+# `cmake -S . -B build-win -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64-x86_64.toolchain.cmake`
+# and `cmake --build build-win`. Needs gcc-mingw-w64-x86-64 (Debian/Ubuntu)
+# plus Windows libcurl/OpenSSL/libsodium/libmaxminddb build libraries (MSYS2
+# mingw-w64-x86_64-{curl,openssl,libsodium,libmaxminddb}); for an extracted
+# or cross-built prefix, set MW_MINGW_PREFIX to its mingw64 directory.
 set(CMAKE_SYSTEM_NAME Windows)
 set(CMAKE_SYSTEM_PROCESSOR x86_64)
 
@@ -16,6 +20,9 @@ endif()
 
 if(NOT CMAKE_FIND_ROOT_PATH)
     set(CMAKE_FIND_ROOT_PATH /usr/x86_64-w64-mingw32)
+endif()
+if(DEFINED ENV{MW_MINGW_PREFIX} AND NOT "$ENV{MW_MINGW_PREFIX}" STREQUAL "")
+    list(APPEND CMAKE_FIND_ROOT_PATH "$ENV{MW_MINGW_PREFIX}")
 endif()
 set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
 set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)

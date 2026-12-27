@@ -738,6 +738,25 @@ def main():
     check("POSITION_INDEPENDENT_CODE ON" in cmake_text,
           "CUI static library must be position-independent for PIE links "
           "on Fedora/Arch toolchains")
+    toolchain_text = (repo / "cmake" /
+                      "mingw-w64-x86_64.toolchain.cmake").read_text()
+    check(cmake_text.count("_WIN32_WINNT=0x0A00") >= 2 and
+          "0x0600" not in cmake_text,
+          "Windows targets must use the Windows 10/11 _WIN32_WINNT=0x0A00 floor")
+    check("enable_language(RC)" in cmake_text,
+          "Windows build must enable the RC language for future resources")
+    check("mw_win_hardening" in cmake_text and
+          "--dynamicbase" in cmake_text and "--nxcompat" in cmake_text and
+          "--high-entropy-va" in cmake_text,
+          "Windows targets must use the Win32 hardening interface")
+    check("mw_win_deps" in cmake_text and
+          "CURL::libcurl" in cmake_text and
+          "MW_MINGW_PREFIX" in toolchain_text and
+          "CMAKE_CROSSCOMPILING_EMULATOR" in cmake_text,
+          "Windows build must wire the dependency interface and Wine emulator")
+    for win_test in ("win_wfp_rules", "win_wfp_backend", "win_svc"):
+        check(f"add_test(NAME {win_test}" in cmake_text,
+              f"Windows build must register CTest test {win_test}")
     tests_cmake = (repo / "tests" / "CMakeLists.txt").read_text()
     check("MW_FORTIFY_SOURCE_FLAG" in cmake_text and
           "MW_FORTIFY_SOURCE_FLAG" in tests_cmake and

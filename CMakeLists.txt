@@ -8,24 +8,30 @@ set(MW_PRODUCT_SLUG "steadipie")
 
 project(${MW_PRODUCT_NAME} VERSION 0.3.3 LANGUAGES C)
 
+if(WIN32)
+    enable_language(RC)
+endif()
+
 set(CMAKE_C_STANDARD 99)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS OFF)
 
 # HTTPS for user-configured endpoints (libcurl, curl license, MIT-like) and raw
 # DNS-over-TLS framing (OpenSSL 3, Apache-2.0). Both are owner-approved.
-if(NOT WIN32)
-    find_package(CURL REQUIRED)
-    find_package(OpenSSL 3.0 REQUIRED COMPONENTS SSL)
-    find_package(Threads REQUIRED)
-endif()
+find_package(CURL REQUIRED)
+find_package(OpenSSL 3.0 REQUIRED COMPONENTS SSL)
+find_package(Threads REQUIRED)
 
 # Offline geo reads a MaxMind DB file the user supplies. libmaxminddb
 # (Apache-2.0) only mmaps and queries it; no database is shipped.
-if(NOT WIN32)
-    find_path(MW_MAXMINDDB_INCLUDE maxminddb.h)
-    find_library(MW_MAXMINDDB_LIBRARY maxminddb)
-    if(NOT MW_MAXMINDDB_INCLUDE OR NOT MW_MAXMINDDB_LIBRARY)
+find_path(MW_MAXMINDDB_INCLUDE maxminddb.h)
+find_library(MW_MAXMINDDB_LIBRARY maxminddb)
+if(NOT MW_MAXMINDDB_INCLUDE OR NOT MW_MAXMINDDB_LIBRARY)
+    if(WIN32)
+        message(FATAL_ERROR
+            "libmaxminddb not found; install mingw-w64-x86_64-libmaxminddb "
+            "(MSYS2) or add its prefix to MW_MINGW_PREFIX")
+    else()
         message(FATAL_ERROR
             "libmaxminddb not found; install libmaxminddb-dev (Ubuntu/Debian)")
     endif()
@@ -41,10 +47,14 @@ if(NOT WIN32)
 endif()
 
 # Encrypts the site history (F6/M7.1). libsodium, owner-approved in AGENTS.md §3.
-if(NOT WIN32)
-    find_path(MW_SODIUM_INCLUDE sodium.h)
-    find_library(MW_SODIUM_LIBRARY sodium)
-    if(NOT MW_SODIUM_INCLUDE OR NOT MW_SODIUM_LIBRARY)
+find_path(MW_SODIUM_INCLUDE sodium.h)
+find_library(MW_SODIUM_LIBRARY sodium)
+if(NOT MW_SODIUM_INCLUDE OR NOT MW_SODIUM_LIBRARY)
+    if(WIN32)
+        message(FATAL_ERROR
+            "libsodium not found; install mingw-w64-x86_64-libsodium (MSYS2) "
+            "or add its prefix to MW_MINGW_PREFIX")
+    else()
         message(FATAL_ERROR
             "libsodium not found; install libsodium-dev (Ubuntu/Debian)")
     endif()
@@ -97,6 +107,19 @@ elseif(MW_SANITIZER STREQUAL "thread")
         $<$<CONFIG:Debug>:-fsanitize=thread>)
 elseif(NOT MW_SANITIZER STREQUAL "none")
     message(FATAL_ERROR "MW_SANITIZER must be address, thread or none")
+endif()
+
+if(WIN32)
+    # MinGW GCC hardening for Windows targets. PE binaries use ASLR/NX/high
+    # entropy VA link flags instead of ELF RELRO/PIE options.
+    add_library(mw_win_hardening INTERFACE)
+    target_compile_options(mw_win_hardening INTERFACE
+        -Wall -Wextra -Wpedantic -Werror
+        -Wformat=2 -Wno-format-nonliteral -Wundef -Wstrict-prototypes
+        -fstack-protector-strong
+        ${MW_FORTIFY_SOURCE_FLAG})
+    target_link_options(mw_win_hardening INTERFACE
+        -Wl,--dynamicbase -Wl,--nxcompat -Wl,--high-entropy-va)
 endif()
 
 configure_file(
@@ -186,11 +209,31 @@ FetchContent_MakeAvailable(cui)
 set_target_properties(cui PROPERTIES C_EXTENSIONS ON
                                       POSITION_INDEPENDENT_CODE ON)
 
-# Windows (M12.1-M12.3): the CUI window, the WFP firewall backend plus its
-# safety tool, and the service with named-pipe IPC and the timezone backend.
-# The full application is still Linux-only until the remaining backends land
-# (M12.4).
+# Windows (M12.1-M12.4, Windows 10/11 x64 floor): the CUI window, the WFP
+# firewall backend plus its safety tool, and the service with named-pipe IPC
+# and the timezone backend. The full application is still Linux-only until
+# the remaining port tasks land.
 if(WIN32)
+    if(CMAKE_CROSSCOMPILING)
+        find_program(MW_WINE_EXECUTABLE NAMES wine wine64)
+        if(BUILD_TESTING AND NOT MW_WINE_EXECUTABLE)
+            message(FATAL_ERROR
+                "wine is required to run Windows tests when cross-compiling; "
+                "install wine or configure with -DBUILD_TESTING=OFF")
+        endif()
+        if(MW_WINE_EXECUTABLE)
+            set(CMAKE_CROSSCOMPILING_EMULATOR "${MW_WINE_EXECUTABLE}")
+        endif()
+    endif()
+
+    add_library(mw_win_deps INTERFACE)
+    target_include_directories(mw_win_deps INTERFACE
+        ${MW_MAXMINDDB_INCLUDE}
+        ${MW_SODIUM_INCLUDE})
+    target_link_libraries(mw_win_deps INTERFACE
+        CURL::libcurl OpenSSL::SSL OpenSSL::Crypto Threads::Threads
+        ${MW_MAXMINDDB_LIBRARY} ${MW_SODIUM_LIBRARY})
+
     add_library(mw_win_common STATIC
         src/common/err.c
         src/common/version.c
@@ -204,10 +247,9 @@ if(WIN32)
         ${CMAKE_BINARY_DIR}/include
         ${CMAKE_SOURCE_DIR}/include)
     target_compile_definitions(mw_win_common PUBLIC
-        _WIN32_WINNT=0x0600 WIN32_LEAN_AND_MEAN)
-    target_compile_options(mw_win_common PRIVATE
-        -Wall -Wextra -Wpedantic -Werror)
-    target_link_libraries(mw_win_common PUBLIC advapi32)
+        _WIN32_WINNT=0x0A00 WIN32_LEAN_AND_MEAN)
+    target_link_libraries(mw_win_common PUBLIC advapi32 mw_win_deps
+        PRIVATE mw_win_hardening)
     add_library(mw_win_fw STATIC
         src/common/err.c
         src/fw/fw.c
@@ -219,29 +261,25 @@ if(WIN32)
         ${CMAKE_BINARY_DIR}/include
         ${CMAKE_SOURCE_DIR}/include)
     target_compile_definitions(mw_win_fw PUBLIC
-        _WIN32_WINNT=0x0600 WIN32_LEAN_AND_MEAN)
-    target_compile_options(mw_win_fw PRIVATE
-        -Wall -Wextra -Wpedantic -Werror)
-    target_link_libraries(mw_win_fw PUBLIC fwpuclnt iphlpapi ws2_32)
+        _WIN32_WINNT=0x0A00 WIN32_LEAN_AND_MEAN)
+    target_link_libraries(mw_win_fw PUBLIC fwpuclnt iphlpapi ws2_32
+        PRIVATE mw_win_hardening)
 
     add_executable(${MW_PRODUCT_SLUG}-win-fw src/win/fw_main.c)
-    target_link_libraries(${MW_PRODUCT_SLUG}-win-fw PRIVATE mw_win_fw)
-    target_compile_options(${MW_PRODUCT_SLUG}-win-fw PRIVATE
-        -Wall -Wextra -Wpedantic -Werror)
+    target_link_libraries(${MW_PRODUCT_SLUG}-win-fw PRIVATE mw_win_fw
+        mw_win_hardening)
 
     add_executable(${MW_PRODUCT_SLUG}-win-svc src/win/svc_main.c)
-    target_link_libraries(${MW_PRODUCT_SLUG}-win-svc PRIVATE mw_win_common)
-    target_compile_options(${MW_PRODUCT_SLUG}-win-svc PRIVATE
-        -Wall -Wextra -Wpedantic -Werror)
+    target_link_libraries(${MW_PRODUCT_SLUG}-win-svc PRIVATE mw_win_common
+        mw_win_hardening)
 
     add_executable(${MW_PRODUCT_SLUG}-win src/win/main.c)
     cui_app_target(${MW_PRODUCT_SLUG}-win)
     target_include_directories(${MW_PRODUCT_SLUG}-win PRIVATE
         ${CMAKE_BINARY_DIR}/include
         ${CMAKE_SOURCE_DIR}/include)
-    target_link_libraries(${MW_PRODUCT_SLUG}-win PRIVATE mw_win_common cui::cui)
-    target_compile_options(${MW_PRODUCT_SLUG}-win PRIVATE
-        -Wall -Wextra -Wpedantic -Werror)
+    target_link_libraries(${MW_PRODUCT_SLUG}-win PRIVATE mw_win_common
+        mw_win_hardening cui::cui)
 
     if(BUILD_TESTING)
         add_executable(${MW_PRODUCT_SLUG}-win-test-wfp-rules
@@ -249,29 +287,35 @@ if(WIN32)
         target_include_directories(${MW_PRODUCT_SLUG}-win-test-wfp-rules
             PRIVATE ${CMAKE_SOURCE_DIR}/tests)
         target_link_libraries(${MW_PRODUCT_SLUG}-win-test-wfp-rules PRIVATE
-            mw_win_fw)
-        target_compile_options(${MW_PRODUCT_SLUG}-win-test-wfp-rules PRIVATE
-            -Wall -Wextra -Wpedantic -Werror)
+            mw_win_fw mw_win_hardening)
 
         add_executable(${MW_PRODUCT_SLUG}-win-test-wfp-backend
             tests/test_win_wfp_backend.c)
         target_include_directories(${MW_PRODUCT_SLUG}-win-test-wfp-backend
             PRIVATE ${CMAKE_SOURCE_DIR}/tests)
         target_link_libraries(${MW_PRODUCT_SLUG}-win-test-wfp-backend PRIVATE
-            mw_win_fw)
-        target_compile_options(${MW_PRODUCT_SLUG}-win-test-wfp-backend PRIVATE
-            -Wall -Wextra -Wpedantic -Werror)
+            mw_win_fw mw_win_hardening)
 
         add_executable(${MW_PRODUCT_SLUG}-win-test-svc tests/test_win_svc.c)
         target_include_directories(${MW_PRODUCT_SLUG}-win-test-svc PRIVATE
             ${CMAKE_SOURCE_DIR}/tests)
         target_link_libraries(${MW_PRODUCT_SLUG}-win-test-svc PRIVATE
-            mw_win_common)
-        target_compile_options(${MW_PRODUCT_SLUG}-win-test-svc PRIVATE
-            -Wall -Wextra -Wpedantic -Werror)
+            mw_win_common mw_win_hardening)
+
+        add_test(NAME win_wfp_rules
+            COMMAND ${MW_PRODUCT_SLUG}-win-test-wfp-rules)
+        add_test(NAME win_wfp_backend
+            COMMAND ${MW_PRODUCT_SLUG}-win-test-wfp-backend)
+        add_test(NAME win_svc
+            COMMAND ${MW_PRODUCT_SLUG}-win-test-svc)
+        if(CMAKE_CROSSCOMPILING)
+            set_tests_properties(win_wfp_rules win_wfp_backend win_svc
+                PROPERTIES
+                ENVIRONMENT "WINEDEBUG=-all;WINEDLLOVERRIDES=mscoree,mshtml="
+                RESOURCE_LOCK wine)
+        endif()
     endif()
-    return()
-endif()
+else()
 
 add_executable(${MW_PRODUCT_SLUG}
     src/ui/main.c
@@ -853,3 +897,4 @@ configure_file(
     @ONLY)
 
 include(CPack)
+endif()

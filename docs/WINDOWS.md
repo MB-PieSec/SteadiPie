@@ -130,18 +130,38 @@ with `MW_STRICT_SKIPS=1` (see the owner steps in the M12.3 report).
 
 ## Cross-build from Linux (MinGW-w64)
 
-Install the toolchain once:
+Windows 10 and Windows 11 x64 are the target floor (`_WIN32_WINNT=0x0A00`).
+Install the toolchain and Wine (Wine runs the Windows tests):
 
 ```
-sudo apt install gcc-mingw-w64-x86-64
+sudo apt install gcc-mingw-w64-x86-64 wine
 ```
 
-Then:
+The Windows build requires libcurl, OpenSSL, libsodium and libmaxminddb
+(discovered into the `mw_win_deps` interface and linked through
+`mw_win_common`). Get those Windows build libraries from MSYS2 packages or a
+cross-built prefix. The needed MSYS2 packages in a MinGW-w64 shell are:
 
 ```
-cmake -S . -B build-win -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64-x86_64.toolchain.cmake
+pacman -S --needed mingw-w64-x86_64-curl mingw-w64-x86_64-openssl \
+  mingw-w64-x86_64-libsodium mingw-w64-x86_64-libmaxminddb
+```
+
+For a Linux cross-build, extract or install that `mingw64` prefix and point
+the toolchain at it with `MW_MINGW_PREFIX`:
+
+```
+MW_MINGW_PREFIX=/path/to/mingw64 \
+cmake -S . -B build-win \
+  -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64-x86_64.toolchain.cmake
 cmake --build build-win
+ctest --test-dir build-win --output-on-failure
 ```
+
+`ctest` runs the three Windows test executables under Wine
+(`win_wfp_rules`, `win_wfp_backend`, `win_svc`). `win_wfp_backend` reports a
+documented SKIP on non-elevated/Wine runs; use `MW_STRICT_SKIPS=1` only on a
+real elevated Windows VM where a real WFP open must succeed.
 
 This produces `build-win/steadipie-win.exe` (a GUI subsystem binary; no
 console window), `build-win/steadipie-win-fw.exe` (console firewall tool),
@@ -162,10 +182,21 @@ CUI_SCREENSHOT=win-hello.png CUI_SCREENSHOT_FRAMES=180 wine build-win/steadipie-
 
 ## Native Windows build
 
-Any CUI-supported generator works (README: MSVC and MinGW are tested
-upstream). Open the folder in Visual Studio, or with MinGW on PATH run the
-same two cmake commands without the toolchain file. The `-win` target is
-created whenever `WIN32` is true.
+Use the MSYS2 MinGW-w64 shell. Install the toolchain, CMake, Git and the four
+dependency packages once:
+
+```
+pacman -S --needed mingw-w64-x86_64-gcc mingw-w64-x86_64-cmake \
+  mingw-w64-x86_64-git mingw-w64-x86_64-curl mingw-w64-x86_64-openssl \
+  mingw-w64-x86_64-libsodium mingw-w64-x86_64-libmaxminddb
+cmake -S . -B build-win -G "MinGW Makefiles"
+cmake --build build-win
+ctest --test-dir build-win --output-on-failure
+```
+
+The `-win` targets are created whenever `WIN32` is true. MSVC/Visual Studio
+is not wired or tested yet; see the Windows port task sequence for the full
+native app build.
 
 ## What is deliberately not there yet
 

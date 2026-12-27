@@ -3,7 +3,7 @@
  * atomically and is restored by BFE at boot before the network is up. Only
  * this product's provider, sublayer and deterministic filter keys are touched. */
 #ifndef _WIN32_WINNT
-#define _WIN32_WINNT 0x0600
+#define _WIN32_WINNT 0x0A00
 #endif
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
