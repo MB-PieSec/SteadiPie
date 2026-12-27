@@ -2,6 +2,7 @@
 #define MW_RULES_H
 
 #include <mw/err.h>
+#include <mw/fw_policy.h>
 #include <mw/ipc_proto.h>
 #include <mw/profile.h>
 #include <stddef.h>
@@ -86,6 +87,12 @@ mw_err mw_rules_load(const char *path, mw_rule_set *out);
 /* Writes set to path atomically (temp file + fsync + rename + parent fsync),
  * mode 0600. MW_ERR_DURABILITY means committed but durability unconfirmed. */
 mw_err mw_rules_save(const char *path, const mw_rule_set *set);
+
+/* Compiles the cgroup block/direct rules into backend-neutral firewall user
+ * rules in rule order; site/domain and profile/ip rules are skipped. The
+ * result is validated and ready for mw_fw_apply_policy(). MW_ERR_INVALID for
+ * a bad rule, MW_ERR_RANGE when the set exceeds MW_RULE_MAX. */
+mw_err mw_rules_compile_fw(const mw_rule_set *set, mw_fw_user_rules *out);
 
 /* Renders the nftables statements for the rules the firewall can enforce:
  * cgroup matches with block ("drop") or direct (IPv4 "meta nfproto ipv4 ...

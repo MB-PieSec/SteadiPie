@@ -6,6 +6,7 @@
 #include "fw_internal.h"
 #include <mw/branding.h>
 #include <mw/exec.h>
+#include <mw/nft_rules.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -254,6 +255,33 @@ static mw_err nft_read_live(const void *ctx, char *out, size_t cap)
     return run_nft_capture(argv, out, cap);
 }
 
+static mw_err nft_apply_policy(void *ctx, const mw_fw_policy *policy,
+                               int armed,
+                               const mw_fw_user_rules *user_rules)
+{
+    char text[MW_RULE_TEXT_MAX];
+    mw_err rc = mw_nft_compile_policy(policy, armed, user_rules, text,
+                                      sizeof text);
+
+    if (rc != MW_OK)
+        return rc;
+    return nft_apply(ctx, text);
+}
+
+static mw_err nft_live_facts(const void *ctx, mw_fw_live *out)
+{
+    char *buf = malloc(65536);
+    mw_err rc;
+
+    if (!buf)
+        return MW_ERR_NOMEM;
+    rc = nft_read_live(ctx, buf, 65536);
+    if (rc == MW_OK)
+        rc = mw_nft_parse_live(buf, out);
+    free(buf);
+    return rc;
+}
+
 static void nft_destroy(void *ctx)
 {
     free(ctx);
@@ -265,6 +293,8 @@ static const mw_fw_ops nft_ops = {
     nft_clear,
     nft_armed,
     nft_read_live,
+    nft_apply_policy,
+    nft_live_facts,
     nft_destroy,
 };
 

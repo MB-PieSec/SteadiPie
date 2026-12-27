@@ -117,6 +117,58 @@ int main(void)
         unlink(path);
     }
 
+    /* Backend-neutral policy API on the mock backend: apply compiles the
+     * policy, and live facts round-trip the parsed policy and user rules. */
+    {
+        mw_fw_policy p;
+        mw_fw_user_rules rules;
+        mw_fw_live live;
+
+        memset(&p, 0, sizeof p);
+        memset(&rules, 0, sizeof rules);
+        p.allow_lan = 1;
+        p.dns_takeover = 1;
+        p.ipv6_allow_tunnel = 1;
+        MW_CHECK(mw_fw_pin_parse("203.0.113.9:51820", &p.pins[0]) == MW_OK);
+        p.pin_count = 1;
+        strcpy(p.exempt[0], "wg0");
+        p.exempt_count = 1;
+        rules.count = 2;
+        rules.items[0].direct = 0;
+        strcpy(rules.items[0].cgroup, "a/b");
+        rules.items[1].direct = 1;
+        strcpy(rules.items[1].cgroup, "c/d/e");
+
+        MW_CHECK(mw_fw_apply_policy(NULL, &p, 0, NULL) == MW_ERR_INVALID);
+        MW_CHECK(mw_fw_apply_policy(fw, NULL, 0, NULL) == MW_ERR_INVALID);
+        MW_CHECK(mw_fw_apply_policy(fw, &p, 2, NULL) == MW_ERR_INVALID);
+        MW_CHECK(mw_fw_read_live_facts(NULL, &live) == MW_ERR_INVALID);
+        MW_CHECK(mw_fw_read_live_facts(fw, NULL) == MW_ERR_INVALID);
+        p.pin_count = MW_FW_MAX_PINS + 1;
+        MW_CHECK(mw_fw_apply_policy(fw, &p, 0, NULL) == MW_ERR_RANGE);
+        p.pin_count = 1;
+        rules.items[0].direct = 2;
+        MW_CHECK(mw_fw_apply_policy(fw, &p, 1, &rules) == MW_ERR_INVALID);
+        rules.items[0].direct = 0;
+
+        MW_CHECK(mw_fw_apply_policy(fw, &p, 0, NULL) == MW_OK);
+        MW_CHECK(mw_fw_read_live_facts(fw, &live) == MW_OK);
+        MW_CHECK(live.parsed == 1);
+        MW_CHECK(live.allow_lan == 1 && live.dns_takeover == 1);
+        MW_CHECK(live.ipv4_tunnel == 0 && live.ipv6_allow_tunnel == 1);
+        MW_CHECK(live.ipv6_drop == 1);
+        MW_CHECK(live.pin_count == 1 && live.pins[0].port == 51820);
+        MW_CHECK_STR(live.pins[0].addr, "203.0.113.9");
+        MW_CHECK(live.exempt_count == 1);
+        MW_CHECK_STR(live.exempt[0], "wg0");
+        MW_CHECK(live.user_rules.count == 0);
+
+        MW_CHECK(mw_fw_apply_policy(fw, &p, 1, &rules) == MW_OK);
+        MW_CHECK(mw_fw_read_live_facts(fw, &live) == MW_OK);
+        MW_CHECK(live.parsed == 1 && live.ipv4_tunnel == 1);
+        MW_CHECK(mw_fw_user_rules_equal(&live.user_rules, &rules));
+    }
+
     mw_fw_close(fw);
     return mw_test_failures ? 1 : 0;
 }

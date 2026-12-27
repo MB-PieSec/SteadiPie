@@ -2334,8 +2334,7 @@ static mw_err ensure_cgroup_path(struct daemon *d, const char *rel)
  * depend on whether the history is unlocked. */
 static void apply_rules(struct daemon *d)
 {
-    char compiled[MW_RULE_TEXT_MAX];
-    size_t used = 0;
+    mw_fw_user_rules fw_rules;
 
     /* nftables refuses a cgroup rule whose path does not exist yet, so the
      * groups under our own subtree are created before compiling. Paths
@@ -2369,13 +2368,12 @@ static void apply_rules(struct daemon *d)
         }
     }
 
-    if (mw_rules_compile_nft(&d->rules, compiled, sizeof compiled, &used) !=
-        MW_OK) {
+    if (mw_rules_compile_fw(&d->rules, &fw_rules) != MW_OK) {
         log_line(d, MW_LOG_ERROR, "rules: cannot compile user rules");
         return;
     }
     if (d->ks_enabled && d->ksctl.fw) {
-        mw_err rc = mw_ksctl_set_user_rules(&d->ksctl, compiled);
+        mw_err rc = mw_ksctl_set_user_rules(&d->ksctl, &fw_rules);
         ks_sync_cleared(d);
 
         if (rc != MW_OK)

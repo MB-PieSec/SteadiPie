@@ -45,51 +45,6 @@ static int hostname_ok(const char *s, int allow_wild)
     }
 }
 
-/* Relative cgroup v2 path: components of [A-Za-z0-9_.:-], no leading or
- * trailing '/', no empty, "." or ".." component. */
-static int cgroup_ok(const char *s)
-{
-    size_t i = 0;
-
-    if (!s[0] || s[0] == '/')
-        return 0;
-    while (s[i]) {
-        size_t start = i;
-        size_t len;
-
-        while (s[i] && s[i] != '/') {
-            char c = s[i];
-
-            if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-                  (c >= '0' && c <= '9') || c == '_' || c == '-' ||
-                  c == '.' || c == ':'))
-                return 0;
-            i++;
-        }
-        len = i - start;
-        if (len == 0 || (len == 1 && s[start] == '.') ||
-            (len == 2 && s[start] == '.' && s[start + 1] == '.'))
-            return 0;
-        if (s[i] == '/') {
-            i++;
-            if (!s[i])
-                return 0;
-        }
-    }
-    return 1;
-}
-
-static size_t cgroup_level(const char *path)
-{
-    size_t level = 1;
-
-    for (; *path; path++) {
-        if (*path == '/')
-            level++;
-    }
-    return level;
-}
-
 static int match_index(mw_rule_match match)
 {
     return match >= MW_RULE_SITE && match <= MW_RULE_CGROUP;
@@ -151,7 +106,7 @@ static mw_err set_pattern(mw_rule *r, const char *src, size_t len)
         if (!hostname_ok(r->pattern, r->match == MW_RULE_DOMAIN))
             return MW_ERR_INVALID;
     } else if (r->match == MW_RULE_CGROUP) {
-        if (!cgroup_ok(r->pattern))
+        if (!mw_fw_cgroup_path_valid(r->pattern))
             return MW_ERR_INVALID;
     }
     return MW_OK;
@@ -358,39 +313,63 @@ mw_err mw_rules_save(const char *path, const mw_rule_set *set)
     return mw_atomic_write(path, text, len);
 }
 
+mw_err mw_rules_compile_fw(const mw_rule_set *set, mw_fw_user_rules *out)
+{
+    size_t i;
+
+    if (!set || !out)
+        return MW_ERR_INVALID;
+    if (set->count > MW_RULE_MAX)
+        return MW_ERR_RANGE;
+    memset(out, 0, sizeof *out);
+    for (i = 0; i < set->count; i++) {
+        const mw_rule *r = &set->items[i];
+        mw_fw_user_rule *dst;
+
+        if (rule_check(r) != MW_OK)
+            return MW_ERR_INVALID;
+        if (r->match != MW_RULE_CGROUP ||
+            (r->action != MW_RULE_BLOCK && r->action != MW_RULE_DIRECT))
+            continue; /* profile/ip need the launcher or the resolver */
+        if (out->count >= MW_FW_MAX_USER_RULES)
+            return MW_ERR_RANGE;
+        dst = &out->items[out->count++];
+        dst->direct = r->action == MW_RULE_DIRECT;
+        (void)snprintf(dst->cgroup, sizeof dst->cgroup, "%s", r->pattern);
+    }
+    return mw_fw_user_rules_valid(out) ? MW_OK : MW_ERR_INVALID;
+}
+
 mw_err mw_rules_compile_nft(const mw_rule_set *set, char *out, size_t cap,
                             size_t *used)
 {
+    mw_fw_user_rules rules;
+    mw_err rc;
     size_t i;
     size_t off = 0;
 
     if (!set || !out || cap == 0)
         return MW_ERR_INVALID;
-    if (set->count > MW_RULE_MAX)
-        return MW_ERR_RANGE;
+    rc = mw_rules_compile_fw(set, &rules);
+    if (rc != MW_OK)
+        return rc;
     out[0] = '\0';
 
-    for (i = 0; i < set->count; i++) {
-        const mw_rule *r = &set->items[i];
+    for (i = 0; i < rules.count; i++) {
+        const mw_fw_user_rule *r = &rules.items[i];
         int n;
 
-        if (rule_check(r) != MW_OK)
-            return MW_ERR_INVALID;
-        if (r->match != MW_RULE_CGROUP)
-            continue; /* nftables matches no hostname or executable */
-        if (r->action == MW_RULE_BLOCK) {
-            n = snprintf(out + off, cap - off,
-                         "        socket cgroupv2 level %zu \"%s\" drop\n",
-                         cgroup_level(r->pattern), r->pattern);
-        } else if (r->action == MW_RULE_DIRECT) {
+        if (r->direct) {
             /* Direct cgroup rules bypass the tunnel restriction for IPv4;
              * IPv6 must stay dropped outside the tunnel (F15). */
             n = snprintf(out + off, cap - off,
                          "        meta nfproto ipv4 socket cgroupv2 level %zu "
                          "\"%s\" accept\n",
-                         cgroup_level(r->pattern), r->pattern);
+                         mw_fw_cgroup_level(r->cgroup), r->cgroup);
         } else {
-            continue; /* profile/ip need the launcher or the resolver */
+            n = snprintf(out + off, cap - off,
+                         "        socket cgroupv2 level %zu \"%s\" drop\n",
+                         mw_fw_cgroup_level(r->cgroup), r->cgroup);
         }
         if (n < 0 || (size_t)n >= cap - off)
             return MW_ERR_RANGE;

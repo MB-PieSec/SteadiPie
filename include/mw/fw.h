@@ -2,6 +2,7 @@
 #define MW_FW_H
 
 #include <mw/err.h>
+#include <mw/fw_policy.h>
 #include <stddef.h>
 
 /* Runtime-dir marker written by steadipiectl disarm before it clears the
@@ -48,5 +49,18 @@ mw_err mw_fw_is_armed(const mw_fw_backend *fw, int *armed);
  * failure, output too large for cap) are returned as errors and must not be
  * treated as an empty/absent ruleset. */
 mw_err mw_fw_read_live(const mw_fw_backend *fw, char *out, size_t cap);
+
+/* Applies a backend-neutral policy atomically. armed == 0 installs the
+ * fail-closed blocked form; armed == 1 installs the persistent armed baseline
+ * with user_rules embedded in order (NULL means no user rules). The backend
+ * validates and compiles the policy into its native ruleset; invalid policy
+ * arguments fail without touching installed rules. */
+mw_err mw_fw_apply_policy(mw_fw_backend *fw, const mw_fw_policy *policy,
+                          int armed, const mw_fw_user_rules *user_rules);
+
+/* Reads and parses the backend's live ruleset into backend-neutral facts.
+ * Returns MW_ERR_UNSUPPORTED when the backend has no live-fact reader (a
+ * text capture alone is not enough). Read-only. */
+mw_err mw_fw_read_live_facts(const mw_fw_backend *fw, mw_fw_live *out);
 
 #endif /* MW_FW_H */

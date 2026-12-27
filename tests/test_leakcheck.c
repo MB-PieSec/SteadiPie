@@ -226,7 +226,7 @@ int main(void)
 
     /* Drill: IPv4, IPv6, missing expectation, and a broken family. */
     {
-        mw_nft_config cfg;
+        mw_fw_policy cfg;
         mw_public_ip expected;
         mw_leak_check drill;
 
@@ -258,9 +258,9 @@ int main(void)
          * throwaway controller has no live route data, so the drill models
          * pins as the explicit policy-routed allowlist. */
         cfg.pin_count = 2;
-        MW_CHECK(mw_nft_pin_parse("198.51.100.9:51820", &cfg.pins[0]) ==
+        MW_CHECK(mw_fw_pin_parse("198.51.100.9:51820", &cfg.pins[0]) ==
                  MW_OK);
-        MW_CHECK(mw_nft_pin_parse("[2001:db8::9]:51820", &cfg.pins[1]) ==
+        MW_CHECK(mw_fw_pin_parse("[2001:db8::9]:51820", &cfg.pins[1]) ==
                  MW_OK);
         expected.family = MW_IP_V4;
         (void)snprintf(expected.address, sizeof expected.address,
@@ -275,7 +275,7 @@ int main(void)
         expected.family = MW_IP_V4;
         (void)snprintf(expected.address, sizeof expected.address,
                        "203.0.113.9");
-        cfg.pin_count = MW_NFT_MAX_PINS + 1;
+        cfg.pin_count = MW_FW_MAX_PINS + 1;
         mw_leakcheck_drill(&cfg, &expected, &drill);
         MW_CHECK(drill.status == MW_LEAK_FAIL);
         cfg.pin_count = 0;

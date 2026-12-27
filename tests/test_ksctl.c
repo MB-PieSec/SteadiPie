@@ -1,6 +1,8 @@
 #include "mw_test.h"
 #include <mw/ksctl.h>
+#include <mw/nft_rules.h>
 #include "../src/fw/fw_internal.h"
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -21,6 +23,27 @@ static mw_nft_config config(void)
     MW_CHECK(mw_nft_pin_parse("203.0.113.9:51820", &cfg.pins[0]) == MW_OK);
     cfg.pin_count = 1;
     return cfg;
+}
+
+static mw_fw_user_rules rules_with(const char *cgroup, int direct)
+{
+    mw_fw_user_rules rules;
+
+    memset(&rules, 0, sizeof rules);
+    if (cgroup) {
+        rules.count = 1;
+        rules.items[0].direct = direct;
+        (void)snprintf(rules.items[0].cgroup, sizeof rules.items[0].cgroup,
+                       "%s", cgroup);
+    }
+    return rules;
+}
+
+static mw_err set_rule(mw_ksctl *c, const char *cgroup, int direct)
+{
+    mw_fw_user_rules rules = rules_with(cgroup, direct);
+
+    return mw_ksctl_set_user_rules(c, &rules);
 }
 
 /* BUG-139 Fix-X: config()'s one pin is 203.0.113.9:51820. Every pre-existing
@@ -136,8 +159,31 @@ static mw_err rec_read_live(const void *ctx, char *out, size_t cap)
     return MW_OK;
 }
 
+static mw_err rec_apply_policy(void *ctx, const mw_fw_policy *cfg,
+                               int armed,
+                               const mw_fw_user_rules *rules)
+{
+    char text[MW_RULE_TEXT_MAX];
+    mw_err rc = mw_nft_compile_policy(cfg, armed, rules, text, sizeof text);
+
+    if (rc != MW_OK)
+        return rc;
+    return rec_apply(ctx, text);
+}
+
+static mw_err rec_live_facts(const void *ctx, mw_fw_live *out)
+{
+    char buf[REC_MAX];
+    mw_err rc = rec_read_live(ctx, buf, sizeof buf);
+
+    if (rc != MW_OK)
+        return rc;
+    return mw_nft_parse_live(buf, out);
+}
+
 static const mw_fw_ops rec_ops = {
-    "record", rec_apply, rec_clear, rec_armed, rec_read_live, rec_destroy
+    "record", rec_apply, rec_clear, rec_armed, rec_read_live,
+    rec_apply_policy, rec_live_facts, rec_destroy
 };
 
 /* Build a disabled-controller failed-re-enable state: stale state kind 0..2
@@ -163,10 +209,7 @@ static void make_disabled_pending_clear(mw_ksctl *ctl, mw_fw_backend *fwrec,
     } else if (kind == 2) {
         MW_CHECK(mw_ksctl_observe(ctl, expected, 11, &obs) == MW_OK);
         MW_CHECK(mw_ksctl_state(ctl) == MW_KS_ARMED_OK);
-        MW_CHECK(mw_ksctl_set_user_rules(
-                     ctl,
-                     "        socket cgroupv2 level 2 \"a/b\" drop\n") ==
-                 MW_OK);
+        MW_CHECK(set_rule(ctl, "a/b", 0) == MW_OK);
     } else if (kind == 3) {
         MW_CHECK(mw_ksctl_observe(ctl, expected, 11, &obs) == MW_OK);
         MW_CHECK(mw_ksctl_panic(ctl, 12, &obs) == MW_OK);
@@ -370,13 +413,15 @@ int main(void)
     MW_CHECK(mw_fw_open("mock", &fw5) == MW_OK);
     MW_CHECK(mw_ksctl_init(&ctl, fw5, &cfg, &expected, 0) == MW_OK);
     gw_match_pin(&ctl);
-    MW_CHECK(mw_ksctl_set_user_rules(NULL, "x") == MW_ERR_INVALID);
+    {
+        mw_fw_user_rules one = rules_with("a/b", 0);
+
+        MW_CHECK(mw_ksctl_set_user_rules(NULL, &one) == MW_ERR_INVALID);
+    }
     MW_CHECK(mw_ksctl_set_user_rules(&ctl, NULL) == MW_ERR_INVALID);
     MW_CHECK(mw_ksctl_rules_applied(NULL) == 0);
     /* INIT: stored, not applied (the blocked ruleset is what runs). */
-    MW_CHECK(mw_ksctl_set_user_rules(
-                 &ctl,
-                 "        socket cgroupv2 level 2 \"a/b\" drop\n") == MW_OK);
+    MW_CHECK(set_rule(&ctl, "a/b", 0) == MW_OK);
     MW_CHECK(mw_ksctl_rules_applied(&ctl) == 0);
     MW_CHECK(mw_ksctl_applied(&ctl) == 1);
     /* Arm with the expected IP: user rules go in. */
@@ -385,13 +430,11 @@ int main(void)
     MW_CHECK(mw_ksctl_rules_applied(&ctl) == 1);
     MW_CHECK(mw_ksctl_applied(&ctl) == 0);
     /* Clearing rules while armed re-renders the armed baseline atomically. */
-    MW_CHECK(mw_ksctl_set_user_rules(&ctl, "") == MW_OK);
+    MW_CHECK(set_rule(&ctl, NULL, 0) == MW_OK);
     MW_CHECK(mw_ksctl_rules_applied(&ctl) == 1);
     MW_CHECK(mw_ksctl_applied(&ctl) == 0);
     MW_CHECK(fw_armed(fw5) == 1);
-    MW_CHECK(mw_ksctl_set_user_rules(
-                 &ctl,
-                 "        socket cgroupv2 level 2 \"a/b\" accept\n") == MW_OK);
+    MW_CHECK(set_rule(&ctl, "a/b", 1) == MW_OK);
     MW_CHECK(mw_ksctl_rules_applied(&ctl) == 1);
     /* IP change: the full block wins and the user table is gone. */
     MW_CHECK(mw_ksctl_observe(&ctl, &other, 701, &r) == MW_OK);
@@ -399,16 +442,14 @@ int main(void)
     MW_CHECK(mw_ksctl_applied(&ctl) == 1);
     MW_CHECK(mw_ksctl_rules_applied(&ctl) == 0);
     /* Updating rules while blocked must not punch through. */
-    MW_CHECK(mw_ksctl_set_user_rules(&ctl, "") == MW_OK);
+    MW_CHECK(set_rule(&ctl, NULL, 0) == MW_OK);
     MW_CHECK(mw_ksctl_applied(&ctl) == 1);
     MW_CHECK(mw_ksctl_resume(&ctl, 702, &r) == MW_OK);
     MW_CHECK(r.to == MW_KS_ARMED_OK);
     MW_CHECK(mw_ksctl_rules_applied(&ctl) == 1); /* armed baseline */
     MW_CHECK(mw_ksctl_applied(&ctl) == 0);
     MW_CHECK(fw_armed(fw5) == 1);
-    MW_CHECK(mw_ksctl_set_user_rules(
-                 &ctl,
-                 "        socket cgroupv2 level 2 \"a/b\" drop\n") == MW_OK);
+    MW_CHECK(set_rule(&ctl, "a/b", 0) == MW_OK);
     MW_CHECK(mw_ksctl_rules_applied(&ctl) == 1);
     /* Pause clears the table; expiry to ARMED_OK reinstalls. */
     MW_CHECK(mw_ksctl_pause(&ctl, 30, 703, &r) == MW_OK);
@@ -430,10 +471,8 @@ int main(void)
         mw_fw_backend fwrec;
         mw_nft_config rc = config();
         mw_ksctl uctl = {0};
-        const char *rules_a =
-            "        socket cgroupv2 level 2 \"a/old\" drop\n";
-        const char *rules_b =
-            "        socket cgroupv2 level 2 \"b/new\" drop\n";
+        mw_fw_user_rules rules_a = rules_with("a/old", 0);
+        mw_fw_user_rules rules_b = rules_with("b/new", 0);
 
         fwrec.ops = &rec_ops;
         fwrec.ctx = &rec;
@@ -445,20 +484,20 @@ int main(void)
         gw_match_pin(&uctl);
         MW_CHECK(mw_ksctl_observe(&uctl, &expected, 10, &r) == MW_OK &&
                  r.to == MW_KS_ARMED_OK);
-        MW_CHECK(mw_ksctl_set_user_rules(&uctl, rules_a) == MW_OK);
+        MW_CHECK(mw_ksctl_set_user_rules(&uctl, &rules_a) == MW_OK);
         MW_CHECK(mw_ksctl_rules_applied(&uctl) == 1);
         rec.fail_applies = 1;
-        MW_CHECK(mw_ksctl_set_user_rules(&uctl, rules_b) == MW_ERR_IO);
+        MW_CHECK(mw_ksctl_set_user_rules(&uctl, &rules_b) == MW_ERR_IO);
         MW_CHECK(mw_ksctl_rules_applied(&uctl) == 1);
         MW_CHECK(mw_ksctl_applied(&uctl) == 0);
-        MW_CHECK_STR(uctl.rules, rules_a);
+        MW_CHECK(mw_fw_user_rules_equal(&uctl.rules, &rules_a));
         MW_CHECK(strstr(rec.last, "a/old") != NULL);
         MW_CHECK(strstr(rec.last, "b/new") == NULL);
         rec.fail_applies = 0;
-        MW_CHECK(mw_ksctl_set_user_rules(&uctl, "") == MW_OK);
+        MW_CHECK(set_rule(&uctl, NULL, 0) == MW_OK);
         MW_CHECK(mw_ksctl_rules_applied(&uctl) == 1);
         MW_CHECK(mw_ksctl_applied(&uctl) == 0);
-        MW_CHECK(uctl.rules[0] == '\0');
+        MW_CHECK(uctl.rules.count == 0);
         MW_CHECK(strstr(rec.last, "armed-baseline") != NULL);
         MW_CHECK(strstr(rec.last, "a/old") == NULL);
         MW_CHECK(fw_armed(&fwrec) == 1);
@@ -472,9 +511,9 @@ int main(void)
         MW_CHECK(mw_ksctl_observe(&uctl, &expected, 10, &r) == MW_OK &&
                  r.to == MW_KS_ARMED_OK);
         rec.fail_applies = 1;
-        MW_CHECK(mw_ksctl_set_user_rules(&uctl, rules_a) == MW_ERR_IO);
+        MW_CHECK(mw_ksctl_set_user_rules(&uctl, &rules_a) == MW_ERR_IO);
         MW_CHECK(mw_ksctl_rules_applied(&uctl) == 1);
-        MW_CHECK(uctl.rules[0] == '\0');
+        MW_CHECK(uctl.rules.count == 0);
         MW_CHECK(strstr(rec.last, "armed-baseline") != NULL);
         MW_CHECK(strstr(rec.last, "a/old") == NULL);
         MW_CHECK(fw_armed(&fwrec) == 1);
@@ -487,15 +526,15 @@ int main(void)
         gw_match_pin(&uctl);
         MW_CHECK(mw_ksctl_observe(&uctl, &expected, 11, &r) == MW_OK &&
                  r.to == MW_KS_ARMED_OK);
-        MW_CHECK(mw_ksctl_set_user_rules(&uctl, rules_a) == MW_OK);
+        MW_CHECK(mw_ksctl_set_user_rules(&uctl, &rules_a) == MW_OK);
         rec.fail_applies = 1;
-        MW_CHECK(mw_ksctl_set_user_rules(&uctl, "") == MW_ERR_IO);
+        MW_CHECK(set_rule(&uctl, NULL, 0) == MW_ERR_IO);
         MW_CHECK(mw_ksctl_rules_applied(&uctl) == 1);
         MW_CHECK(mw_ksctl_applied(&uctl) == 0);
-        MW_CHECK_STR(uctl.rules, rules_a);
+        MW_CHECK(mw_fw_user_rules_equal(&uctl.rules, &rules_a));
         MW_CHECK(strstr(rec.last, "a/old") != NULL);
         rec.fail_applies = 0;
-        MW_CHECK(mw_ksctl_set_user_rules(&uctl, "") == MW_OK);
+        MW_CHECK(set_rule(&uctl, NULL, 0) == MW_OK);
         MW_CHECK(mw_ksctl_rules_applied(&uctl) == 1);
         MW_CHECK(strstr(rec.last, "armed-baseline") != NULL);
         MW_CHECK(strstr(rec.last, "a/old") == NULL);
@@ -508,16 +547,16 @@ int main(void)
         gw_match_pin(&uctl);
         MW_CHECK(mw_ksctl_observe(&uctl, &expected, 12, &r) == MW_OK &&
                  r.to == MW_KS_ARMED_OK);
-        MW_CHECK(mw_ksctl_set_user_rules(&uctl, rules_a) == MW_OK);
+        MW_CHECK(mw_ksctl_set_user_rules(&uctl, &rules_a) == MW_OK);
         rec.fail_applies = 1;
-        MW_CHECK(mw_ksctl_set_user_rules(&uctl, rules_b) == MW_ERR_IO);
-        MW_CHECK_STR(uctl.rules, rules_a);
+        MW_CHECK(mw_ksctl_set_user_rules(&uctl, &rules_b) == MW_ERR_IO);
+        MW_CHECK(mw_fw_user_rules_equal(&uctl.rules, &rules_a));
         MW_CHECK(strstr(rec.last, "a/old") != NULL);
         MW_CHECK(strstr(rec.last, "b/new") == NULL);
         rec.fail_applies = 0;
-        MW_CHECK(mw_ksctl_set_user_rules(&uctl, rules_b) == MW_OK);
+        MW_CHECK(mw_ksctl_set_user_rules(&uctl, &rules_b) == MW_OK);
         MW_CHECK(mw_ksctl_rules_applied(&uctl) == 1);
-        MW_CHECK_STR(uctl.rules, rules_b);
+        MW_CHECK(mw_fw_user_rules_equal(&uctl.rules, &rules_b));
         MW_CHECK(strstr(rec.last, "b/new") != NULL);
 
         /* Double apply failure keeps explicit USER_RULES pending target;
@@ -528,15 +567,15 @@ int main(void)
         gw_match_pin(&uctl);
         MW_CHECK(mw_ksctl_observe(&uctl, &expected, 13, &r) == MW_OK &&
                  r.to == MW_KS_ARMED_OK);
-        MW_CHECK(mw_ksctl_set_user_rules(&uctl, rules_a) == MW_OK);
+        MW_CHECK(mw_ksctl_set_user_rules(&uctl, &rules_a) == MW_OK);
         rec.fail_applies = 2;
-        MW_CHECK(mw_ksctl_set_user_rules(&uctl, "") == MW_ERR_IO);
+        MW_CHECK(set_rule(&uctl, NULL, 0) == MW_ERR_IO);
         MW_CHECK(mw_ksctl_state(&uctl) == MW_KS_ARMED_OK);
         MW_CHECK(uctl.resync_pending == 1);
         MW_CHECK(uctl.resync_target == MW_KS_RESYNC_USER_RULES);
         MW_CHECK(mw_ksctl_applied(&uctl) == 0);
         MW_CHECK(mw_ksctl_rules_applied(&uctl) == 0);
-        MW_CHECK_STR(uctl.rules, rules_a);
+        MW_CHECK(mw_fw_user_rules_equal(&uctl.rules, &rules_a));
         rec.fail_applies = 0;
         MW_CHECK(mw_ksctl_retry_sync(&uctl) == MW_OK);
         MW_CHECK(uctl.resync_pending == 0);
@@ -649,9 +688,7 @@ int main(void)
         MW_CHECK(strstr(rec.last, "udp dport 53 drop") == NULL);
 
         /* Armed user-rules snapshot is explicitly reapplied on failure. */
-        MW_CHECK(mw_ksctl_set_user_rules(
-                     &ctl,
-                     "        socket cgroupv2 level 2 \"a/b\" drop\n") == MW_OK);
+        MW_CHECK(set_rule(&ctl, "a/b", 0) == MW_OK);
         MW_CHECK(mw_ksctl_rules_applied(&ctl) == 1);
         {
             int applies_before = rec.applies;
@@ -704,7 +741,7 @@ int main(void)
         MW_CHECK(strstr(rec2.last, "armed-baseline") != NULL);
         MW_CHECK(mw_ksctl_rules_applied(&ctl2) == 1);
         MW_CHECK(mw_ksctl_applied(&ctl2) == 0);
-        MW_CHECK(mw_ksctl_set_user_rules(&ctl2, "") == MW_OK);
+        MW_CHECK(set_rule(&ctl2, NULL, 0) == MW_OK);
         MW_CHECK(rec2.clears == 1);
         MW_CHECK(mw_ksctl_rules_applied(&ctl2) == 1);
         MW_CHECK(strstr(rec2.last, "armed-baseline") != NULL);
@@ -768,9 +805,7 @@ int main(void)
         gw_match_pin(&ctl4);
         MW_CHECK(mw_ksctl_observe(&ctl4, &expected, 950, &r) == MW_OK);
         MW_CHECK(mw_ksctl_state(&ctl4) == MW_KS_ARMED_OK);
-        MW_CHECK(mw_ksctl_set_user_rules(
-                     &ctl4,
-                     "        socket cgroupv2 level 2 \"a/b\" drop\n") == MW_OK);
+        MW_CHECK(set_rule(&ctl4, "a/b", 0) == MW_OK);
         MW_CHECK(mw_ksctl_rules_applied(&ctl4) == 1);
         MW_CHECK(strstr(rec4.last, "socket cgroupv2") != NULL);
         rc4.dns_takeover = 1;
@@ -816,10 +851,7 @@ int main(void)
         gw_match_pin(&ctl);
         MW_CHECK(mw_ksctl_observe(&ctl, &expected, 100, &obs) == MW_OK &&
                  obs.to == MW_KS_ARMED_OK);
-        MW_CHECK(mw_ksctl_set_user_rules(
-                     &ctl,
-                     "        socket cgroupv2 level 2 \"a/b\" drop\n") ==
-                 MW_OK);
+        MW_CHECK(set_rule(&ctl, "a/b", 0) == MW_OK);
         rc.dns_takeover = 1;
         rec.fail_applies = 2;
         MW_CHECK(mw_ksctl_set_config(&ctl, &rc) == MW_ERR_IO);
@@ -859,10 +891,7 @@ int main(void)
         gw_match_pin(&ctl);
         MW_CHECK(mw_ksctl_observe(&ctl, &expected, 100, &obs) == MW_OK &&
                  obs.to == MW_KS_ARMED_OK);
-        MW_CHECK(mw_ksctl_set_user_rules(
-                     &ctl,
-                     "        socket cgroupv2 level 2 \"a/b\" drop\n") ==
-                 MW_OK);
+        MW_CHECK(set_rule(&ctl, "a/b", 0) == MW_OK);
         rc.dns_takeover = 1;
         rec.fail_applies = 2;
         MW_CHECK(mw_ksctl_set_config(&ctl, &rc) == MW_ERR_IO);
@@ -1075,10 +1104,7 @@ int main(void)
         {
             int applies_before;
 
-            MW_CHECK(mw_ksctl_set_user_rules(
-                         &ctl5,
-                         "        socket cgroupv2 level 2 \"a/b\" drop\n") ==
-                     MW_OK);
+            MW_CHECK(set_rule(&ctl5, "a/b", 0) == MW_OK);
             MW_CHECK(mw_ksctl_rules_applied(&ctl5) == 1);
             memcpy(rules_snapshot, rec.last, sizeof rules_snapshot);
             applies_before = rec.applies;
@@ -1356,10 +1382,7 @@ int main(void)
             } else if (kind == 2) {
                 MW_CHECK(mw_ksctl_observe(&ctl, &expected, 11, &r) == MW_OK);
                 MW_CHECK(mw_ksctl_state(&ctl) == MW_KS_ARMED_OK);
-                MW_CHECK(mw_ksctl_set_user_rules(
-                             &ctl,
-                             "        socket cgroupv2 level 2 \"a/b\" drop\n") ==
-                         MW_OK);
+                MW_CHECK(set_rule(&ctl, "a/b", 0) == MW_OK);
             }
             /* Simulate a successful disable: backend cleared, flags zeroed. */
             MW_CHECK(mw_fw_clear(&fwrec) == MW_OK);
@@ -1493,7 +1516,7 @@ int main(void)
 
         /* set_user_rules on stale ARMED must clear, not apply user rules. */
         make_disabled_pending_clear(&ctl, &fwrec, &rec, &rc, &expected, 2);
-        MW_CHECK(mw_ksctl_set_user_rules(&ctl, "") == MW_OK);
+        MW_CHECK(set_rule(&ctl, NULL, 0) == MW_OK);
         MW_CHECK(ctl.resync_pending == 0);
         MW_CHECK(ctl.resync_target == MW_KS_RESYNC_NONE);
         MW_CHECK(mw_ksctl_applied(&ctl) == 0);
@@ -1502,10 +1525,7 @@ int main(void)
 
         make_disabled_pending_clear(&ctl, &fwrec, &rec, &rc, &expected, 2);
         rec.fail_clears = 2;
-        MW_CHECK(mw_ksctl_set_user_rules(
-                     &ctl,
-                     "        socket cgroupv2 level 2 \"a/b\" drop\n") ==
-                 MW_ERR_IO);
+        MW_CHECK(set_rule(&ctl, "a/b", 0) == MW_ERR_IO);
         MW_CHECK(ctl.resync_pending == 1);
         MW_CHECK(ctl.resync_target == MW_KS_RESYNC_CLEAR);
         rec.fail_clears = 0;
@@ -1574,7 +1594,7 @@ int main(void)
         ctl.resync_target = MW_KS_RESYNC_USER_RULES;
         ctl.applied = 0;
         ctl.rules_applied = 1;
-        ctl.rules[0] = '\0';
+        ctl.rules.count = 0;
         applies_before = rec.applies;
         clears_before = rec.clears;
         MW_CHECK(mw_ksctl_retry_sync(&ctl) == MW_OK);
@@ -1633,10 +1653,7 @@ int main(void)
         gw_match_pin(&ctl);
         MW_CHECK(mw_ksctl_observe(&ctl, &expected_old, 80, &obs) == MW_OK &&
                  obs.to == MW_KS_ARMED_OK);
-        MW_CHECK(mw_ksctl_set_user_rules(
-                     &ctl,
-                     "        socket cgroupv2 level 2 \"a/b\" drop\n") ==
-                 MW_OK);
+        MW_CHECK(set_rule(&ctl, "a/b", 0) == MW_OK);
         obs.from = MW_KS_PAUSED_BY_USER;
         obs.to = MW_KS_PAUSED_BY_USER;
         obs.changed = 7;
@@ -1657,7 +1674,7 @@ int main(void)
         MW_CHECK(mw_ksctl_applied(&ctl) == 0);
         MW_CHECK(mw_ksctl_rules_applied(&ctl) == 1);
         MW_CHECK(strstr(rec.last, "socket cgroupv2") != NULL);
-        MW_CHECK(ctl.rules[0] != '\0');
+        MW_CHECK(ctl.rules.count != 0);
         MW_CHECK(obs.from == MW_KS_ARMED_OK && obs.to == MW_KS_ARMED_OK &&
                  obs.changed == 0);
         rec.ok_applies = 0;
@@ -2335,7 +2352,11 @@ int main(void)
         mw_ks_result obs7;
         mw_nft_config cfg7;
         mw_public_ip expected7 = ip_of("203.0.113.9");
-        char compiled[256];
+        mw_fw_user_rules block7 = rules_with("test.slice/a.scope", 0);
+        mw_fw_user_rules direct7 = rules_with("test.slice/a.scope", 1);
+        const char *compiled_drop =
+            "        socket cgroupv2 level 2"
+            " \"test.slice/a.scope\" drop\n";
         char live_text[REC_MAX];
 
         memset(&ctl7, 0, sizeof ctl7);
@@ -2369,10 +2390,7 @@ int main(void)
          * armed baseline with it embedded, and the fake backend's
          * read_live() echoes back exactly what was applied by default -- an
          * independent read agreeing with itself. */
-        (void)snprintf(compiled, sizeof compiled,
-                       "        socket cgroupv2 level 2"
-                       " \"test.slice/a.scope\" drop\n");
-        MW_CHECK(mw_ksctl_set_user_rules(&ctl7, compiled) == MW_OK);
+        MW_CHECK(mw_ksctl_set_user_rules(&ctl7, &block7) == MW_OK);
         MW_CHECK(mw_ksctl_rules_applied(&ctl7) == 1);
         MW_CHECK(strcmp(mw_ksctl_app_rules_truth(&ctl7), "match") == 0);
         {
@@ -2397,10 +2415,7 @@ int main(void)
         rec7->live_override[0] = '\0';
 
         /* A direct rule round-trips the same way. */
-        (void)snprintf(compiled, sizeof compiled,
-                       "        meta nfproto ipv4 socket cgroupv2 level 2"
-                       " \"test.slice/a.scope\" accept\n");
-        MW_CHECK(mw_ksctl_set_user_rules(&ctl7, compiled) == MW_OK);
+        MW_CHECK(mw_ksctl_set_user_rules(&ctl7, &direct7) == MW_OK);
         MW_CHECK(strcmp(mw_ksctl_app_rules_truth(&ctl7), "match") == 0);
 
         /* A live read that cannot be confidently recognized as this
@@ -2423,7 +2438,7 @@ int main(void)
         /* Clearing user rules back to empty is NULL again (nothing
          * configured to check), even though the armed baseline stays
          * installed. */
-        MW_CHECK(mw_ksctl_set_user_rules(&ctl7, "") == MW_OK);
+        MW_CHECK(set_rule(&ctl7, NULL, 0) == MW_OK);
         MW_CHECK(mw_ksctl_rules_applied(&ctl7) == 1);
         MW_CHECK(mw_ksctl_app_rules_truth(&ctl7) == NULL);
 
@@ -2431,10 +2446,7 @@ int main(void)
          * tripped): the blocked ruleset never embeds cgroup statements by
          * design, so the live region being empty there is still "match",
          * not "mismatch", even though c->rules is non-empty. */
-        (void)snprintf(compiled, sizeof compiled,
-                       "        socket cgroupv2 level 2"
-                       " \"test.slice/a.scope\" drop\n");
-        MW_CHECK(mw_ksctl_set_user_rules(&ctl7, compiled) == MW_OK);
+        MW_CHECK(mw_ksctl_set_user_rules(&ctl7, &block7) == MW_OK);
         {
             mw_public_ip other_ip7 = ip_of("198.51.100.5");
 
@@ -2449,7 +2461,7 @@ int main(void)
          * over a "direct" rule, F8) and must still be reported, not waved
          * away as "match" just because the controller is logically
          * blocked. */
-        MW_CHECK(mw_nft_ruleset_armed(&cfg7, compiled, live_text,
+        MW_CHECK(mw_nft_ruleset_armed(&cfg7, compiled_drop, live_text,
                                       sizeof live_text) == MW_OK);
         memcpy(rec7->live_override, live_text, strlen(live_text) + 1);
         MW_CHECK(strcmp(mw_ksctl_app_rules_truth(&ctl7), "mismatch") == 0);
@@ -2467,8 +2479,7 @@ int main(void)
         mw_nft_config empty9;
         mw_public_ip exp9 = ip_of("198.51.100.7");
         mw_ks_result res9;
-        const char *rule_a =
-            "        socket cgroupv2 level 2 \"a/b\" drop\n";
+        mw_fw_user_rules rule_a = rules_with("a/b", 0);
 
         memset(&empty9, 0, sizeof empty9);
         MW_CHECK(mw_fw_open("mock", &fw9) == MW_OK);
@@ -2481,14 +2492,14 @@ int main(void)
          * sync must not reinstall the armed baseline. */
         MW_CHECK(mw_fw_clear(fw9) == MW_OK);
         MW_CHECK(fw_armed(fw9) == 0);
-        MW_CHECK(mw_ksctl_set_user_rules(&ctl9, "") == MW_OK);
+        MW_CHECK(set_rule(&ctl9, NULL, 0) == MW_OK);
         MW_CHECK(fw_armed(fw9) == 0);
 
         /* A real rule change still applies (and then unchanged repeats skip). */
-        MW_CHECK(mw_ksctl_set_user_rules(&ctl9, rule_a) == MW_OK);
+        MW_CHECK(mw_ksctl_set_user_rules(&ctl9, &rule_a) == MW_OK);
         MW_CHECK(fw_armed(fw9) == 1);
         MW_CHECK(mw_fw_clear(fw9) == MW_OK);
-        MW_CHECK(mw_ksctl_set_user_rules(&ctl9, rule_a) == MW_OK);
+        MW_CHECK(mw_ksctl_set_user_rules(&ctl9, &rule_a) == MW_OK);
         MW_CHECK(fw_armed(fw9) == 0);
         mw_fw_close(fw9);
     }

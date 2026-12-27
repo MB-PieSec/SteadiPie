@@ -59,3 +59,24 @@ mw_err mw_fw_read_live(const mw_fw_backend *fw, char *out, size_t cap)
         return MW_ERR_INVALID;
     return fw->ops->read_live(fw->ctx, out, cap);
 }
+
+mw_err mw_fw_apply_policy(mw_fw_backend *fw, const mw_fw_policy *policy,
+                          int armed, const mw_fw_user_rules *user_rules)
+{
+    if (!fw || !policy || (armed != 0 && armed != 1))
+        return MW_ERR_INVALID;
+    if (policy->pin_count > MW_FW_MAX_PINS ||
+        policy->exempt_count > MW_FW_MAX_EXEMPT)
+        return MW_ERR_RANGE;
+    if (user_rules && !mw_fw_user_rules_valid(user_rules))
+        return MW_ERR_INVALID;
+    return fw->ops->apply_policy(fw->ctx, policy, armed, user_rules);
+}
+
+mw_err mw_fw_read_live_facts(const mw_fw_backend *fw, mw_fw_live *out)
+{
+    if (!fw || !out)
+        return MW_ERR_INVALID;
+    memset(out, 0, sizeof *out);
+    return fw->ops->live_facts(fw->ctx, out);
+}

@@ -1,4 +1,5 @@
 #include "fw_internal.h"
+#include <mw/nft_rules.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -180,6 +181,36 @@ static mw_err mock_read_live(const void *ctx, char *out, size_t cap)
     return MW_OK;
 }
 
+/* The mock keeps its nft-text fixture behavior (state files and live
+ * overrides are consumed by existing daemon tests); only compilation and live
+ * parsing are delegated here, never to ksctl. */
+static mw_err mock_apply_policy(void *ctx, const mw_fw_policy *policy,
+                                int armed,
+                                const mw_fw_user_rules *user_rules)
+{
+    char text[MW_RULE_TEXT_MAX];
+    mw_err rc = mw_nft_compile_policy(policy, armed, user_rules, text,
+                                      sizeof text);
+
+    if (rc != MW_OK)
+        return rc;
+    return mock_apply(ctx, text);
+}
+
+static mw_err mock_live_facts(const void *ctx, mw_fw_live *out)
+{
+    char *buf = malloc(65536);
+    mw_err rc;
+
+    if (!buf)
+        return MW_ERR_NOMEM;
+    rc = mock_read_live(ctx, buf, 65536);
+    if (rc == MW_OK)
+        rc = mw_nft_parse_live(buf, out);
+    free(buf);
+    return rc;
+}
+
 static void mock_destroy(void *ctx)
 {
     struct mock_ctx *m = ctx;
@@ -195,6 +226,8 @@ static const mw_fw_ops mock_ops = {
     mock_clear,
     mock_armed,
     mock_read_live,
+    mock_apply_policy,
+    mock_live_facts,
     mock_destroy,
 };
 

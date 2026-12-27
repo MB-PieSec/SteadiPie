@@ -1,5 +1,10 @@
 #include <mw/ksctl.h>
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
 #include <arpa/inet.h>
+#endif
 #include <stdlib.h>
 #include <string.h>
 
@@ -158,7 +163,6 @@ static mw_ks_resync_target target_for_controller(const mw_ksctl *c)
 static mw_err apply_fw_target(mw_ksctl *c, mw_ks_resync_target target,
                               int force)
 {
-    char text[MW_RULE_TEXT_MAX];
     mw_err rc;
 
     if (!resync_target_valid(target))
@@ -168,10 +172,7 @@ static mw_err apply_fw_target(mw_ksctl *c, mw_ks_resync_target target,
     if (target == MW_KS_RESYNC_BLOCKED) {
         if (!force && c->applied)
             return MW_OK;
-        rc = mw_nft_ruleset(&c->cfg, text, sizeof text);
-        if (rc != MW_OK)
-            return rc;
-        rc = mw_fw_apply(c->fw, text);
+        rc = mw_fw_apply_policy(c->fw, &c->cfg, 0, NULL);
         if (rc != MW_OK)
             return rc;
         c->applied = 1;
@@ -185,10 +186,7 @@ static mw_err apply_fw_target(mw_ksctl *c, mw_ks_resync_target target,
     if (target == MW_KS_RESYNC_USER_RULES) {
         if (!force && c->rules_applied)
             return MW_OK;
-        rc = mw_nft_ruleset_armed(&c->cfg, c->rules, text, sizeof text);
-        if (rc != MW_OK)
-            return rc;
-        rc = mw_fw_apply(c->fw, text);
+        rc = mw_fw_apply_policy(c->fw, &c->cfg, 1, &c->rules);
         if (rc != MW_OK)
             return rc;
         c->rules_applied = 1;
@@ -237,15 +235,15 @@ static mw_err sync_fw(mw_ksctl *c, int transitioned)
 }
 
 static mw_err apply_backend_snapshot(mw_fw_backend *fw,
-                                     const mw_nft_config *cfg,
-                                     const char *rules, int applied,
+                                     const mw_fw_policy *cfg,
+                                     const mw_fw_user_rules *rules, int applied,
                                      int rules_applied);
 static void logical_snapshot_flags(const mw_ksctl *c, int *applied,
                                    int *rules_applied);
 static void rollback_snapshot(mw_ksctl *c, const mw_ksctl *old,
                               int old_applied, int old_rules);
 
-mw_err mw_ksctl_init(mw_ksctl *c, mw_fw_backend *fw, const mw_nft_config *cfg,
+mw_err mw_ksctl_init(mw_ksctl *c, mw_fw_backend *fw, const mw_fw_policy *cfg,
                      const mw_public_ip *expected, unsigned auto_resume_secs)
 {
     mw_ksctl old;
@@ -255,8 +253,8 @@ mw_err mw_ksctl_init(mw_ksctl *c, mw_fw_backend *fw, const mw_nft_config *cfg,
 
     if (!c || !fw || !cfg || !expected)
         return MW_ERR_INVALID;
-    if (cfg->pin_count > MW_NFT_MAX_PINS ||
-        cfg->exempt_count > MW_NFT_MAX_EXEMPT)
+    if (cfg->pin_count > MW_FW_MAX_PINS ||
+        cfg->exempt_count > MW_FW_MAX_EXEMPT)
         return MW_ERR_INVALID;
     /* An empty expected (zeroed family/address) is fail-closed startup with
      * no expected IP yet (BUG-152): INIT installs the blocking ruleset, but
@@ -323,7 +321,7 @@ static void restore_failed_transition(mw_ksctl *c, const mw_ksctl *old,
     *c = *old;
     if (!c->fw)
         return;
-    restore = apply_backend_snapshot(c->fw, &old->cfg, old->rules,
+    restore = apply_backend_snapshot(c->fw, &old->cfg, &old->rules,
                                      old_applied, old_rules);
     if (restore == MW_OK) {
         c->applied = old_applied;
@@ -536,35 +534,32 @@ mw_err mw_ksctl_expire_pause(mw_ksctl *c, unsigned long long now,
     return rc;
 }
 
-mw_err mw_ksctl_set_user_rules(mw_ksctl *c, const char *compiled)
+mw_err mw_ksctl_set_user_rules(mw_ksctl *c,
+                               const mw_fw_user_rules *rules)
 {
     mw_ksctl old;
     int old_applied;
     int old_rules;
     mw_err rc;
-    size_t len;
 
-    if (!c || !compiled)
+    if (!c || !rules || !mw_fw_user_rules_valid(rules))
         return MW_ERR_INVALID;
-    len = strlen(compiled);
-    if (len >= sizeof c->rules)
-        return MW_ERR_RANGE; /* keep the previous statements */
     /* Unchanged user rules need no sync: periodic IP checks call apply_rules
-     * with the same compiled text, and re-syncing there would overwrite an
+     * with the same compiled rules, and re-syncing there would overwrite an
      * emergency CLI disarm (BUG-159). A pending resync still retries. */
     if (!c->resync_pending && c->rules_applied &&
-        strcmp(c->rules, compiled) == 0)
+        mw_fw_user_rules_equal(&c->rules, rules))
         return MW_OK;
     old = *c;
     logical_snapshot_flags(c, &old_applied, &old_rules);
-    memcpy(c->rules, compiled, len + 1);
+    c->rules = *rules;
     /* Force the next sync_fw to re-render the armed baseline. Even clearing
      * rules back to empty changes what is rendered (baseline without cgroup
-     * statements), so always invalidate rules_applied. On failure roll back
-     * both the controller snapshot and backend ruleset (or set a pending
-     * restore target if that also fails). While blocked the blocked ruleset
-     * stays (applied is untouched, so no "direct" rule can leak through);
-     * while paused the table stays clear and statements wait for ARMED_OK. */
+     * rules), so always invalidate rules_applied. On failure roll back both
+     * the controller snapshot and backend ruleset (or set a pending restore
+     * target if that also fails). While blocked the blocked ruleset stays
+     * (applied is untouched, so no "direct" rule can leak through); while
+     * paused the table stays clear and rules wait for ARMED_OK. */
     c->rules_applied = 0;
     if (c->ks.state == MW_KS_ARMED_OK) {
         rc = sync_fw(c, 0);
@@ -583,27 +578,17 @@ mw_err mw_ksctl_set_user_rules(mw_ksctl *c, const char *compiled)
  * current state first, so (0, 0) means "no product table" only when that
  * logical state is actually empty. */
 static mw_err apply_backend_snapshot(mw_fw_backend *fw,
-                                     const mw_nft_config *cfg,
-                                     const char *rules, int applied,
+                                     const mw_fw_policy *cfg,
+                                     const mw_fw_user_rules *rules, int applied,
                                      int rules_applied)
 {
-    char text[MW_RULE_TEXT_MAX];
-    mw_err rc;
-
-    if (applied) {
-        rc = mw_nft_ruleset(cfg, text, sizeof text);
-        if (rc != MW_OK)
-            return rc;
-        return mw_fw_apply(fw, text);
-    }
+    if (applied)
+        return mw_fw_apply_policy(fw, cfg, 0, NULL);
     if (rules_applied) {
         /* The ARMED_OK baseline is always installed here too (BUG-140/141
          * fix): empty rules still render and apply the baseline, never a
          * clear, so a restore can never silently leave the table empty. */
-        rc = mw_nft_ruleset_armed(cfg, rules, text, sizeof text);
-        if (rc != MW_OK)
-            return rc;
-        return mw_fw_apply(fw, text);
+        return mw_fw_apply_policy(fw, cfg, 1, rules);
     }
     /* The old snapshot was "no product table" (PAUSED_BY_USER only). A
      * failed new apply may have mutated the backend, so explicitly clear our
@@ -636,7 +621,7 @@ static void rollback_snapshot(mw_ksctl *c, const mw_ksctl *old,
     *c = *old;
     if (!c->fw)
         return;
-    restore = apply_backend_snapshot(c->fw, &old->cfg, old->rules,
+    restore = apply_backend_snapshot(c->fw, &old->cfg, &old->rules,
                                      old_applied, old_rules);
     if (restore == MW_OK) {
         c->applied = old_applied;
@@ -649,16 +634,16 @@ static void rollback_snapshot(mw_ksctl *c, const mw_ksctl *old,
     }
 }
 
-mw_err mw_ksctl_set_config(mw_ksctl *c, const mw_nft_config *cfg)
+mw_err mw_ksctl_set_config(mw_ksctl *c, const mw_fw_policy *cfg)
 {
-    mw_nft_config old;
+    mw_fw_policy old;
     int old_applied;
     int old_rules;
     mw_err rc;
     mw_err restore;
 
-    if (!c || !cfg || cfg->pin_count > MW_NFT_MAX_PINS ||
-        cfg->exempt_count > MW_NFT_MAX_EXEMPT)
+    if (!c || !cfg || cfg->pin_count > MW_FW_MAX_PINS ||
+        cfg->exempt_count > MW_FW_MAX_EXEMPT)
         return MW_ERR_INVALID;
     old = c->cfg;
     logical_snapshot_flags(c, &old_applied, &old_rules);
@@ -671,7 +656,7 @@ mw_err mw_ksctl_set_config(mw_ksctl *c, const mw_nft_config *cfg)
      * snapshot explicitly. If even that fails, clear our applied flags so a
      * later sync retries instead of claiming unverified rules are installed. */
     c->cfg = old;
-    restore = apply_backend_snapshot(c->fw, &old, c->rules, old_applied,
+    restore = apply_backend_snapshot(c->fw, &old, &c->rules, old_applied,
                                      old_rules);
     if (restore == MW_OK) {
         c->applied = old_applied;
@@ -685,7 +670,7 @@ mw_err mw_ksctl_set_config(mw_ksctl *c, const mw_nft_config *cfg)
     return rc;
 }
 
-mw_err mw_ksctl_reconfigure(mw_ksctl *c, const mw_nft_config *cfg,
+mw_err mw_ksctl_reconfigure(mw_ksctl *c, const mw_fw_policy *cfg,
                             const mw_public_ip *expected,
                             unsigned auto_resume_secs)
 {
@@ -693,7 +678,7 @@ mw_err mw_ksctl_reconfigure(mw_ksctl *c, const mw_nft_config *cfg,
                                         NULL, 0, NULL);
 }
 
-mw_err mw_ksctl_reconfigure_observe(mw_ksctl *c, const mw_nft_config *cfg,
+mw_err mw_ksctl_reconfigure_observe(mw_ksctl *c, const mw_fw_policy *cfg,
                                     const mw_public_ip *expected,
                                     unsigned auto_resume_secs,
                                     const mw_public_ip *observed,
@@ -720,8 +705,8 @@ mw_err mw_ksctl_reconfigure_observe(mw_ksctl *c, const mw_nft_config *cfg,
     }
     if (!cfg || !expected || !c->fw)
         return MW_ERR_INVALID;
-    if (cfg->pin_count > MW_NFT_MAX_PINS ||
-        cfg->exempt_count > MW_NFT_MAX_EXEMPT)
+    if (cfg->pin_count > MW_FW_MAX_PINS ||
+        cfg->exempt_count > MW_FW_MAX_EXEMPT)
         return MW_ERR_INVALID;
     if (expected->address[0] == '\0' ||
         (expected->family != MW_IP_V4 && expected->family != MW_IP_V6))
@@ -803,10 +788,9 @@ int mw_ksctl_pin_blocked(const mw_ksctl *c)
 }
 
 /* D5d-2: exempt-interface sets compare as unordered sets, not ordered lists
- * -- mw_nft_parse_live()'s exempt_count/exempt[] come from a single oifname
- * set statement whose member order is not part of the contract either
- * renderer promises to preserve. */
-static int exempt_sets_equal(const mw_nft_config *cfg, const mw_nft_live *live)
+ * -- live backend facts come from an interface allowlist whose member order
+ * is not part of the contract either renderer promises to preserve. */
+static int exempt_sets_equal(const mw_fw_policy *cfg, const mw_fw_live *live)
 {
     size_t i, j;
 
@@ -838,7 +822,7 @@ static int exempt_sets_equal(const mw_nft_config *cfg, const mw_nft_live *live)
 }
 
 /* D5d-2: compare pin addresses canonically (a valid noncanonical IPv6 text
- * equals the canonical form live nft prints). */
+ * equals the canonical form the live backend prints). */
 static int truth_pin_addr_equal(const char *a, const char *b)
 {
     unsigned char x[16];
@@ -854,7 +838,7 @@ static int truth_pin_addr_equal(const char *a, const char *b)
 /* D5d-2: pin sets likewise compare as unordered sets (ignoring duplicate
  * config entries, since the parser dedups tcp+udp pairs for one pin), by
  * canonical address and exact port. */
-static int pin_sets_equal(const mw_nft_config *cfg, const mw_nft_live *live)
+static int pin_sets_equal(const mw_fw_policy *cfg, const mw_fw_live *live)
 {
     size_t i, j;
 
@@ -890,17 +874,12 @@ static int pin_sets_equal(const mw_nft_config *cfg, const mw_nft_live *live)
 }
 
 /* D5d-2/D5e-2: evaluate both live-ruleset truth checks from a single
- * backend read + parse. Ruleset facts and embedded cgroup statements come
- * from the same table capture, so status polling must not invoke nft twice. */
+ * backend read + parse. Ruleset facts and embedded cgroup rules come from
+ * the same live read, so status polling does not query the backend twice. */
 void mw_ksctl_rules_truth_pair(const mw_ksctl *c, const char **ruleset_truth,
                                const char **app_rules_truth)
 {
-    /* Matches fw_nft.c's own `nft -s list table` capture buffer sizing
-     * (BUG-133 precedent: a real table listing can be large with counters,
-     * many pins/exemptions, and user cgroup rules embedded). */
-    static const size_t cap = 65536;
-    char *buf;
-    mw_nft_live live;
+    mw_fw_live live;
     mw_err rc;
     int logical_applied, logical_rules, want_ruleset, want_app;
 
@@ -912,32 +891,12 @@ void mw_ksctl_rules_truth_pair(const mw_ksctl *c, const char **ruleset_truth,
         return;
     logical_snapshot_flags(c, &logical_applied, &logical_rules);
     want_ruleset = logical_applied || logical_rules;
-    want_app = c->rules[0] != '\0' && want_ruleset;
+    want_app = c->rules.count != 0 && want_ruleset;
     if (!want_ruleset && !want_app)
         return;
-    buf = malloc(cap);
-    if (!buf) {
-        if (want_ruleset && ruleset_truth)
-            *ruleset_truth = "unknown";
-        if (want_app && app_rules_truth)
-            *app_rules_truth = "unknown";
+    rc = mw_fw_read_live_facts(c->fw, &live);
+    if (rc == MW_ERR_UNSUPPORTED)
         return;
-    }
-    rc = mw_fw_read_live(c->fw, buf, cap);
-    if (rc == MW_ERR_UNSUPPORTED) {
-        free(buf);
-        return;
-    }
-    if (rc != MW_OK) {
-        free(buf);
-        if (want_ruleset && ruleset_truth)
-            *ruleset_truth = "unknown";
-        if (want_app && app_rules_truth)
-            *app_rules_truth = "unknown";
-        return;
-    }
-    rc = mw_nft_parse_live(buf, &live);
-    free(buf);
     if (rc != MW_OK || !live.parsed) {
         if (want_ruleset && ruleset_truth)
             *ruleset_truth = "unknown";
@@ -960,17 +919,20 @@ void mw_ksctl_rules_truth_pair(const mw_ksctl *c, const char **ruleset_truth,
             *ruleset_truth = "match";
     }
     if (app_rules_truth && want_app) {
-        /* The blocked ruleset never embeds user cgroup statements by design
-         * -- the kill switch must always override a "direct" rule (F8) --
-         * so while only the blocking ruleset is logically installed (not
-         * the armed baseline), the live embedded region is expected to be
-         * empty regardless of c->rules; a non-empty region there would
-         * itself be a real leak and must still be reported as a mismatch. */
+        /* The blocked ruleset never embeds user cgroup rules by design --
+         * the kill switch must always override a "direct" rule (F8) -- so
+         * while only the blocking ruleset is logically installed (not the
+         * armed baseline), the live list is expected to be empty regardless
+         * of c->rules; a non-empty list there would itself be a real leak
+         * and must still be reported as a mismatch. */
         if (!logical_rules)
-            *app_rules_truth = live.app_rules_len == 0 ? "match" : "mismatch";
+            *app_rules_truth = live.user_rules.count == 0 ? "match"
+                                                          : "mismatch";
         else
-            *app_rules_truth =
-                strcmp(live.app_rules, c->rules) == 0 ? "match" : "mismatch";
+            *app_rules_truth = mw_fw_user_rules_equal(&live.user_rules,
+                                                      &c->rules)
+                                   ? "match"
+                                   : "mismatch";
     }
 }
 

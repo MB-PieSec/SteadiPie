@@ -177,6 +177,7 @@ add_library(mw_common STATIC
     src/core/history.c
     src/core/tz.c
     src/fw/fw.c
+    src/fw/fw_policy.c
     src/fw/fw_mock.c
     src/fw/fw_nft.c
     src/fw/nft_rules.c
@@ -260,6 +261,7 @@ if(WIN32)
         src/common/win_proc.c
         src/common/ipc_auth.c
         src/win/service_runtime.c
+        src/fw/fw_policy.c
         src/core/profile.c
         src/core/rules.c
         src/core/apps.c
@@ -290,8 +292,10 @@ if(WIN32)
     add_library(mw_win_fw STATIC
         src/common/err.c
         src/fw/fw.c
+        src/fw/fw_policy.c
         src/fw/fw_mock.c
         src/fw/fw_wfp.c
+        src/fw/nft_rules.c
         src/fw/wfp_rules.c
     )
     target_include_directories(mw_win_fw PUBLIC

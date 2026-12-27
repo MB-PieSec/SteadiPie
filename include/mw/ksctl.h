@@ -3,11 +3,10 @@
 
 #include <mw/err.h>
 #include <mw/fw.h>
+#include <mw/fw_policy.h>
 #include <mw/gwmon.h>
 #include <mw/ipcheck.h>
 #include <mw/killswitch.h>
-#include <mw/nft_rules.h>
-#include <mw/rules.h>
 
 /* Glue between the kill-switch state machine (M3.3) and a firewall backend
  * (M3.1/M3.2). It turns each observed public IP into one event, keeps the
@@ -23,7 +22,7 @@ typedef enum mw_ks_resync_target {
 typedef struct mw_ksctl {
     mw_ks ks;
     mw_fw_backend *fw; /* not owned */
-    mw_nft_config cfg;
+    mw_fw_policy cfg;
     mw_public_ip expected;
     int applied;       /* 1 while our blocking ruleset is applied */
     int resync_pending; /* a prior restore failed; retry even in clear states */
@@ -32,12 +31,12 @@ typedef struct mw_ksctl {
      * controller retries CLEAR even with stale state); an actual state
      * transition replaces it. */
     mw_ks_resync_target resync_target;
-    /* User cgroup block/direct statements (from mw_rules_compile_nft),
-     * embedded in the persistent armed baseline while ARMED_OK. Empty means
-     * no user rules; the baseline is still installed. They never appear in
-     * the blocked ruleset, so a triggered kill switch always wins over a
-     * "direct" rule. */
-    char rules[MW_RULE_TEXT_MAX];
+    /* Backend-neutral user cgroup block/direct rules (from
+     * mw_rules_compile_fw), embedded by the backend in the persistent armed
+     * baseline while ARMED_OK. Empty means no user rules; the baseline is
+     * still installed. They never appear in the blocked ruleset, so a
+     * triggered kill switch always wins over a "direct" rule. */
+    mw_fw_user_rules rules;
     int rules_applied; /* 1 while the armed baseline is installed */
     /* Resolved default-route gateway for the active tunnel interface
      * (BUG-139 Fix-X, F18 pin-matching gap): updated by the caller once per
@@ -73,7 +72,7 @@ typedef struct mw_ksctl {
  * table, so failure explicitly clears the attempted backend; if that clear fails,
  * retained attempted cfg/expected/fw state keeps INIT with
  * resync_target=BLOCKED and resync_pending=1 for a fail-closed retry. */
-mw_err mw_ksctl_init(mw_ksctl *c, mw_fw_backend *fw, const mw_nft_config *cfg,
+mw_err mw_ksctl_init(mw_ksctl *c, mw_fw_backend *fw, const mw_fw_policy *cfg,
                      const mw_public_ip *expected, unsigned auto_resume_secs);
 
 /* Live-updates an already-enabled controller without reinitializing its
@@ -81,7 +80,7 @@ mw_err mw_ksctl_init(mw_ksctl *c, mw_fw_backend *fw, const mw_nft_config *cfg,
  * On backend failure restores the old in-memory snapshot and explicitly
  * restores the old backend ruleset; if that restore also fails, clears the
  * applied flags and sets resync_pending for a later retry. */
-mw_err mw_ksctl_reconfigure(mw_ksctl *c, const mw_nft_config *cfg,
+mw_err mw_ksctl_reconfigure(mw_ksctl *c, const mw_fw_policy *cfg,
                             const mw_public_ip *expected,
                             unsigned auto_resume_secs);
 
@@ -94,7 +93,7 @@ mw_err mw_ksctl_reconfigure(mw_ksctl *c, const mw_nft_config *cfg,
  * errors after c is valid; on success with observed it receives the
  * observation result (safe if out aliases observed input storage only, not
  * c, cfg, or expected). */
-mw_err mw_ksctl_reconfigure_observe(mw_ksctl *c, const mw_nft_config *cfg,
+mw_err mw_ksctl_reconfigure_observe(mw_ksctl *c, const mw_fw_policy *cfg,
                                     const mw_public_ip *expected,
                                     unsigned auto_resume_secs,
                                     const mw_public_ip *observed,
@@ -154,17 +153,18 @@ mw_err mw_ksctl_panic(mw_ksctl *c, unsigned long long now,
 mw_err mw_ksctl_expire_pause(mw_ksctl *c, unsigned long long now,
                               mw_ks_result *out);
 
-/* Replaces the user-rule statements and re-syncs the firewall: applied at
- * once inside the armed baseline while ARMED_OK, held out of the active table
- * otherwise (blocked ruleset stays while blocked; table stays clear while
- * paused), and remembered so a later
- * ARMED_OK transition/install renders them into the persistent baseline.
- * ARMED_OK apply failure is transactional: the previous controller snapshot
- * and backend ruleset are restored (including an empty-rules armed baseline);
- * if that restore also fails, resync_pending is set with an explicit restore
- * target. An empty update re-renders the baseline without user statements
- * (it does not clear the armed table). */
-mw_err mw_ksctl_set_user_rules(mw_ksctl *c, const char *compiled);
+/* Replaces the neutral user cgroup rules and re-syncs the firewall: applied
+ * by the backend inside the armed baseline while ARMED_OK, held out of the
+ * active table otherwise (blocked ruleset stays while blocked; table stays
+ * clear while paused), and remembered so a later ARMED_OK
+ * transition/install renders them into the persistent baseline. ARMED_OK
+ * apply failure is transactional: the previous controller snapshot and
+ * backend ruleset are restored (including an empty-rules armed baseline); if
+ * that restore also fails, resync_pending is set with an explicit restore
+ * target. An empty update re-renders the baseline without user rules (it
+ * does not clear the armed table). */
+mw_err mw_ksctl_set_user_rules(mw_ksctl *c,
+                               const mw_fw_user_rules *rules);
 
 /* Replaces the active firewall configuration (pins, LAN/IPv6, DNS takeover)
  * and resynchronizes the installed ruleset immediately, so runtime DNS
@@ -174,7 +174,7 @@ mw_err mw_ksctl_set_user_rules(mw_ksctl *c, const char *compiled);
  * baseline ruleset instead of "no table"), then resync_pending is cleared on
  * a successful restore or new sync; if the restore also fails, the applied
  * flags are cleared and resync_pending is set so a later sync retries. */
-mw_err mw_ksctl_set_config(mw_ksctl *c, const mw_nft_config *cfg);
+mw_err mw_ksctl_set_config(mw_ksctl *c, const mw_fw_policy *cfg);
 
 /* Updates the resolved default-route gateway for the active tunnel
  * interface (BUG-139 Fix-X). Pure state update, no firewall I/O: it only
@@ -199,43 +199,41 @@ int mw_ksctl_pin_blocked(const mw_ksctl *c);
 
 /* D5d-2: independent live-ruleset check, mirroring the fw_truth/dns_truth/
  * tz_truth precedent (BUG-133, D5a-D5c): never trusts c->applied/
- * c->rules_applied alone. Reads the backend's actually installed ruleset
- * (mw_fw_read_live), parses it (mw_nft_parse_live), and diffs the three
- * facts the parser recognizes (exempt interfaces, pins, LAN-accept
- * presence) against c->cfg. Returns "match", "mismatch", or "unknown" (a
- * read or parse failure -- never guesses). Returns NULL when neither the
- * blocking nor the armed-baseline ruleset is currently supposed to be
- * installed, counting a pending resync target as the logical installed
- * state, so its mere
- * presence on the dashboard means "this applies to you" (DESIGN 5.2),
- * matching dns_truth/tz_truth's own "only when relevant" convention. NULL
- * for a NULL c or a NULL/fw-less c as well, and for a backend whose
- * read_live reports MW_ERR_UNSUPPORTED (e.g. WFP). */
+ * c->rules_applied alone. Asks the backend for parsed live facts
+ * (mw_fw_read_live_facts) and diffs the baseline facts (exempt interfaces,
+ * pins, LAN/DNS/tunnel presence) against c->cfg. Returns "match",
+ * "mismatch", or "unknown" (a read or parse failure -- never guesses).
+ * Returns NULL when neither the blocking nor the armed-baseline ruleset is
+ * currently supposed to be installed, counting a pending resync target as
+ * the logical installed state, so its mere presence on the dashboard means
+ * "this applies to you" (DESIGN 5.2), matching dns_truth/tz_truth's own
+ * "only when relevant" convention. NULL for a NULL c or a NULL/fw-less c as
+ * well, and for a backend whose live-fact reader reports
+ * MW_ERR_UNSUPPORTED (e.g. WFP until WP9b). */
 const char *mw_ksctl_ruleset_truth(const mw_ksctl *c);
 
 /* D5e-1: like mw_ksctl_ruleset_truth(), but for the embedded user cgroup
- * block/direct statements (c->rules, compiled by mw_rules_compile_nft and
- * stored by mw_ksctl_set_user_rules) instead of the three baseline facts.
- * Reads and parses the live ruleset the same way, extracts its embedded
- * cgroup-rule region (mw_nft_live.app_rules), and compares it against
- * c->rules verbatim, in rule order. "match"/"mismatch"/"unknown" carry the
- * same read/parse-failure meaning as mw_ksctl_ruleset_truth, which this
- * does not change. Returns NULL when c->rules[0] == '\0' (no cgroup rules
+ * block/direct rules (c->rules, compiled by mw_rules_compile_fw and stored
+ * by mw_ksctl_set_user_rules) instead of the baseline facts. Reads and
+ * parses the live facts the same way and compares live.user_rules against
+ * c->rules as an ordered list. "match"/"mismatch"/"unknown" carry the same
+ * read/parse-failure meaning as mw_ksctl_ruleset_truth, which this does not
+ * change. Returns NULL when c->rules.count == 0 (no cgroup rules
  * configured) or when neither the blocking nor the armed-baseline ruleset
  * is the logically-installed state right now (the same applicability gate
  * as mw_ksctl_ruleset_truth). Design note: the blocked ruleset never embeds
- * cgroup statements by design -- the kill switch must always override a
+ * user cgroup rules by design -- the kill switch must always override a
  * "direct" rule (F8) -- so while only the blocking ruleset is logically
- * installed (not the armed baseline), this checks that the live embedded
- * region is empty rather than diffing it against c->rules: an unexpected
- * non-empty region there is still reported as "mismatch" (a real leak), but
+ * installed (not the armed baseline), this checks that the live user-rule
+ * list is empty rather than diffing it against c->rules: an unexpected
+ * non-empty list there is still reported as "mismatch" (a real leak), but
  * the ordinary, intentionally-empty case while BLOCKED is "match". */
 const char *mw_ksctl_app_rules_truth(const mw_ksctl *c);
 
 /* D5e-2: evaluates both live-ruleset truth checks above from ONE backend
- * read and parse, avoiding two nft captures per status poll. Either output
- * pointer may be NULL; each receives the same value its singular function
- * would return. */
+ * live-facts call, avoiding two reads per status poll. Either output pointer
+ * may be NULL; each receives the same value its singular function would
+ * return. */
 void mw_ksctl_rules_truth_pair(const mw_ksctl *c,
                                const char **ruleset_truth,
                                const char **app_rules_truth);

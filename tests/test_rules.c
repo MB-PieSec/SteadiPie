@@ -152,6 +152,36 @@ int main(void)
                  " \"user.slice/user-1000.slice/mw-x.scope\" drop\n");
     MW_CHECK(used == strlen(text));
 
+    /* Backend-neutral compile keeps only cgroup block/direct rules, in
+     * order, with the same paths and flags the nft renderer above uses. */
+    {
+        mw_fw_user_rules fw_rules;
+
+        MW_CHECK(mw_rules_compile_fw(NULL, &fw_rules) == MW_ERR_INVALID);
+        MW_CHECK(mw_rules_compile_fw(&set, NULL) == MW_ERR_INVALID);
+        MW_CHECK(mw_rules_compile_fw(&set, &fw_rules) == MW_OK);
+        MW_CHECK(fw_rules.count == 3);
+        MW_CHECK_STR(fw_rules.items[0].cgroup,
+                     "steadipie.slice/mw-home.scope");
+        MW_CHECK(fw_rules.items[0].direct == 0);
+        MW_CHECK_STR(fw_rules.items[1].cgroup,
+                     "steadipie.slice/mw-work.scope");
+        MW_CHECK(fw_rules.items[1].direct == 1);
+        MW_CHECK_STR(fw_rules.items[2].cgroup,
+                     "user.slice/user-1000.slice/mw-x.scope");
+        MW_CHECK(fw_rules.items[2].direct == 0);
+        MW_CHECK(mw_fw_user_rules_valid(&fw_rules));
+        MW_CHECK(mw_fw_user_rules_equal(&fw_rules, &fw_rules));
+        fw_rules.items[1].cgroup[0] = '/';
+        MW_CHECK(!mw_fw_user_rules_valid(&fw_rules));
+        /* A full cgroup array without a NUL terminator is rejected without
+         * reading past the field. */
+        MW_CHECK(mw_rules_compile_fw(&set, &fw_rules) == MW_OK);
+        memset(fw_rules.items[0].cgroup, 'a',
+               sizeof fw_rules.items[0].cgroup);
+        MW_CHECK(!mw_fw_user_rules_valid(&fw_rules));
+    }
+
     /* Nothing enforceable is a valid, empty result. */
     MW_CHECK(mw_rules_parse(&set, "site|example.com|block|\n",
                             sizeof("site|example.com|block|\n") - 1) == MW_OK);

@@ -85,7 +85,7 @@ const char *mw_leak_status_name(mw_leak_status status);
  * a throwaway mock backend and a copy of the state machine. It never touches
  * the real firewall or the daemon's state, so it is safe on any host. A
  * missing expected IP yields a skip. */
-void mw_leakcheck_drill(const mw_nft_config *cfg,
+void mw_leakcheck_drill(const mw_fw_policy *cfg,
                         const mw_public_ip *expected, mw_leak_check *out);
 
 #endif /* MW_LEAKCHECK_H */

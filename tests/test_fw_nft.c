@@ -5,6 +5,7 @@
 #include "mw_test.h"
 #include <mw/branding.h>
 #include <mw/fw.h>
+#include <mw/nft_rules.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -307,6 +308,66 @@ int main(void)
         MW_CHECK(mw_fw_read_live(fw, live, sizeof live) == MW_ERR_NOTFOUND);
         MW_CHECK(unsetenv("MW_FAKE_LIVE_EXIT") == 0);
         MW_CHECK(unsetenv("MW_FAKE_LIVE_OUTPUT") == 0);
+    }
+
+    /* Backend-neutral policy compilation is byte-identical to the direct
+     * nft golden renderers, and the backend applies/reads it. */
+    {
+        mw_fw_policy p;
+        mw_fw_user_rules rules;
+        mw_nft_live live;
+        char compiled[4096];
+        char expected[4096];
+
+        memset(&p, 0, sizeof p);
+        memset(&rules, 0, sizeof rules);
+        p.allow_lan = 1;
+        p.dns_takeover = 1;
+        p.ipv6_allow_tunnel = 1;
+        MW_CHECK(mw_fw_pin_parse("203.0.113.5:51820", &p.pins[0]) ==
+                 MW_OK);
+        p.pin_count = 1;
+        strcpy(p.exempt[0], "wg0");
+        p.exempt_count = 1;
+        rules.count = 2;
+        rules.items[0].direct = 0;
+        strcpy(rules.items[0].cgroup, "a/b");
+        rules.items[1].direct = 1;
+        strcpy(rules.items[1].cgroup, "x/y/z");
+
+        MW_CHECK(mw_nft_compile_policy(&p, 0, NULL, compiled,
+                                       sizeof compiled) == MW_OK);
+        MW_CHECK(mw_nft_ruleset(&p, expected, sizeof expected) == MW_OK);
+        MW_CHECK_STR(compiled, expected);
+
+        MW_CHECK(mw_nft_compile_policy(&p, 1, &rules, compiled,
+                                       sizeof compiled) == MW_OK);
+        MW_CHECK(mw_nft_ruleset_armed(
+                     &p,
+                     "        socket cgroupv2 level 2 \"a/b\" drop\n"
+                     "        meta nfproto ipv4 socket cgroupv2 level 3"
+                     " \"x/y/z\" accept\n",
+                     expected, sizeof expected) == MW_OK);
+        MW_CHECK_STR(compiled, expected);
+
+        unlink(LOG_PATH);
+        MW_CHECK(mw_fw_apply_policy(fw, &p, 1, &rules) == MW_OK);
+        slurp(LOG_PATH, log, sizeof log);
+        MW_CHECK(strstr(log, "ARG -f\n") == log);
+        MW_CHECK(strstr(log, "armed-baseline ruleset") != NULL);
+
+        MW_CHECK(setenv("MW_FAKE_LIVE_OUTPUT", compiled, 1) == 0);
+        MW_CHECK(mw_fw_read_live_facts(fw, &live) == MW_OK);
+        MW_CHECK(live.parsed == 1);
+        MW_CHECK(live.allow_lan == 1 && live.dns_takeover == 1);
+        MW_CHECK(live.ipv4_tunnel == 1 && live.ipv6_allow_tunnel == 1);
+        MW_CHECK(live.pin_count == 1 && live.exempt_count == 1);
+        MW_CHECK(mw_fw_user_rules_equal(&live.user_rules, &rules));
+        MW_CHECK(unsetenv("MW_FAKE_LIVE_OUTPUT") == 0);
+
+        MW_CHECK(setenv("MW_FAKE_APPLY_EXIT", "1", 1) == 0);
+        MW_CHECK(mw_fw_apply_policy(fw, &p, 1, &rules) == MW_ERR_IO);
+        MW_CHECK(setenv("MW_FAKE_APPLY_EXIT", "0", 1) == 0);
     }
 
     /* No nft on PATH is reported, not silently treated as success. */

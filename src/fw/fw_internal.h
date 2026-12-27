@@ -14,6 +14,10 @@ typedef struct mw_fw_ops {
     mw_err (*armed)(const void *ctx, int *out);
     /* D5d-2: see mw_fw_read_live(). Read-only. */
     mw_err (*read_live)(const void *ctx, char *out, size_t cap);
+    /* Backend-neutral policy apply and live-fact read (WP9a). */
+    mw_err (*apply_policy)(void *ctx, const mw_fw_policy *policy, int armed,
+                           const mw_fw_user_rules *user_rules);
+    mw_err (*live_facts)(const void *ctx, mw_fw_live *out);
     void (*destroy)(void *ctx);
 } mw_fw_ops;
 

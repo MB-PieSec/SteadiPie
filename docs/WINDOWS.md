@@ -1,10 +1,11 @@
 # Windows build (M12.1-M12.4)
 
-Status: **CUI window, WFP firewall backend (kill switch and per-app rules),
-the service runtime with named-pipe IPC and the timezone backend, the portable
-HTTP/TLS/geo/reputation layer, Windows network monitoring plus reconnect,
-multiplexed named-pipe IPC with SID authorization helpers, and service
-clean-stop/helper-worker infrastructure.**
+Status: **CUI window, WFP firewall backend (kill switch and per-app rules)
+with the backend-neutral firewall policy layer, the service runtime with
+named-pipe IPC and the timezone backend, the portable HTTP/TLS/geo/reputation
+layer, Windows network monitoring plus reconnect, multiplexed named-pipe IPC
+with SID authorization helpers, and service clean-stop/helper-worker
+infrastructure.**
 `steadipie-win.exe` shows the service state and the timezone controls;
 `steadipie-win-fw.exe` drives the WFP backend (M12.2, app rules M12.4);
 `steadipie-win-svc.exe` is the Windows service (M12.3). The full Linux
@@ -116,6 +117,20 @@ quoting and timeout termination; Windows reconnect now uses this shared helper.
 The Windows service VM acceptance for install/upgrade/uninstall, recovery
 actions, ProgramData ACLs and WFP/TZ stop behavior still requires a real
 elevated Windows machine.
+
+## Firewall policy abstraction (WP9a)
+
+`include/mw/fw_policy.h` defines the backend-neutral kill-switch policy
+(`mw_fw_policy`: pins, exempt interfaces, LAN, DNS takeover, IPv6 tunnel
+allowance), neutral cgroup user rules (`mw_fw_user_rules`) and parsed live
+facts (`mw_fw_live`). `ksctl` no longer stores or renders nft text: it calls
+`mw_fw_apply_policy()`/`mw_fw_read_live_facts()`, and each backend compiles
+the policy into its native form. The nft backend renders byte-identical Linux
+output through the existing golden-tested renderers and parses live text into
+the neutral facts; the mock backend keeps its test-visible nft text fixture.
+WFP policy compilation, live truth and full WFP parity remain WP9b, so the WFP
+policy/live-fact hooks return `MW_ERR_UNSUPPORTED` while its existing text CLI
+path is unchanged.
 
 ## WFP firewall (M12.2)
 

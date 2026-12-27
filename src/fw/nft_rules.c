@@ -1,19 +1,28 @@
 #define _DEFAULT_SOURCE /* SO_MARK is behind __USE_MISC under strict C99 */
 #include <mw/nft_rules.h>
 #include <mw/branding.h>
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
 #include <arpa/inet.h>
+#include <sys/socket.h>
+#endif
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/socket.h>
 
 void mw_nft_mark_socket(int fd)
 {
-#ifdef SO_MARK
-    int mark = (int)MW_FW_MARK;
+#if defined(_WIN32)
+    (void)fd;
+#elif defined(SO_MARK)
+    {
+        int mark = (int)MW_FW_MARK;
 
-    (void)setsockopt(fd, SOL_SOCKET, SO_MARK, &mark, sizeof mark);
+        (void)setsockopt(fd, SOL_SOCKET, SO_MARK, &mark, sizeof mark);
+    }
 #else
     (void)fd;
 #endif
@@ -41,63 +50,12 @@ int mw_nft_ifname_valid(const char *name)
 
 mw_err mw_nft_pin_parse(const char *s, mw_nft_pin *out)
 {
-    const char *host = s;
-    const char *colon;
-    char hostbuf[MW_NFT_ADDR_MAX];
-    struct in_addr a4;
-    struct in6_addr a6;
-    unsigned long port;
-    char *end;
-    size_t host_len;
-
-    if (!s || !out)
-        return MW_ERR_INVALID;
-    if (s[0] == '[') {
-        const char *close = strchr(s, ']');
-
-        if (!close || close[1] != ':')
-            return MW_ERR_INVALID;
-        host = s + 1;
-        host_len = (size_t)(close - host);
-        colon = close + 1;
-    } else {
-        colon = strrchr(s, ':');
-        if (!colon)
-            return MW_ERR_INVALID;
-        host_len = (size_t)(colon - s);
-    }
-    if (host_len == 0 || host_len >= sizeof hostbuf)
-        return MW_ERR_INVALID;
-    memcpy(hostbuf, host, host_len);
-    hostbuf[host_len] = '\0';
-
-    if (inet_pton(AF_INET, hostbuf, &a4) != 1 &&
-        inet_pton(AF_INET6, hostbuf, &a6) != 1)
-        return MW_ERR_INVALID;
-
-    errno = 0;
-    port = strtoul(colon + 1, &end, 10);
-    if (errno != 0 || *end != '\0' || port < 1 || port > 65535)
-        return MW_ERR_INVALID;
-
-    memcpy(out->addr, hostbuf, host_len + 1);
-    out->port = (unsigned)port;
-    return MW_OK;
+    return mw_fw_pin_parse(s, out);
 }
 
 mw_err mw_nft_pin_format(const mw_nft_pin *pin, char *out, size_t cap)
 {
-    int n;
-
-    if (!pin || !out || pin->port == 0 || pin->addr[0] == '\0')
-        return MW_ERR_INVALID;
-    if (strchr(pin->addr, ':'))
-        n = snprintf(out, cap, "[%s]:%u", pin->addr, pin->port);
-    else
-        n = snprintf(out, cap, "%s:%u", pin->addr, pin->port);
-    if (n < 0 || (size_t)n >= cap)
-        return MW_ERR_RANGE;
-    return MW_OK;
+    return mw_fw_pin_format(pin, out, cap);
 }
 
 /* Bounded appender: once anything does not fit, the whole render fails
@@ -356,26 +314,47 @@ static int nft_line_ends(const char *s, size_t len, const char *lit)
     return len >= n && memcmp(s + len - n, lit, n) == 0;
 }
 
-/* D5e-1: appends one recognized embedded user-cgroup-rule line (its exact
- * "socket cgroupv2 level N ... drop"/"meta nfproto ipv4 socket cgroupv2
- * level N ... accept" shape already confirmed by the caller) to the live
- * app-rules capture, re-adding the same fixed 8-space indent and trailing
- * newline mw_rules_compile_nft()/mw_nft_ruleset_armed() embed it with, in
- * the order found -- so a match against the compiled c->rules text compares
- * byte for byte. Returns -1 if it would overflow the bounded buffer. */
-static int nft_live_add_app_rule(mw_nft_live *out, const char *s, size_t len)
+/* D5e-1: parses one recognized embedded user-cgroup-rule line (the caller
+ * has already matched the direct or block line shape) into the neutral live
+ * user-rules list. The cgroup level must match the path and the path must be
+ * canonical, otherwise the line is treated as malformed. */
+static int nft_live_add_app_rule(mw_fw_live *out, const char *body,
+                                 size_t body_len, int direct)
 {
-    static const char indent[] = "        ";
-    size_t ilen = sizeof indent - 1;
+    char num[16], path[MW_FW_CGROUP_MAX];
+    size_t i = 0, n = body_len;
+    unsigned long level;
+    char *end;
+    mw_fw_user_rule *r;
 
-    if (out->app_rules_len + ilen + len + 2 > sizeof out->app_rules)
+    while (i < n && body[i] >= '0' && body[i] <= '9') {
+        if (i >= sizeof num - 1)
+            return -1;
+        num[i] = body[i];
+        i++;
+    }
+    if (i == 0 || i >= n || body[i] != ' ')
         return -1;
-    memcpy(out->app_rules + out->app_rules_len, indent, ilen);
-    out->app_rules_len += ilen;
-    memcpy(out->app_rules + out->app_rules_len, s, len);
-    out->app_rules_len += len;
-    out->app_rules[out->app_rules_len++] = '\n';
-    out->app_rules[out->app_rules_len] = '\0';
+    num[i] = '\0';
+    i++;
+    if (n - i < 3 || body[i] != '"' || body[n - 1] != '"')
+        return -1;
+    i++;
+    if (n - i - 1 == 0 || n - i - 1 >= sizeof path)
+        return -1;
+    memcpy(path, body + i, n - i - 1);
+    path[n - i - 1] = '\0';
+    if (!mw_fw_cgroup_path_valid(path))
+        return -1;
+    errno = 0;
+    level = strtoul(num, &end, 10);
+    if (errno != 0 || *end != '\0' || level != mw_fw_cgroup_level(path))
+        return -1;
+    if (out->user_rules.count >= MW_FW_MAX_USER_RULES)
+        return -1;
+    r = &out->user_rules.items[out->user_rules.count++];
+    r->direct = direct;
+    memcpy(r->cgroup, path, strlen(path) + 1);
     return 1;
 }
 
@@ -733,20 +712,36 @@ mw_err mw_nft_parse_live(const char *text, mw_nft_live *out)
             continue;
         }
         /* D5e-1: the embedded user cgroup block/direct statements
-         * (mw_rules_compile_nft's own fixed output shapes). The direct
+         * (mw_nft_compile_policy's own fixed output shapes). The direct
          * ("meta nfproto ipv4 socket cgroupv2 ...") shape is checked first
          * since it is the longer, more specific prefix. */
-        if (nft_line_starts(s, len, "meta nfproto ipv4 socket cgroupv2 level ") &&
-            nft_line_ends(s, len, "\" accept")) {
-            if (nft_live_add_app_rule(out, s, len) < 0)
-                malformed = 1;
-            continue;
-        }
-        if (nft_line_starts(s, len, "socket cgroupv2 level ") &&
-            nft_line_ends(s, len, "\" drop")) {
-            if (nft_live_add_app_rule(out, s, len) < 0)
-                malformed = 1;
-            continue;
+        {
+            static const char direct_pre[] =
+                "meta nfproto ipv4 socket cgroupv2 level ";
+            static const char block_pre[] = "socket cgroupv2 level ";
+
+            if (nft_line_starts(s, len, direct_pre) &&
+                nft_line_ends(s, len, " accept")) {
+                size_t pre = sizeof direct_pre - 1;
+                size_t suf = sizeof " accept" - 1;
+
+                if (len < pre + suf ||
+                    nft_live_add_app_rule(out, s + pre, len - pre - suf,
+                                          1) < 0)
+                    malformed = 1;
+                continue;
+            }
+            if (nft_line_starts(s, len, block_pre) &&
+                nft_line_ends(s, len, " drop")) {
+                size_t pre = sizeof block_pre - 1;
+                size_t suf = sizeof " drop" - 1;
+
+                if (len < pre + suf ||
+                    nft_live_add_app_rule(out, s + pre, len - pre - suf,
+                                          0) < 0)
+                    malformed = 1;
+                continue;
+            }
         }
         /* Anything else (hook/policy, mark accept, tunnel oifname accepts,
          * trailing ipv6 drop, braces) is boilerplate this parser does not
@@ -844,9 +839,10 @@ mw_err mw_nft_ruleset_armed(const mw_nft_config *cfg, const char *lines,
         put(&o, "        tcp dport 853 drop\n");
     }
 
-    /* Caller text from mw_rules_compile_nft (validated): ordered cgroup
-     * block/direct verdicts. Keep them before the tunnel accepts so a user
-     * block can still drop cgroup traffic before the baseline admits it. */
+    /* Caller text from mw_nft_compile_policy()/mw_rules_compile_nft()
+     * (validated): ordered cgroup block/direct verdicts. Keep them before
+     * the tunnel accepts so a user block can still drop cgroup traffic before
+     * the baseline admits it. */
     put(&o, lines);
 
     /* Unlike the blocked ruleset, ARMED_OK generally trusts the recognized
@@ -877,4 +873,54 @@ mw_err mw_nft_ruleset_armed(const mw_nft_config *cfg, const char *lines,
     put(&o, "    }\n}\n");
 
     return o.full ? MW_ERR_RANGE : MW_OK;
+}
+
+static mw_err nft_render_user_rules(const mw_fw_user_rules *rules, char *out,
+                                    size_t cap)
+{
+    size_t i, off = 0;
+
+    out[0] = '\0';
+    if (!rules)
+        return MW_OK;
+    if (!mw_fw_user_rules_valid(rules))
+        return MW_ERR_INVALID;
+    for (i = 0; i < rules->count; i++) {
+        const mw_fw_user_rule *r = &rules->items[i];
+        int n;
+
+        if (r->direct) {
+            n = snprintf(out + off, cap - off,
+                         "        meta nfproto ipv4 socket cgroupv2 level %zu"
+                         " \"%s\" accept\n",
+                         mw_fw_cgroup_level(r->cgroup), r->cgroup);
+        } else {
+            n = snprintf(out + off, cap - off,
+                         "        socket cgroupv2 level %zu \"%s\" drop\n",
+                         mw_fw_cgroup_level(r->cgroup), r->cgroup);
+        }
+        if (n < 0 || (size_t)n >= cap - off)
+            return MW_ERR_RANGE;
+        off += (size_t)n;
+    }
+    return MW_OK;
+}
+
+mw_err mw_nft_compile_policy(const mw_fw_policy *cfg, int armed,
+                             const mw_fw_user_rules *user_rules,
+                             char *out, size_t cap)
+{
+    char lines[MW_RULE_TEXT_MAX];
+    mw_err rc;
+
+    if (!cfg || !out || cap == 0 || (armed != 0 && armed != 1))
+        return MW_ERR_INVALID;
+    if (user_rules && !mw_fw_user_rules_valid(user_rules))
+        return MW_ERR_INVALID;
+    if (!armed)
+        return mw_nft_ruleset(cfg, out, cap);
+    rc = nft_render_user_rules(user_rules, lines, sizeof lines);
+    if (rc != MW_OK)
+        return rc;
+    return mw_nft_ruleset_armed(cfg, lines, out, cap);
 }

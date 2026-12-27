@@ -940,6 +940,36 @@ int main(void)
                      "}\n",
                      &live) == MW_OK);
         MW_CHECK(live.parsed == 0);
+
+        /* Embedded user cgroup rules parse into neutral block/direct rules
+         * in order; a wrong level or bad path fails closed. */
+        memset(&lcfg, 0, sizeof lcfg);
+        MW_CHECK(mw_nft_ruleset_armed(
+                     &lcfg,
+                     "        socket cgroupv2 level 2 \"a/b\" drop\n"
+                     "        meta nfproto ipv4 socket cgroupv2 level 3"
+                     " \"c/d/e\" accept\n",
+                     text, sizeof text) == MW_OK);
+        MW_CHECK(mw_nft_parse_live(text, &live) == MW_OK);
+        MW_CHECK(live.parsed == 1);
+        MW_CHECK(live.user_rules.count == 2);
+        MW_CHECK(live.user_rules.items[0].direct == 0);
+        MW_CHECK_STR(live.user_rules.items[0].cgroup, "a/b");
+        MW_CHECK(live.user_rules.items[1].direct == 1);
+        MW_CHECK_STR(live.user_rules.items[1].cgroup, "c/d/e");
+
+        MW_CHECK(mw_nft_ruleset_armed(
+                     &lcfg,
+                     "        socket cgroupv2 level 9 \"a/b\" drop\n",
+                     text, sizeof text) == MW_OK);
+        MW_CHECK(mw_nft_parse_live(text, &live) == MW_OK);
+        MW_CHECK(live.parsed == 0);
+        MW_CHECK(mw_nft_ruleset_armed(
+                     &lcfg,
+                     "        socket cgroupv2 level 2 \"a/../b\" drop\n",
+                     text, sizeof text) == MW_OK);
+        MW_CHECK(mw_nft_parse_live(text, &live) == MW_OK);
+        MW_CHECK(live.parsed == 0);
     }
 
     return mw_test_failures ? 1 : 0;

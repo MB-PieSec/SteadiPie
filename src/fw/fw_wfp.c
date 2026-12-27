@@ -499,6 +499,27 @@ static mw_err wfp_read_live(const void *ctx, char *out, size_t cap)
     return MW_ERR_UNSUPPORTED;
 }
 
+/* Backend-neutral policy compilation and live facts are completed with the
+ * full WFP parity work (WP9b). The text CLI path above remains available and
+ * no incomplete policy is silently applied here. */
+static mw_err wfp_apply_policy(void *ctx, const mw_fw_policy *policy,
+                               int armed,
+                               const mw_fw_user_rules *user_rules)
+{
+    (void)ctx;
+    (void)policy;
+    (void)armed;
+    (void)user_rules;
+    return MW_ERR_UNSUPPORTED;
+}
+
+static mw_err wfp_live_facts(const void *ctx, mw_fw_live *out)
+{
+    (void)ctx;
+    (void)out;
+    return MW_ERR_UNSUPPORTED;
+}
+
 static void wfp_destroy(void *ctx)
 {
     struct wfp_ctx *w = ctx;
@@ -514,6 +535,8 @@ static const mw_fw_ops wfp_ops = {
     wfp_clear,
     wfp_armed,
     wfp_read_live,
+    wfp_apply_policy,
+    wfp_live_facts,
     wfp_destroy,
 };
 

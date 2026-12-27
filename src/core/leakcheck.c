@@ -391,7 +391,7 @@ static int other_ip(const mw_public_ip *expected, mw_public_ip *out)
     return 1;
 }
 
-void mw_leakcheck_drill(const mw_nft_config *cfg,
+void mw_leakcheck_drill(const mw_fw_policy *cfg,
                         const mw_public_ip *expected, mw_leak_check *out)
 {
     mw_fw_backend *fw = NULL;
