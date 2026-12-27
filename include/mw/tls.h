@@ -12,9 +12,14 @@
  * variable is set but invalid, calls fail closed instead of falling back to
  * the system store.
  *
- * On MW_OK: *fd is -1 when no override is active, or an open descriptor for
- * the bundle and proc_path is "/proc/self/fd/<fd>" (stable against path swaps
- * while the descriptor stays open). The caller closes *fd. */
+ * On MW_OK: *fd is -1 when no override is active, or an open read-only handle
+ * for the bundle. Linux returns "/proc/self/fd/<fd>" in proc_path as a stable
+ * path while the descriptor stays open. Windows callers must read the bundle
+ * bytes from *fd (libcurl's CURLOPT_CAINFO_BLOB) instead of re-resolving a
+ * path; proc_path is diagnostic only. The caller closes *fd with
+ * mw_tls_ca_override_close(). */
+#define MW_TLS_PATH_MAX 1024
 mw_err mw_tls_ca_override_open(int *fd, char *proc_path, size_t cap);
+void mw_tls_ca_override_close(int fd);
 
 #endif /* MW_TLS_H */

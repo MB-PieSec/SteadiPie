@@ -1,6 +1,23 @@
 /* Minimal HTTPS GET for user-configured endpoints. libcurl handles TLS and
  * certificate verification; callers treat the body as hostile input. */
 
+#ifdef _WIN32
+#include <mw/branding.h>
+#include <mw/heartbeat.h>
+#include <mw/http.h>
+#include <mw/ipcheck.h>
+#include <mw/tls.h>
+#include <mw/version.h>
+#include <curl/curl.h>
+#include <fcntl.h>
+#include <io.h>
+#include <limits.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#else
 /* glibc hides SO_MARK under strict -std=c99 (it is behind __USE_MISC). We need
  * it to exempt the daemon's own check from its kill-switch ruleset. */
 #define _DEFAULT_SOURCE
@@ -21,6 +38,7 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#endif
 
 #define MW_HTTP_CONNECT_TIMEOUT 5L
 #define MW_HTTP_TIMEOUT        10L
@@ -199,6 +217,183 @@ static mw_err pin_host(CURL *curl, const char *url, struct curl_slist **out)
 }
 #endif
 
+#ifdef _WIN32
+/* Strict authority/port syntax validation before network I/O (the Linux
+ * build performs the same checks while preparing SO_MARK pinning). */
+static int win_url_authority_ok(const char *url)
+{
+    const char *start = url + 8;
+    const char *auth_end = start + strcspn(start, "/?#");
+    const char *host_start = start;
+    const char *p;
+    const char *portp = NULL;
+
+    for (p = start; p < auth_end; p++) {
+        unsigned char c = (unsigned char)*p;
+
+        if (c <= 0x20 || c == 0x7f)
+            return 0;
+        if (*p == '@')
+            host_start = p + 1;
+    }
+    if (host_start >= auth_end)
+        return 0;
+    if (*host_start == '[') {
+        const char *close = NULL;
+        char host[256];
+        size_t hlen;
+        mw_public_ip parsed;
+
+        for (p = host_start; p < auth_end; p++) {
+            if (*p == ']') {
+                close = p;
+                break;
+            }
+        }
+        if (!close || close == host_start + 1)
+            return 0;
+        hlen = (size_t)(close - (host_start + 1));
+        if (hlen >= sizeof host)
+            return 0;
+        memcpy(host, host_start + 1, hlen);
+        host[hlen] = '\0';
+        if (mw_ip_parse(host, hlen, &parsed) != MW_OK ||
+            parsed.family != MW_IP_V6)
+            return 0;
+        if (close + 1 < auth_end) {
+            if (close[1] != ':')
+                return 0;
+            portp = close + 2;
+        }
+    } else {
+        const char *host_end;
+
+        for (p = host_start; p < auth_end; p++) {
+            if (*p == '[' || *p == ']' || *p == '\\')
+                return 0;
+            if (*p == ':') {
+                if (portp)
+                    return 0;
+                portp = p + 1;
+            }
+        }
+        host_end = portp ? portp - 1 : auth_end;
+        if (host_end == host_start || (size_t)(host_end - host_start) >= 256)
+            return 0;
+    }
+    if (portp) {
+        const char *q = portp;
+        unsigned long val = 0;
+
+        if (q >= auth_end)
+            return 0;
+        while (q < auth_end) {
+            if (*q < '0' || *q > '9')
+                return 0;
+            val = val * 10 + (unsigned long)(*q - '0');
+            if (val > 65535)
+                return 0;
+            q++;
+        }
+        if (val < 1)
+            return 0;
+    }
+    return 1;
+}
+
+/* Read the validated CA handle into memory so libcurl never re-resolves the
+ * path after the handle checks (CURLOPT_CAINFO_BLOB). */
+struct win_ca_blob {
+    char *data;
+#if LIBCURL_VERSION_NUM >= 0x074D00
+    struct curl_blob blob;
+#endif
+};
+
+static mw_err win_read_ca_blob(int fd, struct win_ca_blob *out)
+{
+    memset(out, 0, sizeof *out);
+    if (fd < 0)
+        return MW_OK;
+#if LIBCURL_VERSION_NUM < 0x074D00
+    /* CURLOPT_CAINFO_BLOB is required so libcurl never re-resolves the path. */
+    return MW_ERR_IO;
+#else
+    long long size;
+    size_t done = 0;
+    unsigned char *p;
+
+    if (_lseeki64(fd, 0, SEEK_SET) != 0)
+        return MW_ERR_IO;
+    size = _filelengthi64(fd);
+    if (size <= 0 || size > 4 * 1024 * 1024)
+        return MW_ERR_IO;
+    p = (unsigned char *)malloc((size_t)size);
+    if (!p)
+        return MW_ERR_NOMEM;
+    while (done < (size_t)size) {
+        int got = _read(fd, p + done,
+                        (unsigned int)((size_t)size - done));
+
+        if (got < 0) {
+            free(p);
+            return MW_ERR_IO;
+        }
+        if (got == 0)
+            break;
+        done += (size_t)got;
+    }
+    if (done != (size_t)size) {
+        free(p);
+        return MW_ERR_IO;
+    }
+    out->data = (char *)p;
+    out->blob.data = p;
+    out->blob.len = done;
+    out->blob.flags = 0;
+    return MW_OK;
+#endif
+}
+
+static void win_free_ca_blob(struct win_ca_blob *b)
+{
+    free(b->data);
+    b->data = NULL;
+#if LIBCURL_VERSION_NUM >= 0x074D00
+    b->blob.data = NULL;
+    b->blob.len = 0;
+#endif
+}
+
+static mw_err win_set_tls_options(CURL *curl, const struct win_ca_blob *ca)
+{
+    (void)curl;
+    if (ca->data) {
+#if LIBCURL_VERSION_NUM >= 0x074D00
+        if (curl_easy_setopt(curl, CURLOPT_CAINFO_BLOB, &ca->blob) != CURLE_OK ||
+            curl_easy_setopt(curl, CURLOPT_CAPATH, NULL) != CURLE_OK)
+            return MW_ERR_IO;
+#ifdef CURLSSLOPT_NATIVE_CA
+        /* Explicit override replaces the system store, never augments it. */
+        if (curl_easy_setopt(curl, CURLOPT_SSL_OPTIONS, 0L) != CURLE_OK)
+            return MW_ERR_IO;
+#endif
+#else
+        return MW_ERR_IO;
+#endif
+    } else {
+#ifdef CURLSSLOPT_NATIVE_CA
+        /* libcurl built with OpenSSL does not load the Windows store by
+         * default; use the system trust store unless SSL_CERT_FILE overrides. */
+        if (curl_easy_setopt(curl, CURLOPT_SSL_OPTIONS,
+                             (long)CURLSSLOPT_NATIVE_CA) != CURLE_OK)
+            return MW_ERR_IO;
+#endif
+    }
+    return MW_OK;
+}
+#endif
+
 static size_t on_body(char *ptr, size_t size, size_t nmemb, void *userdata)
 {
     struct sink *sink = userdata;
@@ -238,8 +433,11 @@ mw_err mw_http_get(const char *url, char *buf, size_t cap, size_t *len)
     struct sink sink;
     struct curl_slist *resolve = NULL;
     char user_agent[64];
-    char ca_path[64];
+    char ca_path[MW_TLS_PATH_MAX];
     int ca_fd = -1;
+#ifdef _WIN32
+    struct win_ca_blob ca_blob = { 0 };
+#endif
     CURL *curl;
     CURLcode cres;
     long status = 0;
@@ -252,18 +450,36 @@ mw_err mw_http_get(const char *url, char *buf, size_t cap, size_t *len)
     buf[0] = '\0';
     if (strncmp(url, "https://", 8) != 0)
         return MW_ERR_INVALID;
+#ifdef _WIN32
+    if (!win_url_authority_ok(url))
+        return MW_ERR_INVALID;
+#endif
     if (mw_tls_ca_override_open(&ca_fd, ca_path, sizeof ca_path) != MW_OK)
         return MW_ERR_IO;
+#ifdef _WIN32
+    rc = win_read_ca_blob(ca_fd, &ca_blob);
+    if (ca_fd >= 0)
+        (void)mw_tls_ca_override_close(ca_fd);
+    ca_fd = -1;
+    if (rc != MW_OK)
+        return rc;
+#endif
     if (curl_ensure() != MW_OK) {
         if (ca_fd >= 0)
-            (void)close(ca_fd);
+            (void)mw_tls_ca_override_close(ca_fd);
+#ifdef _WIN32
+        win_free_ca_blob(&ca_blob);
+#endif
         return MW_ERR_IO;
     }
 
     curl = curl_easy_init();
     if (!curl) {
         if (ca_fd >= 0)
-            (void)close(ca_fd);
+            (void)mw_tls_ca_override_close(ca_fd);
+#ifdef _WIN32
+        win_free_ca_blob(&ca_blob);
+#endif
         return MW_ERR_IO;
     }
 #ifdef SO_MARK
@@ -271,7 +487,7 @@ mw_err mw_http_get(const char *url, char *buf, size_t cap, size_t *len)
     if (rc != MW_OK) {
         curl_easy_cleanup(curl);
         if (ca_fd >= 0)
-            (void)close(ca_fd);
+            (void)mw_tls_ca_override_close(ca_fd);
         return rc;
     }
 #endif
@@ -307,12 +523,17 @@ mw_err mw_http_get(const char *url, char *buf, size_t cap, size_t *len)
     MW_HTTP_SETOPT(curl, CURLOPT_TIMEOUT, MW_HTTP_TIMEOUT);
     MW_HTTP_SETOPT(curl, CURLOPT_SSL_VERIFYPEER, 1L);
     MW_HTTP_SETOPT(curl, CURLOPT_SSL_VERIFYHOST, 2L);
+#ifdef _WIN32
+    if (win_set_tls_options(curl, &ca_blob) != MW_OK)
+        goto setopt_fail;
+#else
     if (ca_fd >= 0) {
         MW_HTTP_SETOPT(curl, CURLOPT_CAINFO, ca_path);
         /* libcurl's build-time CApath is otherwise ORed with CAINFO; clear it
          * so the override truly replaces the system trust anchors. */
         MW_HTTP_SETOPT(curl, CURLOPT_CAPATH, NULL);
     }
+#endif
     MW_HTTP_SETOPT(curl, CURLOPT_USERAGENT, user_agent);
     MW_HTTP_SETOPT(curl, CURLOPT_WRITEFUNCTION, on_body);
     MW_HTTP_SETOPT(curl, CURLOPT_WRITEDATA, &sink);
@@ -321,15 +542,18 @@ mw_err mw_http_get(const char *url, char *buf, size_t cap, size_t *len)
 setopt_fail:
     curl_slist_free_all(resolve);
     curl_easy_cleanup(curl);
+#ifdef _WIN32
+    win_free_ca_blob(&ca_blob);
+#endif
     if (ca_fd >= 0)
-        (void)close(ca_fd);
+        (void)mw_tls_ca_override_close(ca_fd);
     return MW_ERR_IO;
 
 perform:
     cres = curl_easy_perform(curl);
     mw_hb_tick();
     if (ca_fd >= 0)
-        (void)close(ca_fd);
+        (void)mw_tls_ca_override_close(ca_fd);
     if (cres == CURLE_WRITE_ERROR || sink.overflow)
         rc = MW_ERR_RANGE;
     else if (cres == CURLE_OPERATION_TIMEDOUT)
@@ -350,6 +574,9 @@ perform:
 
     curl_easy_cleanup(curl);
     curl_slist_free_all(resolve);
+#ifdef _WIN32
+    win_free_ca_blob(&ca_blob);
+#endif
     return rc;
 }
 
@@ -362,8 +589,11 @@ mw_err mw_http_post(const char *url, const char *content_type,
     struct curl_slist *headers = NULL;
     char user_agent[64];
     char content_header[128];
-    char ca_path[64];
+    char ca_path[MW_TLS_PATH_MAX];
     int ca_fd = -1;
+#ifdef _WIN32
+    struct win_ca_blob ca_blob = { 0 };
+#endif
     CURL *curl;
     CURLcode cres;
     long status = 0;
@@ -378,18 +608,36 @@ mw_err mw_http_post(const char *url, const char *content_type,
         return MW_ERR_INVALID;
     if (body_len > (size_t)LONG_MAX)
         return MW_ERR_RANGE;
+#ifdef _WIN32
+    if (!win_url_authority_ok(url))
+        return MW_ERR_INVALID;
+#endif
     if (mw_tls_ca_override_open(&ca_fd, ca_path, sizeof ca_path) != MW_OK)
         return MW_ERR_IO;
+#ifdef _WIN32
+    rc = win_read_ca_blob(ca_fd, &ca_blob);
+    if (ca_fd >= 0)
+        (void)mw_tls_ca_override_close(ca_fd);
+    ca_fd = -1;
+    if (rc != MW_OK)
+        return rc;
+#endif
     if (curl_ensure() != MW_OK) {
         if (ca_fd >= 0)
-            (void)close(ca_fd);
+            (void)mw_tls_ca_override_close(ca_fd);
+#ifdef _WIN32
+        win_free_ca_blob(&ca_blob);
+#endif
         return MW_ERR_IO;
     }
 
     curl = curl_easy_init();
     if (!curl) {
         if (ca_fd >= 0)
-            (void)close(ca_fd);
+            (void)mw_tls_ca_override_close(ca_fd);
+#ifdef _WIN32
+        win_free_ca_blob(&ca_blob);
+#endif
         return MW_ERR_IO;
     }
 #ifdef SO_MARK
@@ -397,7 +645,7 @@ mw_err mw_http_post(const char *url, const char *content_type,
     if (rc != MW_OK) {
         curl_easy_cleanup(curl);
         if (ca_fd >= 0)
-            (void)close(ca_fd);
+            (void)mw_tls_ca_override_close(ca_fd);
         return rc;
     }
 #endif
@@ -414,16 +662,22 @@ mw_err mw_http_post(const char *url, const char *content_type,
                  content_type) >= (int)sizeof content_header) {
         curl_slist_free_all(resolve);
         curl_easy_cleanup(curl);
+#ifdef _WIN32
+        win_free_ca_blob(&ca_blob);
+#endif
         if (ca_fd >= 0)
-            (void)close(ca_fd);
+            (void)mw_tls_ca_override_close(ca_fd);
         return MW_ERR_RANGE;
     }
     headers = curl_slist_append(NULL, content_header);
     if (!headers) {
         curl_slist_free_all(resolve);
         curl_easy_cleanup(curl);
+#ifdef _WIN32
+        win_free_ca_blob(&ca_blob);
+#endif
         if (ca_fd >= 0)
-            (void)close(ca_fd);
+            (void)mw_tls_ca_override_close(ca_fd);
         return MW_ERR_NOMEM;
     }
 
@@ -453,12 +707,17 @@ mw_err mw_http_post(const char *url, const char *content_type,
     MW_HTTP_SETOPT(curl, CURLOPT_TIMEOUT, MW_HTTP_POST_TIMEOUT);
     MW_HTTP_SETOPT(curl, CURLOPT_SSL_VERIFYPEER, 1L);
     MW_HTTP_SETOPT(curl, CURLOPT_SSL_VERIFYHOST, 2L);
+#ifdef _WIN32
+    if (win_set_tls_options(curl, &ca_blob) != MW_OK)
+        goto setopt_fail;
+#else
     if (ca_fd >= 0) {
         MW_HTTP_SETOPT(curl, CURLOPT_CAINFO, ca_path);
         /* libcurl's build-time CApath is otherwise ORed with CAINFO; clear it
          * so the override truly replaces the system trust anchors. */
         MW_HTTP_SETOPT(curl, CURLOPT_CAPATH, NULL);
     }
+#endif
     MW_HTTP_SETOPT(curl, CURLOPT_USERAGENT, user_agent);
     MW_HTTP_SETOPT(curl, CURLOPT_WRITEFUNCTION, on_body);
     MW_HTTP_SETOPT(curl, CURLOPT_WRITEDATA, &sink);
@@ -468,15 +727,18 @@ setopt_fail:
     curl_slist_free_all(headers);
     curl_easy_cleanup(curl);
     curl_slist_free_all(resolve);
+#ifdef _WIN32
+    win_free_ca_blob(&ca_blob);
+#endif
     if (ca_fd >= 0)
-        (void)close(ca_fd);
+        (void)mw_tls_ca_override_close(ca_fd);
     return MW_ERR_IO;
 
 perform:
     cres = curl_easy_perform(curl);
     mw_hb_tick();
     if (ca_fd >= 0)
-        (void)close(ca_fd);
+        (void)mw_tls_ca_override_close(ca_fd);
     if (cres == CURLE_WRITE_ERROR || sink.overflow)
         rc = MW_ERR_RANGE;
     else if (cres == CURLE_OPERATION_TIMEDOUT)
@@ -498,5 +760,8 @@ perform:
     curl_slist_free_all(headers);
     curl_easy_cleanup(curl);
     curl_slist_free_all(resolve);
+#ifdef _WIN32
+    win_free_ca_blob(&ca_blob);
+#endif
     return rc;
 }

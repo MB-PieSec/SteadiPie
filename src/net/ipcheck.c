@@ -1,7 +1,5 @@
 /* Public IP lookup over user-configured HTTPS endpoints. The response is
  * tiny and treated as hostile; literal parsing lives in ip_parse.c. */
-#define _POSIX_C_SOURCE 200809L
-
 #include <mw/http.h>
 #include <mw/ipcheck.h>
 #include <string.h>

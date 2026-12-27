@@ -1,11 +1,29 @@
 # Windows build (M12.1-M12.4)
 
 Status: **CUI window, WFP firewall backend (kill switch and per-app rules),
-and the service with named-pipe IPC and the timezone backend.**
+the service with named-pipe IPC and the timezone backend, and the portable
+HTTP/TLS/geo/reputation layer.**
 `steadipie-win.exe` shows the service state and the timezone controls;
 `steadipie-win-fw.exe` drives the WFP backend (M12.2, app rules M12.4);
 `steadipie-win-svc.exe` is the Windows service (M12.3). The full Linux
 application (IP monitor, profiles, full daemon) is not ported yet.
+
+## HTTPS/TLS, geo and reputation (WP4)
+
+`src/common/http.c` uses libcurl on Windows for HTTPS GET/POST (IP check, DoH,
+geo and reputation endpoints) with no proxy and no redirects. Without
+`SSL_CERT_FILE`, libcurl loads the Windows system certificate store
+(`CURLSSLOPT_NATIVE_CA`). When `SSL_CERT_FILE` is set, the bundle is opened
+through the shared Win32 validation path (absolute path, regular non-reparse
+file, trusted owner, safe DACL, non-empty), read into memory, and
+passed as `CURLOPT_CAINFO_BLOB`; libcurl never re-resolves the path. Invalid
+overrides and any `SSL_CERT_DIR` value fail closed. `src/net/geo.c`,
+`src/net/geodb.c` (libmaxminddb), `src/net/reputation.c` and
+`src/net/ipcheck.c` now build and run on Windows. The local endpoint test
+creates a temporary CA and loopback HTTPS server with the host's Python 3 and
+`openssl` CLI and verifies GET/POST, CA override/failure, geo/reputation
+lookups, the offline MMDB fixture, and that invalid overrides make zero
+network connections. No Windows UI exposes this layer yet (WP11b/WP12).
 
 ## WFP firewall (M12.2)
 
@@ -158,21 +176,26 @@ cmake --build build-win
 ctest --test-dir build-win --output-on-failure
 ```
 
-`ctest` runs the three Windows test executables under Wine
-(`win_wfp_rules`, `win_wfp_backend`, `win_svc`). `win_wfp_backend` reports a
-documented SKIP on non-elevated/Wine runs; use `MW_STRICT_SKIPS=1` only on a
-real elevated Windows VM where a real WFP open must succeed.
+`ctest` runs the six Windows tests under Wine (`win_wfp_rules`,
+`win_wfp_backend`, `win_svc`, `win_runtime`, `win_core`, `win_http`). On the
+Linux cross-build, `win_http` additionally needs host `python3` and `openssl`
+(used to generate the temporary CA/cert and run the loopback HTTPS server);
+if either is missing it falls back to running the executable's portable checks
+without the live server. `win_wfp_backend` reports a documented SKIP on
+non-elevated/Wine runs; use `MW_STRICT_SKIPS=1` only on a real elevated
+Windows VM where a real WFP open must succeed.
 
 This produces `build-win/steadipie-win.exe` (a GUI subsystem binary; no
 console window), `build-win/steadipie-win-fw.exe` (console firewall tool),
 `build-win/steadipie-win-svc.exe` (service host/manager),
 `build-win/steadipie-win-test-wfp-rules.exe` (text-only render/parse),
 `build-win/steadipie-win-test-wfp-backend.exe` (WFP backend link/read-only smoke),
-and `build-win/steadipie-win-test-svc.exe` (portable Windows tests, linkable
-and runnable under Wine). On Linux the same tree configures and builds exactly as
-before — the Windows guards in `CMakeLists.txt` only skip the Linux-only
-targets (daemon, CLI, launcher, hotkey helper, tests) when the target
-system is Windows.
+and the portable/runtime Windows tests (`steadipie-win-test-svc.exe`,
+`steadipie-win-test-runtime.exe`, `steadipie-win-test-core.exe`,
+`steadipie-win-test-http.exe`), all linkable and runnable under Wine. On
+Linux the same tree configures and builds exactly as before — the Windows
+guards in `CMakeLists.txt` only skip the Linux-only targets (daemon, CLI,
+launcher, hotkey helper, tests) when the target system is Windows.
 
 To run it without a Windows machine, Wine works:
 

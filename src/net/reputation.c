@@ -1,9 +1,6 @@
-#define _POSIX_C_SOURCE 200809L
-
 #include <mw/reputation.h>
 #include <mw/http.h>
 #include <stdio.h>
-#include <strings.h>
 #include <string.h>
 
 /* Lookup pages are tens of kilobytes; fetched bodies larger than this fail
@@ -44,15 +41,38 @@ const char *mw_reputation_state_name(mw_reputation_state state)
     return "unknown";
 }
 
+static unsigned char ascii_lower(unsigned char c)
+{
+    return (c >= 'A' && c <= 'Z') ? (unsigned char)(c - 'A' + 'a') : c;
+}
+
+static int ci_prefix(const char *s, const char *lower_prefix, size_t n)
+{
+    size_t i;
+
+    for (i = 0; i < n; i++) {
+        if (ascii_lower((unsigned char)s[i]) !=
+            (unsigned char)lower_prefix[i])
+            return 0;
+    }
+    return 1;
+}
+
 /* Bounded case-insensitive substring search; (size_t)-1 when absent. */
 static size_t find_ci(const char *body, size_t len, const char *needle)
 {
     size_t nlen = strlen(needle), i;
+    size_t j;
 
     if (nlen == 0 || nlen > len)
         return (size_t)-1;
     for (i = 0; i + nlen <= len; i++) {
-        if (strncasecmp(body + i, needle, nlen) == 0)
+        for (j = 0; j < nlen; j++) {
+            if (ascii_lower((unsigned char)body[i + j]) !=
+                ascii_lower((unsigned char)needle[j]))
+                break;
+        }
+        if (j == nlen)
             return i;
     }
     return (size_t)-1;
@@ -221,10 +241,11 @@ static void parse_plain(const char *body, size_t len,
     while (start < line_len && (body[start] == ' ' || body[start] == '\t' ||
                                 body[start] == '\r'))
         start++;
-    if (line_len - start >= 7 && strncasecmp(body + start, "flagged", 7) == 0)
+    if (line_len - start >= 7 &&
+        ci_prefix(body + start, "flagged", 7))
         out->state = MW_REPUTATION_FLAGGED;
     else if (line_len - start >= 5 &&
-             strncasecmp(body + start, "clean", 5) == 0)
+             ci_prefix(body + start, "clean", 5))
         out->state = MW_REPUTATION_CLEAN;
     for (i = start; i < line_len && n + 1 < sizeof out->detail; i++) {
         unsigned char ch = (unsigned char)body[i];

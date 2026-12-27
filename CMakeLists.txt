@@ -252,6 +252,8 @@ if(WIN32)
         src/common/random_win32.c
         src/common/win32_internal.c
         src/common/win_path.c
+        src/common/http.c
+        src/common/tls.c
         src/core/profile.c
         src/core/rules.c
         src/core/apps.c
@@ -260,6 +262,10 @@ if(WIN32)
         src/core/tz.c
         src/daemon/ipc_win32.c
         src/net/ip_parse.c
+        src/net/ipcheck.c
+        src/net/geo.c
+        src/net/geodb.c
+        src/net/reputation.c
         src/net/tz_win32.c
     )
     target_include_directories(mw_win_common PUBLIC
@@ -335,6 +341,17 @@ if(WIN32)
         target_link_libraries(${MW_PRODUCT_SLUG}-win-test-core PRIVATE
             mw_win_common mw_win_hardening)
 
+        add_executable(${MW_PRODUCT_SLUG}-win-test-http
+            tests/test_win_http.c)
+        target_include_directories(${MW_PRODUCT_SLUG}-win-test-http PRIVATE
+            ${CMAKE_SOURCE_DIR}/tests)
+        target_link_libraries(${MW_PRODUCT_SLUG}-win-test-http PRIVATE
+            mw_win_common mw_win_hardening)
+
+        configure_file(
+            ${CMAKE_SOURCE_DIR}/tests/fixtures/GeoLite2-City-Test.mmdb
+            ${CMAKE_BINARY_DIR}/GeoLite2-City-Test.mmdb COPYONLY)
+
         add_test(NAME win_wfp_rules
             COMMAND ${MW_PRODUCT_SLUG}-win-test-wfp-rules)
         add_test(NAME win_wfp_backend
@@ -346,6 +363,25 @@ if(WIN32)
         add_test(NAME win_core
             COMMAND ${MW_PRODUCT_SLUG}-win-test-core)
         if(CMAKE_CROSSCOMPILING)
+            find_program(MW_HOST_PYTHON3 NAMES python3)
+            find_program(MW_HOST_OPENSSL NAMES openssl)
+            if(MW_HOST_PYTHON3 AND MW_HOST_OPENSSL)
+                add_test(NAME win_http
+                    COMMAND ${MW_HOST_PYTHON3}
+                        ${CMAKE_SOURCE_DIR}/tests/test_win_http.py
+                        --wine ${MW_WINE_EXECUTABLE}
+                        --exe $<TARGET_FILE:${MW_PRODUCT_SLUG}-win-test-http>
+                        --server ${CMAKE_SOURCE_DIR}/tests/test_http_server.py
+                        --openssl ${MW_HOST_OPENSSL})
+            else()
+                add_test(NAME win_http
+                    COMMAND ${MW_PRODUCT_SLUG}-win-test-http)
+            endif()
+        else()
+            add_test(NAME win_http
+                COMMAND ${MW_PRODUCT_SLUG}-win-test-http)
+        endif()
+        if(CMAKE_CROSSCOMPILING)
             set(_mw_win_test_env
                 "WINEDEBUG=-all;WINEDLLOVERRIDES=mscoree,mshtml=")
             if(MW_MINGW_PREFIX)
@@ -354,7 +390,7 @@ if(WIN32)
                 list(APPEND _mw_win_test_env "WINEPATH=${_mw_win_dll_path}")
             endif()
             set_tests_properties(win_wfp_rules win_wfp_backend win_svc
-                win_runtime win_core PROPERTIES
+                win_runtime win_core win_http PROPERTIES
                 ENVIRONMENT "${_mw_win_test_env}"
                 RESOURCE_LOCK wine)
         endif()

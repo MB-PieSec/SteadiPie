@@ -25,6 +25,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif self.path == "/slow":
             time.sleep(11)
             body = b"too late"
+        elif self.path.startswith("/geo"):
+            body = (b'{"country":"DE","region":"Berlin","city":"Berlin",'
+                    b'"loc":"52.5200,13.4050",'
+                    b'"timezone":"Europe/Berlin"}')
+        elif self.path.startswith("/rep"):
+            body = b"clean\n"
         else:
             body = b"203.0.113.10\n"
         self.send_response(200)
