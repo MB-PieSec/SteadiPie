@@ -59,11 +59,16 @@ mw_err mw_fw_pin_parse(const char *s, mw_fw_pin *out)
 
 mw_err mw_fw_pin_format(const mw_fw_pin *pin, char *out, size_t cap)
 {
+    size_t len = 0;
     int n;
 
-    if (!pin || !out || pin->port == 0 || pin->addr[0] == '\0')
+    if (!pin || !out || pin->port == 0)
         return MW_ERR_INVALID;
-    if (strchr(pin->addr, ':'))
+    while (len < MW_FW_ADDR_MAX && pin->addr[len] != '\0')
+        len++;
+    if (len == 0 || len >= MW_FW_ADDR_MAX)
+        return MW_ERR_INVALID;
+    if (memchr(pin->addr, ':', len))
         n = snprintf(out, cap, "[%s]:%u", pin->addr, pin->port);
     else
         n = snprintf(out, cap, "%s:%u", pin->addr, pin->port);

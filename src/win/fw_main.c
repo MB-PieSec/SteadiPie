@@ -14,8 +14,9 @@
 static void usage(void)
 {
     fprintf(stderr,
-            "%s-win-fw dry-run [--allow-lan] [--pin IP:PORT]..."
-            " [--allow-interface NAME]...\n"
+            "%s-win-fw dry-run [--armed] [--allow-lan] [--dns-takeover]"
+            " [--allow-ipv6-tunnel]\n"
+            "         [--pin IP:PORT]... [--allow-interface NAME]...\n"
             "         [--app-block PATH]... [--app-allow PATH]... [--app-only]\n"
             "%s-win-fw apply [same options] --dev-revert-after=<1..3600>\n"
             "%s-win-fw status | disarm\n"
@@ -33,6 +34,12 @@ static int parse_opts(int argc, char **argv, mw_wfp_config *cfg, int allow_timer
     for (i = 0; i < argc; i++) {
         if (strcmp(argv[i], "--allow-lan") == 0) {
             cfg->allow_lan = 1;
+        } else if (strcmp(argv[i], "--armed") == 0) {
+            cfg->armed = 1;
+        } else if (strcmp(argv[i], "--dns-takeover") == 0) {
+            cfg->dns_takeover = 1;
+        } else if (strcmp(argv[i], "--allow-ipv6-tunnel") == 0) {
+            cfg->ipv6_allow_tunnel = 1;
         } else if (strcmp(argv[i], "--pin") == 0) {
             if (i + 1 >= argc || cfg->pin_count == MW_WFP_MAX_PINS ||
                 mw_wfp_pin_parse(argv[++i], &cfg->pins[cfg->pin_count]) !=
@@ -48,7 +55,7 @@ static int parse_opts(int argc, char **argv, mw_wfp_config *cfg, int allow_timer
             size_t len = name ? strlen(name) : 0;
 
             if (!name || cfg->exempt_count == MW_WFP_MAX_EXEMPT ||
-                len == 0 || len >= MW_WFP_IFNAME_MAX) {
+                !mw_wfp_ifname_valid(name)) {
                 fprintf(stderr, "%s-win-fw: bad or missing"
                         " --allow-interface\n", MW_PRODUCT_SLUG);
                 return 2;
@@ -99,13 +106,6 @@ static int render(const mw_wfp_config *cfg, char *buf, size_t cap)
 
     if (cfg->no_block && cfg->app_count == 0) {
         fprintf(stderr, "%s-win-fw: --app-only needs an app rule\n",
-                MW_PRODUCT_SLUG);
-        return 0;
-    }
-    if (!cfg->no_block && cfg->app_count != 0) {
-        fprintf(stderr,
-                "%s-win-fw: app rules need --app-only (they cannot be mixed"
-                " with the kill switch)\n",
                 MW_PRODUCT_SLUG);
         return 0;
     }

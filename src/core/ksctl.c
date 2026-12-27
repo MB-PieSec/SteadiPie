@@ -790,6 +790,29 @@ int mw_ksctl_pin_blocked(const mw_ksctl *c)
 /* D5d-2: exempt-interface sets compare as unordered sets, not ordered lists
  * -- live backend facts come from an interface allowlist whose member order
  * is not part of the contract either renderer promises to preserve. */
+static int ifname_equal(const char *a, const char *b)
+{
+#ifdef _WIN32
+    size_t i;
+
+    for (i = 0;; i++) {
+        unsigned char ca = (unsigned char)a[i];
+        unsigned char cb = (unsigned char)b[i];
+
+        if (ca >= 'A' && ca <= 'Z')
+            ca = (unsigned char)(ca - 'A' + 'a');
+        if (cb >= 'A' && cb <= 'Z')
+            cb = (unsigned char)(cb - 'A' + 'a');
+        if (ca != cb)
+            return 0;
+        if (ca == '\0')
+            return 1;
+    }
+#else
+    return strcmp(a, b) == 0;
+#endif
+}
+
 static int exempt_sets_equal(const mw_fw_policy *cfg, const mw_fw_live *live)
 {
     size_t i, j;
@@ -798,7 +821,7 @@ static int exempt_sets_equal(const mw_fw_policy *cfg, const mw_fw_live *live)
         int found = 0;
 
         for (j = 0; j < live->exempt_count; j++) {
-            if (strcmp(cfg->exempt[i], live->exempt[j]) == 0) {
+            if (ifname_equal(cfg->exempt[i], live->exempt[j])) {
                 found = 1;
                 break;
             }
@@ -810,7 +833,7 @@ static int exempt_sets_equal(const mw_fw_policy *cfg, const mw_fw_live *live)
         int found = 0;
 
         for (i = 0; i < cfg->exempt_count; i++) {
-            if (strcmp(cfg->exempt[i], live->exempt[j]) == 0) {
+            if (ifname_equal(cfg->exempt[i], live->exempt[j])) {
                 found = 1;
                 break;
             }

@@ -64,6 +64,26 @@ int main(void)
             MW_CHECK(armed == 0 || armed == 1);
         }
     }
+    {
+        mw_fw_live live;
+
+        rc = mw_fw_read_live_facts(fw, &live);
+        if (rc != MW_OK) {
+            if (strict) {
+                fprintf(stderr,
+                        "wfp_backend: FAIL strict mode (MW_STRICT_SKIPS=1): "
+                        "mw_fw_read_live_facts returned %s\n",
+                        mw_strerror(rc));
+                MW_CHECK(rc == MW_OK);
+            } else {
+                printf("wfp_backend: SKIP live WFP live-facts query (%s; "
+                       "set MW_STRICT_SKIPS=1 to require it)\n",
+                       mw_strerror(rc));
+            }
+        } else {
+            MW_CHECK(live.parsed == 0 || live.parsed == 1);
+        }
+    }
     mw_fw_close(fw);
     return mw_test_failures ? 1 : 0;
 }

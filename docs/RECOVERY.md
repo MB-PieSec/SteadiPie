@@ -212,9 +212,9 @@ steadipie-win-svc.exe stop                           # stop the service
 steadipie-win-svc.exe uninstall                      # remove the service
 ```
 
-`disarm` removes the persistent WFP filters (kill switch or app rules).
-If the machine is offline, `disarm` is the recovery path — it needs no
-service running.
+`disarm` removes all product WFP filters (persistent fail-closed base,
+runtime policy permits and layered app rules). If the machine is offline,
+`disarm` is the recovery path — it needs no service running.
 
 ## 6. Wipe everything (Linux install)
 

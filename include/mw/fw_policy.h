@@ -11,7 +11,13 @@
 
 #define MW_FW_MAX_PINS MW_IPC_NFT_MAX_PINS
 #define MW_FW_MAX_EXEMPT MW_IPC_NFT_MAX_EXEMPT
+#ifdef _WIN32
+/* Windows adapter aliases can be much longer than Linux IFNAMSIZ; the IPC
+ * protocol limit is widened separately in WP12. */
+#define MW_FW_IFNAME_MAX 256
+#else
 #define MW_FW_IFNAME_MAX MW_IPC_NFT_IFNAME_MAX
+#endif
 #define MW_FW_ADDR_MAX MW_IPC_NFT_ADDR_MAX
 #define MW_FW_MAX_USER_RULES MW_IPC_RULE_MAX
 #define MW_FW_CGROUP_MAX MW_IPC_RULE_PATTERN_MAX

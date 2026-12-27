@@ -128,59 +128,124 @@ facts (`mw_fw_live`). `ksctl` no longer stores or renders nft text: it calls
 the policy into its native form. The nft backend renders byte-identical Linux
 output through the existing golden-tested renderers and parses live text into
 the neutral facts; the mock backend keeps its test-visible nft text fixture.
-WFP policy compilation, live truth and full WFP parity remain WP9b, so the WFP
-policy/live-fact hooks return `MW_ERR_UNSUPPORTED` while its existing text CLI
-path is unchanged.
+The WFP backend implements the same policy hooks in WP9b (below) and its
+existing text CLI path is compiled through the same filter planner.
 
-## WFP firewall (M12.2)
+## WFP firewall (M12.2, WP9b parity)
 
-The backend (`mw_win_fw`, `src/fw/fw_wfp.c`) owns one persistent WFP provider,
-sublayer and deterministic filter set. A ruleset is parsed from the same
-line-based text grammar as `include/mw/wfp_rules.h`: `block` (required), then
-`allow loopback`, optional `allow lan`, `allow IP:PORT`, `allow-if ALIAS`.
-One transaction replaces the previous filters. Every object is persistent, so
-BFE restores the last applied ruleset at boot before the network is up.
+The backend (`mw_win_fw`, `src/fw/fw_wfp.c`) owns one WFP provider, sublayer
+and deterministic filter key set. `include/mw/wfp_plan.h` / `src/fw/wfp_plan.c`
+compile the neutral policy into typed filter entries (unit-tested on Linux and
+Wine via `win_wfp_rules`): layers v4/v6 connect + accept, actions, weights and
+persistence. Weight order mirrors the Linux first-match chain: loopback >
+daemon self-exemption > exempt interfaces > pinned endpoints > DNS 53/853
+drops > blocked override > app rules > tunnel/LAN permits > IPv6 drop >
+blocked baseline > fail-closed base. Pinned endpoints stay above DNS drops;
+DNS drops stay above LAN/tunnel permits; app rules sit below the kill-switch
+invariants and above the armed tunnel/LAN permits, so app allows never pierce
+a blocked state and app blocks still apply while armed.
 
-Because there is no Windows daemon yet, the safety controls mirror
-`steadipiectl fw` in a standalone elevated console tool:
+Persistence is split deliberately:
+
+- **Persistent fail-closed base**: the base block-all rules, loopback,
+  pinned endpoints, DNS 53/853 drops, blanket IPv6 drop, optional LAN ranges
+  and (only while blocked) the blocked-override block-all are marked
+  persistent. BFE restores them at boot before the network is up; a crash or
+  reboot leaves traffic fail-closed (only loopback/pins/explicit LAN remain).
+- **Dynamic runtime permits**: the calling service executable's ALE app-id
+  exemption (`steadipie-win-svc.exe` when run by the service), exempt
+  interface LUID permits and detected tunnel LUID permits are non-persistent.
+  Interface aliases are resolved to current LUIDs through `GetIfTable2`
+  (tunnel classification mirrors `netmon_win32.c`), sorted deterministically,
+  capped at 16 tunnel interfaces, and rebuilt by the next policy apply.
+  Interface-alias and app-id permits therefore never become stale persistent
+  LUIDs across reboot; a newly appeared tunnel waits for the next apply and
+  stays blocked meanwhile (fail closed). Exempt aliases match
+  case-insensitively; an alias absent from the current adapter table is
+  skipped (that interface stays blocked, the policy still applies and live
+  truth later reports the missing permit) rather than aborting the apply and
+  risking a fail-open clear.
+- Bridge/app rules are applied in the reserved app key range, separate from
+  the policy key range. Applying a policy leaves app rules in place and
+  applying app rules leaves the policy in place; a mixed text ruleset replaces
+  both in one WFP transaction. `block-app` is persistent (safe if BFE
+  restarts) and matches both IPv4/IPv6 outbound connects; `allow-app` is
+  runtime-only and IPv4-only (parity with Linux cgroup `direct`), so reboot
+  cannot keep an allow rule alive. `block`/`allow` app rules keep their order
+  via descending weights. The backend accepts mixed kill-switch+app text and
+  the standalone tool no longer rejects `--app-block`/`--allow-app`
+  combinations; `--app-only` remains for app-only rules.
+
+`mw_fw_apply_policy()` returns `MW_ERR_UNSUPPORTED` for non-empty neutral
+cgroup user rules until Windows app-path mapping lands in WP15; the CLI and
+future service policy path keep app rules layered as above. Policy/live/clear
+operations take a cross-session named mutex and one WFP transaction, so a
+concurrent `disarm` and apply linearize instead of racing half-deleted
+filters. Live truth (`mw_fw_read_live_facts`) queries the installed product
+filters directly: metadata on key 0 identifies armed/blocked and options, and
+every required base filter, DNS drop, pin, exempt LUID (reverse-resolved to
+its alias), tunnel LUID permit and blocked override is validated with its
+action/layer/persistence; missing or inconsistent pieces report unknown or
+mismatch rather than trusting cached state.
+
+Text grammar extensions in `include/mw/wfp_rules.h` (all optional, old output
+unchanged): `armed`, `dns-takeover`, `allow-ipv6-tunnel`, with `block` first
+and app rules allowed after the kill-switch exceptions:
 
 ```
-steadipie-win-fw.exe dry-run [--allow-lan] [--pin IP:PORT] [--allow-interface NAME]
-steadipie-win-fw.exe dry-run --app-only --app-block PATH [--app-allow PATH]...
-steadipie-win-fw.exe apply [same] --dev-revert-after=<seconds>
+steadipie-win-fw.exe dry-run [--armed] [--allow-lan] [--dns-takeover]
+    [--allow-ipv6-tunnel] [--pin IP:PORT]... [--allow-interface NAME]...
+    [--app-block PATH]... [--app-allow PATH]... [--app-only]
+steadipie-win-fw.exe apply [same options] --dev-revert-after=<seconds>
 steadipie-win-fw.exe status
 steadipie-win-fw.exe disarm
 ```
 
 `apply` refuses to run without `--dev-revert-after`, spawns a detached reverter
-that removes the rules after N seconds unless the operator types `keep`, and
-`disarm` removes them locally at any time (elevated, no daemon). If the
-reverter cannot open the WFP backend or clear the rules, `apply` reports
-`COULD NOT REMOVE rules` and exits nonzero instead of claiming success;
-recovery from a persistent ruleset is `steadipie-win-fw.exe disarm` in an
-elevated prompt.
+that removes all product filters after N seconds unless the operator types
+`keep`, and `disarm` removes them locally at any time (elevated, no daemon).
+If the reverter cannot open the WFP backend or clear the rules, `apply`
+reports `COULD NOT REMOVE rules` and exits nonzero. The reverter's `clear`
+removes the persistent base too; if a snapshot/VM test leaves a blocking
+ruleset, recovery is `steadipie-win-fw.exe disarm` in an elevated prompt.
 
-The WFP calls were cross-compiled with MinGW-w64; the ruleset render/parse
-logic is unit-tested and also run under Wine. `steadipie-win-test-wfp-backend.exe`
-links and calls the backend (`mw_fw_open("wfp")`) and queries read-only state
-(`mw_fw_name`, `mw_fw_is_armed`) before closing; it never applies or clears
-rules. On a non-elevated or Wine host it asserts the documented `MW_ERR_IO`
-open failure and prints a SKIP reason; with `MW_STRICT_SKIPS=1` it requires
-open plus read-only status to succeed. A live kill-switch `apply` still needs
-a real elevated Windows machine with `--dev-revert-after`.
+The WFP calls were cross-compiled with MinGW-w64; plan/ordering/persistence,
+text render/parse and ruleset byte/limits tests run on Linux and under Wine
+(`win_wfp_rules`). `steadipie-win-test-wfp-backend.exe` links the backend and
+queries read-only state (`mw_fw_name`, `mw_fw_is_armed`,
+`mw_fw_read_live_facts`); on a non-elevated/Wine host it asserts the
+documented `MW_ERR_IO` and prints SKIP, while `MW_STRICT_SKIPS=1` requires
+open, armed status and live-facts read to succeed. Live WFP/BFE behavior is
+**not verified here** and requires the real elevated Windows VM matrix:
 
-## Per-app rules (M12.4)
+| Check | Command (elevated, snapshot recommended) | Expected |
+| --- | --- | --- |
+| Dry-run grammar | `steadipie-win-fw.exe dry-run --armed --dns-takeover --allow-ipv6-tunnel --allow-lan --pin 203.0.113.9:51820 --allow-interface "Ethernet"` | Prints the extended armed text; no WFP objects touched. |
+| Blocked apply/revert | `steadipie-win-fw.exe apply --dns-takeover --pin <vpn-ip>:<port> --dev-revert-after=30` | Non-pin v4/v6 traffic and direct DNS 53/853 blocked; loopback/pin work; after 30 s command reports rules removed and `status` shows `armed: no`. |
+| Armed apply/options | `steadipie-win-fw.exe apply --armed --dns-takeover --allow-ipv6-tunnel --allow-lan --pin <vpn-ip>:<port> --dev-revert-after=60` | Traffic through the tunnel works; direct UDP/TCP 53/853 is blocked except daemon-self/pins; LAN/IPv6-tunnel behavior as configured; `status` shows `armed: yes`. |
+| Exempt interface | Add `--allow-interface "<alias>"` to an armed apply (also test different alias casing) | Traffic over that alias is permitted; a nonexistent alias is skipped (that interface stays blocked, policy still applies fail-closed; live truth/mismatch will flag it). |
+| App layering | While armed, apply `--app-block C:\Apps\x.exe` (or `--app-only` separately), then reapply policy | App block still blocks x.exe; applying app-only does not remove kill-switch status; allow-app cannot pierce blocked apply (`--app-only --app-allow ...` then blocked `apply`); app path missing fails the transaction without replacing previous rules. |
+| Persistent base vs dynamic | Armed apply with `--dev-revert-after=300`, snapshot/reboot or kill BFE/daemon equivalent, then inspect `status` plus outbound traffic before next apply | Persistent fail-closed base remains: block-all, loopback, pins, configured DNS drops, IPv6 drop and optional LAN ranges (no dynamic daemon/exempt/tunnel permits), so non-pin/non-LAN traffic stays blocked until next apply; `disarm` removes everything. |
+| Disarm race | Start `apply --armed --dev-revert-after=20` in one elevated prompt and `disarm` near timer expiry in another; repeat | Operations serialize; final state is either cleanly disarmed (`status armed:no`) or a fully applied ruleset reclaimed by the revert timer; no failed-clear exit-0 or half-applied filter set. |
+| Live truth/read-only smoke | `set MW_STRICT_SKIPS=1 && steadipie-win-test-wfp-backend.exe` with a policy installed | Backend open, armed status and `mw_fw_read_live_facts` return success; deleting a required filter/failing BFE reports unknown/mismatch through the later daemon status surface. |
+| Failed revert/loud failure | Run `apply --dev-revert-after=5`, stop BFE before expiry (VM only) | Reverter exits nonzero; parent reports `COULD NOT REMOVE rules` with disarm hint; restore BFE and run `disarm`. |
+
+## Per-app rules (M12.4, layered WP9b)
 
 Tier-2 app rules use `FWPM_CONDITION_ALE_APP_ID` with the app id from
-`FwpmGetAppIdFromFileName0`, on the same connect/accept layers as the kill
-switch. They are a **separate ruleset form** — `block-app PATH` /
-`allow-app PATH` lines with no `block` — because applying one ruleset
-replaces the other: an `allow-app` must never be able to pierce a triggered
-kill switch, so the renderer and parser reject any mix of the two forms,
-including hand-written text. App paths must be absolute (drive letter or
-UNC); the target file must exist when the rules are applied, or the whole
-apply fails and the previous ruleset stays. Rules keep their given order
-(first match wins, via descending filter weights), up to 32 per ruleset.
+`FwpmGetAppIdFromFileName0` on the outbound connect layers. They now coexist
+with the kill-switch policy in separate deterministic key ranges and weight
+bands: in blocked mode the blocked-override block sits above app rules, so an
+`allow-app` can never pierce a triggered kill switch; in armed mode app rules
+sit beneath the loopback/daemon/exempt/pin/DNS invariants and above tunnel/LAN
+permits, so first-match ordering still works for `block-app`/`allow-app`.
+`block-app` rules are persistent; `allow-app` rules are runtime-only and cover
+IPv4 connects (matching Linux `direct`), so a reboot cannot preserve an allow
+rule. The text grammar accepts app rules after kill-switch exceptions or alone
+with `--app-only`; `--app-only` still replaces only the app range, leaving the
+kill-switch policy installed. Paths must be absolute (drive letter or UNC);
+the target file must exist when applied or the transaction aborts leaving the
+previous ruleset intact. Up to 32 app rules per ruleset are supported.
 
 ```
 steadipie-win-fw.exe dry-run --app-only --app-block C:\Apps\blocked.exe --app-allow C:\Apps\ok.exe
@@ -188,13 +253,8 @@ steadipie-win-fw.exe apply --app-only --app-block C:\Apps\blocked.exe --dev-reve
 steadipie-win-fw.exe status   (kill-switch state only; app rules are not "armed")
 ```
 
-Note that an app-only `apply` replaces a previously applied kill-switch
-ruleset (and vice versa) — the backend owns one filter set. Re-apply the
-kill-switch ruleset (`apply --dev-revert-after=...`) afterwards if you need
-both behaviours over time; they never coexist in one ruleset. The 32-rule
-maximum at the longest valid path lengths is covered by the portable
-render/parse test. As in M12.2, a live apply still needs a real Windows
-machine with `--dev-revert-after`.
+As with the WFP policy above, live app-layer behavior needs the real Windows
+VM matrix.
 
 ## Named-pipe IPC, timezone and service (M12.3)
 

@@ -59,11 +59,16 @@ mw_err mw_wfp_pin_parse(const char *s, mw_wfp_pin *out)
 
 mw_err mw_wfp_pin_format(const mw_wfp_pin *pin, char *out, size_t cap)
 {
+    size_t len = 0;
     int n;
 
-    if (!pin || !out || pin->port == 0 || pin->addr[0] == '\0')
+    if (!pin || !out || pin->port == 0)
         return MW_ERR_INVALID;
-    if (strchr(pin->addr, ':'))
+    while (len < MW_WFP_ADDR_MAX && pin->addr[len] != '\0')
+        len++;
+    if (len == 0 || len >= MW_WFP_ADDR_MAX)
+        return MW_ERR_INVALID;
+    if (memchr(pin->addr, ':', len))
         n = snprintf(out, cap, "[%s]:%u", pin->addr, pin->port);
     else
         n = snprintf(out, cap, "%s:%u", pin->addr, pin->port);
@@ -72,13 +77,14 @@ mw_err mw_wfp_pin_format(const mw_wfp_pin *pin, char *out, size_t cap)
     return MW_OK;
 }
 
-static int ifname_valid(const char *name)
+int mw_wfp_ifname_valid(const char *name)
 {
-    size_t i, len;
+    size_t i, len = 0;
 
     if (!name)
         return 0;
-    len = strlen(name);
+    while (len < MW_WFP_IFNAME_MAX && name[len] != '\0')
+        len++;
     if (len == 0 || len >= MW_WFP_IFNAME_MAX)
         return 0;
     for (i = 0; i < len; i++) {
@@ -92,11 +98,12 @@ static int ifname_valid(const char *name)
 
 int mw_wfp_app_path_valid(const char *path)
 {
-    size_t i, len;
+    size_t i, len = 0;
 
     if (!path)
         return 0;
-    len = strlen(path);
+    while (len < MW_WFP_APP_MAX && path[len] != '\0')
+        len++;
     if (len < 4 || len >= MW_WFP_APP_MAX)
         return 0;
     for (i = 0; i < len; i++) {
@@ -143,12 +150,12 @@ mw_err mw_wfp_ruleset(const mw_wfp_config *cfg, char *out, size_t cap)
         cfg->exempt_count > MW_WFP_MAX_EXEMPT ||
         cfg->app_count > MW_WFP_MAX_APPS)
         return MW_ERR_INVALID;
-    /* The kill-switch form and the Tier-2 app form are never mixed. */
+    /* App-only form must not carry kill-switch options; kill-switch form may
+     * carry layered app rules after its exceptions. */
     if (cfg->no_block &&
-        (cfg->app_count == 0 || cfg->allow_lan || cfg->pin_count != 0 ||
-         cfg->exempt_count != 0))
-        return MW_ERR_INVALID;
-    if (!cfg->no_block && cfg->app_count != 0)
+        (cfg->app_count == 0 || cfg->allow_lan || cfg->armed ||
+         cfg->dns_takeover || cfg->ipv6_allow_tunnel ||
+         cfg->pin_count != 0 || cfg->exempt_count != 0))
         return MW_ERR_INVALID;
     o.p = out;
     o.left = cap;
@@ -158,6 +165,12 @@ mw_err mw_wfp_ruleset(const mw_wfp_config *cfg, char *out, size_t cap)
     if (!cfg->no_block) {
         put(&o, "block\n");
         put(&o, "allow loopback\n");
+        if (cfg->armed)
+            put(&o, "armed\n");
+        if (cfg->dns_takeover)
+            put(&o, "dns-takeover\n");
+        if (cfg->ipv6_allow_tunnel)
+            put(&o, "allow-ipv6-tunnel\n");
         if (cfg->allow_lan)
             put(&o, "allow lan\n");
         for (i = 0; i < cfg->pin_count; i++) {
@@ -181,7 +194,7 @@ mw_err mw_wfp_ruleset(const mw_wfp_config *cfg, char *out, size_t cap)
         for (i = 0; i < cfg->exempt_count; i++) {
             char line[MW_WFP_IFNAME_MAX + 16];
 
-            if (!ifname_valid(cfg->exempt[i]))
+            if (!mw_wfp_ifname_valid(cfg->exempt[i]))
                 return MW_ERR_INVALID;
             {
                 int n = snprintf(line, sizeof line, "allow-if %s\n",
@@ -227,6 +240,8 @@ mw_err mw_wfp_rules_parse(const char *text, mw_wfp_rules *out)
     const char *p;
     int saw_block = 0;
     int saw_app = 0;
+    int saw_armed = 0, saw_dns = 0, saw_v6tun = 0;
+    size_t app_count = 0;
 
     if (!text || !out)
         return MW_ERR_INVALID;
@@ -260,15 +275,33 @@ mw_err mw_wfp_rules_parse(const char *text, mw_wfp_rules *out)
                    strncmp(s, "allow-app ", 10) == 0) {
             const char *path = s + 10;
 
-            if (saw_block || (!saw_app && out->count != 0) ||
-                !mw_wfp_app_path_valid(path))
+            if ((!saw_block && !saw_app && out->count != 0) ||
+                (!saw_block && saw_app && out->count != app_count) ||
+                !mw_wfp_app_path_valid(path) ||
+                app_count >= MW_WFP_MAX_APPS)
                 return MW_ERR_INVALID;
             saw_app = 1;
+            app_count++;
             r->type = s[0] == 'a' ? MW_WFP_RULE_APP_ALLOW
                                  : MW_WFP_RULE_APP_BLOCK;
             memcpy(r->app, path, strlen(path) + 1);
         } else if (saw_app) {
-            return MW_ERR_INVALID; /* no kill-switch exceptions with app rules */
+            return MW_ERR_INVALID; /* no kill-switch lines after app rules */
+        } else if (strcmp(s, "armed") == 0) {
+            if (!saw_block || saw_armed)
+                return MW_ERR_INVALID;
+            saw_armed = 1;
+            r->type = MW_WFP_RULE_ARMED;
+        } else if (strcmp(s, "dns-takeover") == 0) {
+            if (!saw_block || saw_dns)
+                return MW_ERR_INVALID;
+            saw_dns = 1;
+            r->type = MW_WFP_RULE_DNS_TAKEOVER;
+        } else if (strcmp(s, "allow-ipv6-tunnel") == 0) {
+            if (!saw_block || saw_v6tun)
+                return MW_ERR_INVALID;
+            saw_v6tun = 1;
+            r->type = MW_WFP_RULE_IPV6_ALLOW_TUNNEL;
         } else if (strcmp(s, "allow loopback") == 0) {
             r->type = MW_WFP_RULE_LOOPBACK;
         } else if (strcmp(s, "allow lan") == 0) {
@@ -285,7 +318,7 @@ mw_err mw_wfp_rules_parse(const char *text, mw_wfp_rules *out)
         } else if (strncmp(s, "allow-if ", 9) == 0) {
             const char *name = s + 9;
 
-            if (!ifname_valid(name))
+            if (!mw_wfp_ifname_valid(name))
                 return MW_ERR_INVALID;
             r->type = MW_WFP_RULE_IF;
             memcpy(r->ifname, name, strlen(name) + 1);

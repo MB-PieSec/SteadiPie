@@ -182,6 +182,7 @@ add_library(mw_common STATIC
     src/fw/fw_nft.c
     src/fw/nft_rules.c
     src/fw/wfp_rules.c
+    src/fw/wfp_plan.c
 )
 target_include_directories(mw_common
     PUBLIC
@@ -297,13 +298,14 @@ if(WIN32)
         src/fw/fw_wfp.c
         src/fw/nft_rules.c
         src/fw/wfp_rules.c
+        src/fw/wfp_plan.c
     )
     target_include_directories(mw_win_fw PUBLIC
         ${CMAKE_BINARY_DIR}/include
         ${CMAKE_SOURCE_DIR}/include)
     target_compile_definitions(mw_win_fw PUBLIC
         _WIN32_WINNT=0x0A00 WIN32_LEAN_AND_MEAN)
-    target_link_libraries(mw_win_fw PUBLIC fwpuclnt iphlpapi ws2_32
+    target_link_libraries(mw_win_fw PUBLIC fwpuclnt iphlpapi ws2_32 advapi32
         PRIVATE mw_win_hardening)
 
     add_executable(${MW_PRODUCT_SLUG}-win-fw src/win/fw_main.c)

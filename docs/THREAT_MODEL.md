@@ -646,25 +646,37 @@ public IP. It does not change the IP; it aligns everything around it.
   shows a red unreachable state when the service is down. It originated as
   the M12.1 toolchain smoke window (MinGW-w64/Wine result in
   `docs/WINDOWS.md`); there is still no full daemon port behind it.
-- Windows WFP backend (M12.2): `steadipie-win-fw.exe` owns a persistent WFP
-  provider/sublayer and deterministic filter keys (block all at ALE auth
-  connect/accept for v4/v6, permits for loopback, pinned endpoints, optional
-  LAN and exempt interface aliases). Every object is persistent, so BFE
-  restores the last applied ruleset at boot; `disarm` removes only this
-  product's objects. The WFP API calls were only cross-compiled in M12.2
-  (no Windows machine/VM), so the backend is not yet verified against a live
-  BFE. The renderer/parser is unit-tested and run under Wine.
-- Windows per-app rules (M12.4): `block-app`/`allow-app` rules match the
-  ALE app-id of one executable on the same WFP layers as the kill switch.
-  They are a separate ruleset form from the kill switch and the two are
-  never mixed (renderer and parser both reject a mix), so an app allow can
-  never pierce a triggered kill switch; applying either form replaces the
-  other because the backend owns one filter set. App ids are derived from
-  the file name at apply time — the target file must exist then, and a
-  missing file fails the whole apply (previous ruleset kept). The condition
-  GUID and constant were taken from the Windows SDK headers (the MinGW
-  headers omit them) and, like all WFP calls here, were cross-compiled
-  only, not run against a live BFE.
+- Windows WFP backend (M12.2, WP9b): `steadipie-win-fw.exe` (and the future
+  service policy path) owns one persistent WFP provider/sublayer and
+  deterministic filter keys. The persistent fail-closed base contains
+  block-all at ALE connect/accept for v4/v6, loopback, pinned endpoints, DNS
+  53/853 drops, a blanket IPv6 drop, optional LAN ranges and (in blocked mode)
+  an override block above the app band; BFE restores this base at boot. The
+  dynamic runtime permits (daemon executable ALE app-id exemption, exempt
+  interface LUID permits, detected tunnel LUID permits) are non-persistent and
+  rebuilt on the next policy apply; after a crash/reboot only the base and
+  static permits remain, failing closed until the service reapplies. Weight
+  ordering mirrors Linux first-match (loopback, daemon, exempt interfaces,
+  pins, DNS drops, app rules, tunnel/LAN, IPv6 drop, base block; blocked mode
+  puts the override above app rules and exception/LAN permits above it).
+  Policy/app/clear operations are serialized with a cross-session named mutex
+  and one transaction so concurrent disarm/apply cannot leave a half-applied
+  filter set. What this does not cover: the service daemon's local-disarm
+  marker/auto-reapply race handling is wired with the full daemon in WP11a;
+  WFP live truth and filter semantics require the real elevated Windows VM
+  acceptance (WP17/WP18) and have not been run against a live BFE here.
+- Windows per-app rules (M12.4, WP9b): `block-app`/`allow-app` match the ALE
+  app-id of one executable on the outbound connect layers. They coexist with
+  the kill-switch policy in a reserved key range and weight band rather than
+  replacing it: `allow-app` is runtime-only and IPv4-only (Linux `direct`
+  parity) and sits below kill-switch invariants and above armed tunnel/LAN
+  permits, so it cannot pierce blocked mode; `block-app` is persistent and
+  ordered before later app rules. App ids are derived from the file name at
+  apply time — the target file must exist then, and a missing file aborts the
+  transaction leaving the previous ruleset. The condition GUID and constant
+  were taken from the Windows SDK headers (the MinGW headers omit them) and,
+  like all WFP calls here, were cross-compiled only, not run against a live
+  BFE.
 - Windows IPC, timezone and service (M12.3): the named pipe uses a protected
   DACL (System/Administrators full control, interactive users read/write),
   rejects remote clients and is first-instance only, so another process
