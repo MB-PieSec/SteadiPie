@@ -765,12 +765,15 @@ public IP. It does not change the IP; it aligns everything around it.
   UI stays unprivileged. Health diagnostics use the Windows check set above.
   What this does not cover: Wine renders every demo screen headlessly and
   tests worker threads/process helpers/export paths, but real Windows UI
-  behavior, UAC prompt flow, tray/single-instance/autostart (WP13), launcher
-  and browser discovery (WP15), hotkey helper (WP16), and installer/signing
-  (WP17) remain for their tasks and real-VM checks. The Win32 placeholder
-  instance guard allows multiple UI processes until WP13 installs the named
-  mutex/activation channel, and the service-start helper's elevated child is
-  trusted only by its sibling path resolution and fixed command line.
+  behavior, UAC prompt flow, tray/single-instance/autostart interaction with
+  Explorer (WP13 implements the mechanics), launcher and browser discovery
+  (WP15), hotkey helper (WP16), and installer/signing (WP17) remain for their
+  tasks and real-VM checks. WP13 adds a per-session named mutex and
+  activation event (`Local\<slug>-ui-*`), a native tray icon with
+  `TaskbarCreated` recovery, HKCU Run autostart (`<slug>` value with quoted
+  exe path + `--minimized`), AppUserModelID and icon/version resources; the
+  service-start helper's elevated child is trusted only by its sibling path
+  resolution and fixed command line.
 - Windows IPC, timezone and service (M12.3): the named pipe uses a protected
   DACL (System/Administrators full control, interactive users read/write),
   rejects remote clients and is first-instance only, so another process

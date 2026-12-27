@@ -333,7 +333,13 @@ if(WIN32)
     target_link_libraries(${MW_PRODUCT_SLUG}-win-svc PRIVATE mw_win_common
         mw_win_fw mw_win_hardening)
 
+    set(MW_APP_ICON_PATH "${CMAKE_SOURCE_DIR}/packaging/desktop/app.ico")
+    configure_file(
+        packaging/windows/app.rc.in
+        ${CMAKE_BINARY_DIR}/app.rc
+        @ONLY)
     add_executable(${MW_PRODUCT_SLUG}-win
+        ${CMAKE_BINARY_DIR}/app.rc
         src/ui/main.c
         src/ui/strings.c
         src/ui/daemon_client.c

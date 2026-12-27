@@ -641,14 +641,44 @@ replaced by `src/ui/win32_desktop.c`:
   shared redacted bundle; all page strings that referenced Linux command names
   have Windows wording (`steadipie-win-svc.exe`, `steadipie-win-fw.exe`,
   `%ProgramData%\<slug>\users.conf`).
-- **WP13** replaces the Win32 placeholder instance/tray/autostart hooks with
-  the named-mutex activation channel, native tray icon and HKCU Run entry.
+- Desktop lifecycle integration is in **WP13** below.
 
 Tests: `steadipie-win-test-ui.exe` (`win_ui`) covers thread actions, Win32
 process start/poll/terminate, sibling resolution, temp paths and site export;
 `tests/test_win_ui.py` (`win_ui_screens`, when host Python is available) runs
 the full app headlessly under Wine for every page using demo states and checks
 the produced PNGs.
+
+## Windows desktop lifecycle (WP13)
+
+`src/ui/win32_desktop.c` provides the Win32 desktop integration for the full
+app:
+
+- **Single instance/activation:** `ui_instance_acquire` creates the
+  per-session named mutex/config event `Local\<slug>-ui-*`; a second launch
+  sets the primary instance's activation event and exits, and the primary's
+  frame/tray loop polls it and brings the window to the front.
+- **Tray icon:** `ui_tray_create` registers a hidden top-level window and adds
+  a `NOTIFYICONDATAW` icon (resource ID 101, loaded from `app.ico`, fallback
+  system icon). Left click/double click opens the app; right click builds the
+  localized Open / Settings / Event log / Quit menu. `TaskbarCreated` is
+  handled to recreate the icon after Explorer restarts. `ui_tray_poll` pumps
+  the window/menu messages. `--minimized` starts hidden when the tray exists.
+- **Start at login:** HKCU `Software\Microsoft\Windows\CurrentVersion\Run`
+  value named `<slug>` quotes the current executable and adds `--minimized`;
+  enabling writes `REG_SZ`, disabling deletes the value. Availability and
+  read/write failures are reported to the Settings screen.
+- **Window activation:** `ui_window_bring_to_front` restores minimized CUI
+  windows and calls `ShowWindow`/`SetForegroundWindow`/`SetWindowPos` on the
+  native `HWND`.
+- **Identity/resources:** `ui_desktop_init` sets AppUserModelID
+  `MB-PieSec.<slug>`. `packaging/desktop/app.ico` (16/32/48/128 PNG entries)
+  and `packaging/windows/app.rc.in` compile icon resource 101 plus version
+  metadata (product/file version from the CMake project version). WP17 adds
+  Start Menu shortcuts and installer metadata on top of these.
+
+Tests in `win_ui` cover single-instance/activation polling, tray create/poll/
+destroy, and HKCU Run enable/disable with original value restore.
 
 ## Cross-build from Linux (MinGW-w64)
 
@@ -742,9 +772,10 @@ native app build.
   diagnostics. The full framed UI is implemented in **WP12**. The standalone
   `steadipie-win-fw.exe` tool is still available for local WFP dry-run/recovery.
 - Windows desktop lifecycle (tray, named-mutex single instance, autostart,
-  resources/AppUserModelID) is **WP13**; native messaging host/registration is
-  **WP14**; Windows launcher/hardened browser is **WP15**; hotkey helper is
-  **WP16**; installer/signing is **WP17**; CI/release/site/docs are **WP18**.
+  resources/AppUserModelID) is implemented in **WP13**. Native messaging
+  host/registration is **WP14**; Windows launcher/hardened browser is
+  **WP15**; hotkey helper is **WP16**; installer/signing is **WP17**;
+  CI/release/site/docs are **WP18**.
 - WFP translation is compile-checked only on this Linux host; run it under
   `--dev-revert-after` on real Windows before relying on it.
 - The Linux build is unchanged and remains the only fully tested one;

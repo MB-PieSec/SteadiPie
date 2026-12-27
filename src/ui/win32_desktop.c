@@ -13,6 +13,7 @@
 #include <mw/win_path.h>
 #include <windows.h>
 #include <shellapi.h>
+#include <shobjidl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -23,20 +24,110 @@
 #include "window.h"
 #include "ui.h"
 
+#define MW_UI_RUN_KEY L"Software\\Microsoft\\Windows\\CurrentVersion\\Run"
+#define MW_UI_TRAY_ICON_ID 101
+#define MW_UI_TRAY_CALLBACK (WM_APP + 1)
+
+static int widen(const char *src, wchar_t *dst, size_t cap)
+{
+    return mw_win_utf8_to_wide(src, dst, cap) == MW_OK;
+}
+
+void ui_desktop_init(void)
+{
+    char app_id[128];
+    wchar_t wide[128];
+
+    (void)snprintf(app_id, sizeof app_id, "MB-PieSec." MW_PRODUCT_SLUG);
+    if (widen(app_id, wide, sizeof wide / sizeof wide[0]))
+        (void)SetCurrentProcessExplicitAppUserModelID(wide);
+}
+
+static int run_value_name(wchar_t *name, size_t cap)
+{
+    return widen(MW_PRODUCT_SLUG, name, cap);
+}
+
 int ui_autostart_available(void)
 {
-    return 0;
+    HKEY key = NULL;
+
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, MW_UI_RUN_KEY, 0, KEY_QUERY_VALUE,
+                      &key) != ERROR_SUCCESS)
+        return 0;
+    RegCloseKey(key);
+    return 1;
 }
 
 int ui_autostart_enabled(void)
 {
-    return 0;
+    wchar_t name[128];
+    HKEY key = NULL;
+    DWORD type = 0, size = 0;
+    int enabled = 0;
+
+    if (!run_value_name(name, sizeof name / sizeof name[0]) ||
+        RegOpenKeyExW(HKEY_CURRENT_USER, MW_UI_RUN_KEY, 0, KEY_QUERY_VALUE,
+                      &key) != ERROR_SUCCESS)
+        return 0;
+    if (RegQueryValueExW(key, name, NULL, &type, NULL, &size) ==
+            ERROR_SUCCESS &&
+        (type == REG_SZ || type == REG_EXPAND_SZ) && size >= 2)
+        enabled = 1;
+    RegCloseKey(key);
+    return enabled;
 }
 
 mw_err ui_autostart_set(int enabled)
 {
-    (void)enabled;
-    return MW_ERR_UNSUPPORTED;
+    wchar_t name[128];
+    HKEY key = NULL;
+    LONG rc;
+
+    if (!run_value_name(name, sizeof name / sizeof name[0]))
+        return MW_ERR_INVALID;
+    rc = RegCreateKeyExW(HKEY_CURRENT_USER, MW_UI_RUN_KEY, 0, NULL, 0,
+                         KEY_SET_VALUE | KEY_QUERY_VALUE, NULL, &key, NULL);
+    if (rc != ERROR_SUCCESS)
+        return MW_ERR_IO;
+    if (!enabled) {
+        rc = RegDeleteValueW(key, name);
+        RegCloseKey(key);
+        return rc == ERROR_SUCCESS || rc == ERROR_FILE_NOT_FOUND ? MW_OK
+                                                                 : MW_ERR_IO;
+    }
+    {
+        wchar_t self[4096], cmd[4200];
+        DWORD n = GetModuleFileNameW(NULL, self,
+                                     (DWORD)(sizeof self / sizeof self[0]));
+        size_t len;
+
+        if (n == 0 || n >= sizeof self / sizeof self[0]) {
+            RegCloseKey(key);
+            return MW_ERR_IO;
+        }
+        cmd[0] = L'"';
+        memcpy(cmd + 1, self, (size_t)n * sizeof(wchar_t));
+        len = (size_t)n + 1;
+        cmd[len++] = L'"';
+        cmd[len++] = L' ';
+        cmd[len++] = L'-';
+        cmd[len++] = L'-';
+        cmd[len++] = L'm';
+        cmd[len++] = L'i';
+        cmd[len++] = L'n';
+        cmd[len++] = L'i';
+        cmd[len++] = L'm';
+        cmd[len++] = L'i';
+        cmd[len++] = L'z';
+        cmd[len++] = L'e';
+        cmd[len++] = L'd';
+        cmd[len] = L'\0';
+        rc = RegSetValueExW(key, name, 0, REG_SZ, (const BYTE *)cmd,
+                            (DWORD)((len + 1) * sizeof(wchar_t)));
+    }
+    RegCloseKey(key);
+    return rc == ERROR_SUCCESS ? MW_OK : MW_ERR_IO;
 }
 
 int ui_service_start_exec(const char *pkexec, const char *systemctl,
@@ -286,50 +377,281 @@ void ui_temp_file_delete(const char *path)
         (void)DeleteFileW(wide);
 }
 
-/* WP13 replaces these placeholders with the named-mutex activation channel
- * and native tray icon. */
-int ui_instance_acquire(ui_instance **instance)
+/* --- Single instance: per-session named mutex + activation event -------- */
+
+struct ui_instance {
+    HANDLE mutex;
+    HANDLE activate;
+};
+
+int ui_instance_acquire(ui_instance **out)
 {
-    if (instance)
-        *instance = NULL;
-    return -1;
+    char mutex_name[160], event_name[160];
+    wchar_t wmutex[160], wevent[160];
+    HANDLE mutex, event;
+    DWORD err;
+    ui_instance *inst;
+
+    if (!out)
+        return -1;
+    *out = NULL;
+    (void)snprintf(mutex_name, sizeof mutex_name,
+                   "Local\\" MW_PRODUCT_SLUG "-ui-single");
+    (void)snprintf(event_name, sizeof event_name,
+                   "Local\\" MW_PRODUCT_SLUG "-ui-activate");
+    if (!widen(mutex_name, wmutex, sizeof wmutex / sizeof wmutex[0]) ||
+        !widen(event_name, wevent, sizeof wevent / sizeof wevent[0]))
+        return -1;
+    event = CreateEventW(NULL, TRUE, FALSE, wevent);
+    if (!event)
+        return -1;
+    mutex = CreateMutexW(NULL, FALSE, wmutex);
+    err = GetLastError();
+    if (!mutex) {
+        CloseHandle(event);
+        return -1;
+    }
+    if (err == ERROR_ALREADY_EXISTS) {
+        (void)SetEvent(event);
+        CloseHandle(mutex);
+        CloseHandle(event);
+        return 0;
+    }
+    inst = calloc(1, sizeof *inst);
+    if (!inst) {
+        CloseHandle(mutex);
+        CloseHandle(event);
+        return -1;
+    }
+    inst->mutex = mutex;
+    inst->activate = event;
+    *out = inst;
+    return 1;
 }
 
 int ui_instance_poll(ui_instance *instance)
 {
-    (void)instance;
-    return 0;
+    if (!instance || !instance->activate)
+        return 0;
+    if (WaitForSingleObject(instance->activate, 0) != WAIT_OBJECT_0)
+        return 0;
+    (void)ResetEvent(instance->activate);
+    return 1;
 }
 
 void ui_instance_close(ui_instance *instance)
 {
-    (void)instance;
+    if (!instance)
+        return;
+    if (instance->activate)
+        CloseHandle(instance->activate);
+    if (instance->mutex)
+        CloseHandle(instance->mutex);
+    free(instance);
+}
+
+/* --- Native tray icon --------------------------------------------------- */
+
+struct ui_tray {
+    HWND hwnd;
+    HICON icon;
+    UINT taskbar_created;
+    int icon_added;
+    wchar_t open[128];
+    wchar_t settings[128];
+    wchar_t event_log[128];
+    wchar_t quit[128];
+    wchar_t tip[128];
+    volatile LONG action;
+};
+
+static wchar_t tray_class[128];
+
+static int tray_add_icon(ui_tray *t)
+{
+    NOTIFYICONDATAW nid;
+
+    memset(&nid, 0, sizeof nid);
+    nid.cbSize = sizeof nid;
+    nid.hWnd = t->hwnd;
+    nid.uID = 1;
+    nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+    nid.uCallbackMessage = MW_UI_TRAY_CALLBACK;
+    nid.hIcon = t->icon;
+    (void)wcsncpy(nid.szTip, t->tip, sizeof nid.szTip / sizeof nid.szTip[0] - 1);
+    nid.szTip[sizeof nid.szTip / sizeof nid.szTip[0] - 1] = L'\0';
+    t->icon_added = Shell_NotifyIconW(NIM_ADD, &nid) ? 1 : 0;
+    return t->icon_added;
+}
+
+static void tray_show_menu(ui_tray *t, HWND hwnd)
+{
+    HMENU menu = CreatePopupMenu();
+    POINT pt;
+    int cmd;
+
+    if (!menu) {
+        return;
+    }
+    (void)AppendMenuW(menu, MF_STRING, 1, t->open);
+    (void)AppendMenuW(menu, MF_STRING, 2, t->settings);
+    (void)AppendMenuW(menu, MF_STRING, 3, t->event_log);
+    (void)AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
+    (void)AppendMenuW(menu, MF_STRING, 4, t->quit);
+    (void)GetCursorPos(&pt);
+    (void)SetForegroundWindow(hwnd);
+    cmd = (int)TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
+                              pt.x, pt.y, 0, hwnd, NULL);
+    (void)DestroyMenu(menu);
+    (void)PostMessageW(hwnd, WM_NULL, 0, 0);
+    if (cmd == 1)
+        InterlockedExchange(&t->action, UI_TRAY_OPEN);
+    else if (cmd == 2)
+        InterlockedExchange(&t->action, UI_TRAY_SETTINGS);
+    else if (cmd == 3)
+        InterlockedExchange(&t->action, UI_TRAY_EVENT_LOG);
+    else if (cmd == 4)
+        InterlockedExchange(&t->action, UI_TRAY_QUIT);
+}
+
+static LRESULT CALLBACK tray_wndproc(HWND hwnd, UINT msg, WPARAM wp,
+                                     LPARAM lp)
+{
+    ui_tray *t = (ui_tray *)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+
+    if (msg == WM_NCCREATE) {
+        CREATESTRUCTW *cs = (CREATESTRUCTW *)lp;
+
+        t = (ui_tray *)cs->lpCreateParams;
+        (void)SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)t);
+        if (t)
+            t->hwnd = hwnd;
+        return TRUE;
+    }
+    if (!t)
+        return DefWindowProcW(hwnd, msg, wp, lp);
+    if (t->taskbar_created && msg == t->taskbar_created) {
+        t->icon_added = 0;
+        (void)tray_add_icon(t);
+        return 0;
+    }
+    if (msg == MW_UI_TRAY_CALLBACK) {
+        UINT ev = (UINT)LOWORD(lp);
+
+        if (ev == WM_LBUTTONDBLCLK || ev == WM_LBUTTONUP)
+            InterlockedExchange(&t->action, UI_TRAY_OPEN);
+        else if (ev == WM_RBUTTONUP || ev == WM_CONTEXTMENU)
+            tray_show_menu(t, hwnd);
+        return 0;
+    }
+    if (msg == WM_CLOSE) {
+        InterlockedExchange(&t->action, UI_TRAY_QUIT);
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
 ui_tray *ui_tray_create(const char *app_id, const char *icon_name,
                         const char *title, const ui_tray_labels *labels)
 {
+    ui_tray *t;
+    WNDCLASSEXW wc;
+    int cx, cy;
+
     (void)app_id;
     (void)icon_name;
-    (void)title;
-    (void)labels;
-    return NULL;
+    if (!labels)
+        return NULL;
+    t = calloc(1, sizeof *t);
+    if (!t)
+        return NULL;
+    if (!widen(labels->open, t->open, sizeof t->open / sizeof t->open[0]) ||
+        !widen(labels->settings, t->settings,
+               sizeof t->settings / sizeof t->settings[0]) ||
+        !widen(labels->event_log, t->event_log,
+               sizeof t->event_log / sizeof t->event_log[0]) ||
+        !widen(labels->quit, t->quit, sizeof t->quit / sizeof t->quit[0]) ||
+        !widen(title ? title : MW_PRODUCT_NAME, t->tip, sizeof t->tip /
+               sizeof t->tip[0])) {
+        free(t);
+        return NULL;
+    }
+    if (!tray_class[0] &&
+        !widen(MW_PRODUCT_SLUG "-tray-window", tray_class,
+               sizeof tray_class / sizeof tray_class[0])) {
+        free(t);
+        return NULL;
+    }
+    memset(&wc, 0, sizeof wc);
+    wc.cbSize = sizeof wc;
+    wc.lpfnWndProc = tray_wndproc;
+    wc.hInstance = GetModuleHandleW(NULL);
+    wc.lpszClassName = tray_class;
+    (void)RegisterClassExW(&wc);
+    t->taskbar_created = RegisterWindowMessageW(L"TaskbarCreated");
+    t->hwnd = CreateWindowExW(0, tray_class, L"", 0, 0, 0, 0, 0, NULL,
+                              NULL, wc.hInstance, t);
+    if (!t->hwnd) {
+        free(t);
+        return NULL;
+    }
+    cx = GetSystemMetrics(SM_CXSMICON);
+    cy = GetSystemMetrics(SM_CYSMICON);
+    if (cx <= 0)
+        cx = 16;
+    if (cy <= 0)
+        cy = 16;
+    t->icon = (HICON)LoadImageW(GetModuleHandleW(NULL),
+                                MAKEINTRESOURCEW(MW_UI_TRAY_ICON_ID),
+                                IMAGE_ICON, cx, cy, LR_DEFAULTCOLOR);
+    if (!t->icon)
+        t->icon = LoadIconW(NULL, MAKEINTRESOURCEW(32512));
+    (void)tray_add_icon(t);
+    return t;
 }
 
 void ui_tray_poll(ui_tray *tray)
 {
-    (void)tray;
+    MSG msg;
+
+    if (!tray)
+        return;
+    while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) {
+        (void)TranslateMessage(&msg);
+        (void)DispatchMessageW(&msg);
+    }
 }
 
 ui_tray_action ui_tray_take_action(ui_tray *tray)
 {
-    (void)tray;
-    return UI_TRAY_NONE;
+    LONG a;
+
+    if (!tray)
+        return UI_TRAY_NONE;
+    a = InterlockedExchange(&tray->action, 0);
+    if (a < UI_TRAY_OPEN || a > UI_TRAY_QUIT)
+        return UI_TRAY_NONE;
+    return (ui_tray_action)a;
 }
 
 void ui_tray_destroy(ui_tray *tray)
 {
-    (void)tray;
+    NOTIFYICONDATAW nid;
+
+    if (!tray)
+        return;
+    if (tray->hwnd && tray->icon_added) {
+        memset(&nid, 0, sizeof nid);
+        nid.cbSize = sizeof nid;
+        nid.hWnd = tray->hwnd;
+        nid.uID = 1;
+        (void)Shell_NotifyIconW(NIM_DELETE, &nid);
+    }
+    if (tray->hwnd)
+        (void)DestroyWindow(tray->hwnd);
+    if (tray_class[0])
+        (void)UnregisterClassW(tray_class, GetModuleHandleW(NULL));
+    free(tray);
 }
 
 void ui_window_bring_to_front(cui_app *app)
@@ -342,7 +664,11 @@ void ui_window_bring_to_front(cui_app *app)
         cui_app_restore(app);
     hwnd = (HWND)(uintptr_t)cui_app_native_window(app);
     if (hwnd && IsWindow(hwnd)) {
-        ShowWindow(hwnd, SW_RESTORE);
+        if (IsIconic(hwnd))
+            ShowWindow(hwnd, SW_RESTORE);
+        else
+            ShowWindow(hwnd, SW_SHOW);
         SetForegroundWindow(hwnd);
+        SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
     }
 }

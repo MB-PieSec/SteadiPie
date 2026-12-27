@@ -184,6 +184,9 @@ int main(int argc, char **argv)
     cui_window_placement placement;
     int have_placement = 0;
 
+#ifdef _WIN32
+    ui_desktop_init();
+#endif
     if (argc > 1) {
         if (argc == 2 && (strcmp(argv[1], "-h") == 0 ||
                           strcmp(argv[1], "--help") == 0)) {

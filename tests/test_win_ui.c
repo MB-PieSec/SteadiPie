@@ -15,10 +15,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <wchar.h>
 
 #include "ui.h"
 #include "daemon_client.h"
 #include "desktop.h"
+#include "instance.h"
+#include "tray.h"
 
 struct rec {
     volatile LONG calls;
@@ -160,6 +163,134 @@ static void test_exports_and_temp(void)
     ui_temp_file_delete(p2);
 }
 
+static void test_instance(void)
+{
+    ui_instance *first = NULL, *second = NULL;
+
+    MW_CHECK(ui_instance_acquire(&first) == 1);
+    MW_CHECK(first != NULL);
+    MW_CHECK(ui_instance_poll(first) == 0);
+    MW_CHECK(ui_instance_acquire(&second) == 0);
+    MW_CHECK(second == NULL);
+    MW_CHECK(ui_instance_poll(first) == 1);
+    MW_CHECK(ui_instance_poll(first) == 0);
+    ui_instance_close(first);
+    first = NULL;
+    MW_CHECK(ui_instance_acquire(&first) == 1);
+    ui_instance_close(first);
+}
+
+static void test_tray(void)
+{
+    ui_tray_labels labels = { "Open", "Settings", "Event log", "Quit" };
+    ui_tray *t;
+
+    ui_desktop_init();
+    t = ui_tray_create(MW_PRODUCT_SLUG, MW_PRODUCT_SLUG, MW_PRODUCT_NAME,
+                       &labels);
+    MW_CHECK(t != NULL);
+    ui_tray_poll(t);
+    MW_CHECK(ui_tray_take_action(t) == UI_TRAY_NONE);
+    ui_tray_destroy(t);
+    ui_tray_destroy(NULL);
+    ui_tray_poll(NULL);
+    MW_CHECK(ui_tray_take_action(NULL) == UI_TRAY_NONE);
+}
+
+static int read_run_value(wchar_t **data_out, DWORD *type_out,
+                          DWORD *size_out)
+{
+    wchar_t name[128];
+    HKEY key = NULL;
+    DWORD type = 0, size = 0;
+    LONG rc;
+    wchar_t *data;
+
+    *data_out = NULL;
+    *type_out = 0;
+    *size_out = 0;
+    if (mw_win_utf8_to_wide(MW_PRODUCT_SLUG, name,
+                            sizeof name / sizeof name[0]) != MW_OK)
+        return -1;
+    rc = RegOpenKeyExW(HKEY_CURRENT_USER,
+                       L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",
+                       0, KEY_QUERY_VALUE, &key);
+    if (rc == ERROR_FILE_NOT_FOUND)
+        return 0;
+    if (rc != ERROR_SUCCESS)
+        return -1;
+    rc = RegQueryValueExW(key, name, NULL, &type, NULL, &size);
+    if (rc == ERROR_FILE_NOT_FOUND) {
+        RegCloseKey(key);
+        return 0;
+    }
+    if (rc != ERROR_SUCCESS || size == 0 || size > 8192) {
+        RegCloseKey(key);
+        return -1;
+    }
+    data = calloc(1, size + sizeof(wchar_t));
+    if (!data) {
+        RegCloseKey(key);
+        return -1;
+    }
+    rc = RegQueryValueExW(key, name, NULL, &type, (BYTE *)data, &size);
+    RegCloseKey(key);
+    if (rc != ERROR_SUCCESS) {
+        free(data);
+        return -1;
+    }
+    *data_out = data;
+    *type_out = type;
+    *size_out = size;
+    return 1;
+}
+
+static void restore_run_value(wchar_t *data, DWORD type, DWORD size)
+{
+    wchar_t name[128];
+    HKEY key = NULL;
+
+    if (mw_win_utf8_to_wide(MW_PRODUCT_SLUG, name,
+                            sizeof name / sizeof name[0]) != MW_OK)
+        return;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER,
+                        L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",
+                        0, NULL, 0, KEY_SET_VALUE, NULL, &key, NULL) !=
+        ERROR_SUCCESS)
+        return;
+    if (!data)
+        (void)RegDeleteValueW(key, name);
+    else
+        (void)RegSetValueExW(key, name, 0, type, (const BYTE *)data, size);
+    RegCloseKey(key);
+}
+
+static void test_autostart(void)
+{
+    wchar_t *orig = NULL;
+    DWORD orig_type = 0, orig_size = 0;
+    wchar_t *after = NULL;
+    DWORD after_type = 0, after_size = 0;
+    int had = read_run_value(&orig, &orig_type, &orig_size);
+
+    MW_CHECK(had >= 0);
+    MW_CHECK(ui_autostart_available() == 1);
+    if (had == 1) {
+        restore_run_value(NULL, 0, 0);
+    }
+    MW_CHECK(ui_autostart_enabled() == 0);
+    MW_CHECK(ui_autostart_set(1) == MW_OK);
+    MW_CHECK(ui_autostart_enabled() == 1);
+    MW_CHECK(read_run_value(&after, &after_type, &after_size) == 1);
+    MW_CHECK(after && wcsstr(after, L"--minimized") != NULL);
+    MW_CHECK(after && wcsstr(after, L"steadipie-win-test-ui.exe") != NULL);
+    free(after);
+    MW_CHECK(ui_autostart_set(0) == MW_OK);
+    MW_CHECK(ui_autostart_enabled() == 0);
+    restore_run_value(orig, orig_type, orig_size);
+    free(orig);
+}
+
 static int child_mode(int argc, char **argv)
 {
     if (argc == 2 && strcmp(argv[1], "--child-ok") == 0)
@@ -231,5 +362,8 @@ int main(int argc, char **argv)
     test_actions();
     test_exports_and_temp();
     test_process_and_sibling();
+    test_instance();
+    test_tray();
+    test_autostart();
     return mw_test_failures ? 1 : 0;
 }

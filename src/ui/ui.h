@@ -619,6 +619,7 @@ int ui_service_start_exec(const char *pkexec, const char *systemctl,
 int ui_service_start(void);
 #ifdef _WIN32
 /* Windows launcher/helper process and temp-export helpers. */
+void ui_desktop_init(void);
 int ui_process_start(const char *const *argv, int *pid_out);
 int ui_process_running(int pid);
 int ui_process_terminate(int pid);
