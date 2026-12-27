@@ -1,7 +1,12 @@
 #include <mw/leakcheck.h>
 #include <mw/branding.h>
 #include <mw/fw.h>
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
 #include <arpa/inet.h>
+#endif
 #include <stdio.h>
 #include <string.h>
 
@@ -128,6 +133,18 @@ static void dns_check(const mw_leak_input *in, mw_leak_check *c)
         return;
     }
     if (in->dns_degraded) {
+#ifdef _WIN32
+        (void)snprintf(detail, sizeof detail,
+                       "The Windows interface DNS takeover is degraded or "
+                       "partial%s%.115s. Apply the DNS settings again to "
+                       "retry.",
+                       in->dns_state[0] ? ": " : ".",
+                       in->dns_state[0] ? in->dns_state : "");
+        check_init(c, "dns", "DNS", MW_LEAK_FAIL, detail,
+                   "Check Settings -> DNS and the service event log; retry "
+                   "the takeover or run '" MW_PRODUCT_SLUG "-win-svc.exe "
+                   "dns-restore' in an elevated prompt.");
+#else
         (void)snprintf(detail, sizeof detail,
                        "The system DNS takeover is degraded or partial%s%.115s. "
                        "resolv.conf, NetworkManager, and resolved may disagree; "
@@ -137,6 +154,7 @@ static void dns_check(const mw_leak_input *in, mw_leak_check *c)
         check_init(c, "dns", "DNS", MW_LEAK_FAIL, detail,
                    "Check Settings -> DNS and the event log; retry the "
                    "takeover or run the dns-restore recovery command.");
+#endif
         return;
     }
     if (in->dns_takeover_active) {
@@ -148,6 +166,16 @@ static void dns_check(const mw_leak_input *in, mw_leak_check *c)
         return;
     }
     if (in->dns_takeover_requested) {
+#ifdef _WIN32
+        check_init(c, "dns", "DNS", MW_LEAK_FAIL,
+                   "The local resolver is running, but pointing the Windows "
+                   "interfaces at it did not take effect; lookups still use "
+                   "the system's own DNS servers.",
+                   "Check that the resolver listens on port 53 and apply the "
+                   "settings again; if the service is stopped, run "
+                   "'" MW_PRODUCT_SLUG "-win-svc.exe dns-restore' elevated "
+                   "before restarting.");
+#else
         check_init(c, "dns", "DNS", MW_LEAK_FAIL,
                    "The local resolver is running, but pointing the system at "
                    "it did not take effect; lookups still use the system's "
@@ -155,6 +183,7 @@ static void dns_check(const mw_leak_input *in, mw_leak_check *c)
                    "Check that the resolver listens on port 53 and apply the "
                    "settings again; if the daemon is stopped, run dns-restore"
                    " before restarting; the event log has the error.");
+#endif
         return;
     }
     (void)snprintf(detail, sizeof detail,
@@ -164,6 +193,29 @@ static void dns_check(const mw_leak_input *in, mw_leak_check *c)
                    in->dns_upstream[0] ? in->dns_upstream : "not set");
     check_init(c, "dns", "DNS", MW_LEAK_WARN, detail,
                "Turn on the system DNS takeover in Settings -> DNS.");
+}
+
+static int timezone_text_equal(const char *a, const char *b)
+{
+#ifdef _WIN32
+    unsigned char ca, cb;
+
+    if (!a || !b)
+        return 0;
+    while (*a && *b) {
+        ca = (unsigned char)*a++;
+        cb = (unsigned char)*b++;
+        if (ca >= 'A' && ca <= 'Z')
+            ca = (unsigned char)(ca - 'A' + 'a');
+        if (cb >= 'A' && cb <= 'Z')
+            cb = (unsigned char)(cb - 'A' + 'a');
+        if (ca != cb)
+            return 0;
+    }
+    return *a == '\0' && *b == '\0';
+#else
+    return a && b && strcmp(a, b) == 0;
+#endif
 }
 
 static void timezone_check(const mw_leak_input *in, mw_leak_check *c)
@@ -182,7 +234,7 @@ static void timezone_check(const mw_leak_input *in, mw_leak_check *c)
         check_init(c, "timezone", "Timezone", MW_LEAK_PASS, detail, "");
         return;
     }
-    if (strcmp(in->tz_current, in->tz_expected) == 0) {
+    if (timezone_text_equal(in->tz_current, in->tz_expected)) {
         (void)snprintf(detail, sizeof detail,
                        "System timezone %s matches this identity.",
                        in->tz_current);
@@ -215,12 +267,20 @@ static void kill_switch_check(const mw_leak_input *in, mw_leak_check *c)
         return;
     }
     if (in->fw_probe_error) {
+#ifdef _WIN32
+        check_init(c, "kill-switch", "Kill switch", MW_LEAK_WARN,
+                   "The firewall state could not be read, so the kill "
+                   "switch rules cannot be verified right now.",
+                   "Check the service event log and Windows Filtering "
+                   "Platform policy, then rerun the leak test.");
+#else
         check_init(c, "kill-switch", "Kill switch", MW_LEAK_WARN,
                    "The firewall state could not be read, so the kill "
                    "switch rules cannot be verified right now.",
                    "Check that nft is installed and readable by the daemon, "
                    "then rerun the leak test; see the daemon log for "
                    "firewall errors.");
+#endif
         return;
     }
     if (strcmp(state, "init") == 0) {
@@ -246,10 +306,17 @@ static void kill_switch_check(const mw_leak_input *in, mw_leak_check *c)
         (void)snprintf(detail, sizeof detail,
                        "The kill switch is %s, but the firewall reports no "
                        "rules installed; traffic may not be filtered.", state);
+#ifdef _WIN32
+        (void)snprintf(fix, sizeof fix,
+                       "Check the service log for firewall errors and restart "
+                       "the service; run '%s-win-fw.exe disarm' only if you "
+                       "need internet back.", MW_PRODUCT_SLUG);
+#else
         (void)snprintf(fix, sizeof fix,
                        "Check the daemon's log for firewall errors and restart "
                        "it; run '%sctl disarm' only if you need internet back.",
                        MW_PRODUCT_SLUG);
+#endif
         check_init(c, "kill-switch", "Kill switch", MW_LEAK_FAIL, detail, fix);
         return;
     }
@@ -273,10 +340,17 @@ static void kill_switch_check(const mw_leak_input *in, mw_leak_check *c)
                        "The kill switch is %s, but the firewall reports no "
                        "persistent baseline rules installed; a crash or "
                        "tunnel change could leak traffic or DNS.", state);
+#ifdef _WIN32
+        (void)snprintf(fix, sizeof fix,
+                       "Check the service log for firewall errors and restart "
+                       "the service; run '%s-win-fw.exe disarm' only if you "
+                       "need internet back.", MW_PRODUCT_SLUG);
+#else
         (void)snprintf(fix, sizeof fix,
                        "Check the daemon's log for firewall errors and restart "
                        "it; run '%sctl disarm' only if you need internet back.",
                        MW_PRODUCT_SLUG);
+#endif
         check_init(c, "kill-switch", "Kill switch", MW_LEAK_FAIL, detail, fix);
         return;
     }
@@ -374,18 +448,31 @@ static int other_ip(const mw_public_ip *expected, mw_public_ip *out)
     memset(out, 0, sizeof *out);
     if (expected->family == MW_IP_V4) {
         len = 4;
+#ifdef _WIN32
+        if (InetPtonA(AF_INET, expected->address, raw) != 1)
+#else
         if (inet_pton(AF_INET, expected->address, raw) != 1)
+#endif
             return 0;
     } else if (expected->family == MW_IP_V6) {
         len = 16;
+#ifdef _WIN32
+        if (InetPtonA(AF_INET6, expected->address, raw) != 1)
+#else
         if (inet_pton(AF_INET6, expected->address, raw) != 1)
+#endif
             return 0;
     } else {
         return 0;
     }
     raw[len - 1] ^= 0xff;
+#ifdef _WIN32
+    if (!InetNtopA(len == 4 ? AF_INET : AF_INET6, raw, out->address,
+                   (DWORD)sizeof out->address))
+#else
     if (!inet_ntop(len == 4 ? AF_INET : AF_INET6, raw, out->address,
                    sizeof out->address))
+#endif
         return 0;
     out->family = expected->family;
     return 1;
@@ -481,9 +568,15 @@ void mw_leakcheck_drill(const mw_fw_policy *cfg,
                        "rules (state %s, %s).",
                        mw_ks_state_name(mw_ksctl_state(&ks)),
                        mw_strerror(rc));
+#ifdef _WIN32
+        (void)snprintf(fix, sizeof fix,
+                       "Run '%s-win-fw.exe dry-run' and check the service "
+                       "log.", MW_PRODUCT_SLUG);
+#else
         (void)snprintf(fix, sizeof fix,
                        "Run '%sctl fw dry-run' and check the daemon log.",
                        MW_PRODUCT_SLUG);
+#endif
         check_init(out, "drill", "Kill switch drill", MW_LEAK_FAIL, detail,
                    fix);
     }

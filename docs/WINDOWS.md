@@ -518,6 +518,21 @@ tunnel, profile/tz/locale snapshot), and site-visit/browser-context activity
 counters. `set-browser-mode` persistence and browser-mode gating were added
 in WP11b-3; WP11b-4 adds their tests.
 
+WP11b-6 adds `selftest` over the shared `mw_leakcheck` logic: the Windows daemon
+gathers public IP/tunnel, Windows adapter IPv6, kill-switch/WFP armed state,
+per-interface DNS takeover state, Windows timezone/profile expectation, browser
+mode/counters and profile locale into paged checks, with an optional safe mock
+backend drill. It also adds Windows installation diagnostics
+(`src/common/diagnostics_win32.c` + shared formatting/redaction in
+`diag_common.c`): service named-pipe reachability, SCM state, SID allow-list,
+WFP backend reachability, Windows timezone registry, native-host registry
+manifests/helper/extension id, and private config readability, with restricted
+ProgramData ACLs reported as explained warnings. `launch-prep` is now a known
+restricted command that returns an honest "launch preparation is not supported
+on Windows" error (Windows Tier-2 launch avoids cgroups; launcher work is WP15).
+The full command surface except future launcher/browser-specific behavior is
+covered.
+
 WP11b-5 adds `geo-settings`/`set-geo` (off, online https `{ip}` template, or
 offline MaxMind MMDB opened before swapping and reopened at startup) and
 `reputation-settings`/`set-reputation`/`reputation-run` over the existing
@@ -625,10 +640,10 @@ cmake --build build-win
 ctest --test-dir build-win --output-on-failure
 ```
 
-`ctest` runs the thirteen Windows tests under Wine (`win_wfp_rules`,
+`ctest` runs the fourteen Windows tests under Wine (`win_wfp_rules`,
 `win_wfp_backend`, `win_daemon`, `win_svc`, `win_runtime`, `win_core`,
-`win_net`, `win_ipc`, `win_service`, `win_dns`, `win_dns_takeover`,
-`win_http`, `win_svc_dns_restore`). On the
+`win_diagnostics`, `win_net`, `win_ipc`, `win_service`, `win_dns`,
+`win_dns_takeover`, `win_http`, `win_svc_dns_restore`). On the
 Linux cross-build, `win_http` additionally needs host `python3` and `openssl`
 (used to generate the temporary CA/cert and run the loopback HTTPS server);
 if either is missing it falls back to running the executable's portable checks
@@ -643,7 +658,8 @@ console window), `build-win/steadipie-win-fw.exe` (console firewall tool),
 `build-win/steadipie-win-test-wfp-backend.exe` (WFP backend link/read-only smoke),
 and the portable/runtime Windows tests (`steadipie-win-test-svc.exe`,
 `steadipie-win-test-runtime.exe`, `steadipie-win-test-core.exe`,
-`steadipie-win-test-http.exe`, `steadipie-win-test-net.exe`,
+`steadipie-win-test-diagnostics.exe`, `steadipie-win-test-http.exe`,
+`steadipie-win-test-net.exe`,
 `steadipie-win-test-ipc.exe`, `steadipie-win-test-service.exe`,
 `steadipie-win-test-dns.exe`, `steadipie-win-test-dns-takeover.exe`,
 `steadipie-win-test-daemon.exe`), all linkable and runnable under Wine. On
@@ -677,12 +693,12 @@ native app build.
 
 ## What is deliberately not there yet
 
-- The WP11a/WP11b-1..WP11b-5 daemon covers protection/state IPC (IP monitor,
+- The WP11a/WP11b-1..WP11b-6 daemon covers protection/state IPC (IP monitor,
   kill switch, DNS takeover, timezone, reconnect, pause/resume/panic, service
   stop), profiles, rules, apps, appearance, event log/export, unsafe periods,
   local-disarm marker parity, site history/site memory, browser context/
-  status, geo derivation and IP reputation. Leak self-test and diagnostics
-  remain WP11b-6; the full framed UI remains WP12. The standalone
+  status, geo derivation, IP reputation, leak self-test and Windows
+  diagnostics. The full framed UI remains WP12. The standalone
   `steadipie-win-fw.exe` tool is still available for local WFP dry-run/recovery.
 - No Windows UI beyond the service/timezone window; the full framed UI
   stays Linux-only until WP12.

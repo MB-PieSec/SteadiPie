@@ -6,6 +6,7 @@
 #endif
 
 #include "win_daemon_state.h"
+#include "win_selftest.h"
 #include <mw/branding.h>
 #include <mw/eventlog.h>
 #include <mw/json.h>
@@ -92,6 +93,7 @@ int daemon_cmd_restricted(const char *cmd)
         MW_IPC_CMD_SET_PROFILES,
         MW_IPC_CMD_SET_RULES,
         MW_IPC_CMD_SET_APPS,
+        MW_IPC_CMD_LAUNCH_PREP,
         MW_IPC_CMD_SET_APPEARANCE,
         MW_IPC_CMD_SITE_VISIT,
         MW_IPC_CMD_BROWSER_CONTEXT,
@@ -159,6 +161,7 @@ static int cmd_known(const char *cmd)
         MW_IPC_CMD_EVENTS,
         MW_IPC_CMD_EVENTS_EXPORT,
         MW_IPC_CMD_UNSAFE_PERIODS,
+        MW_IPC_CMD_SELFTEST,
         MW_IPC_CMD_SETTINGS,
         MW_IPC_CMD_SET_SETTINGS,
         MW_IPC_CMD_KILL_SWITCH_SETTINGS,
@@ -172,6 +175,7 @@ static int cmd_known(const char *cmd)
         MW_IPC_CMD_SET_RULES,
         MW_IPC_CMD_APPS,
         MW_IPC_CMD_SET_APPS,
+        MW_IPC_CMD_LAUNCH_PREP,
         MW_IPC_CMD_APPEARANCE_SETTINGS,
         MW_IPC_CMD_SET_APPEARANCE,
         MW_IPC_CMD_HISTORY_STATUS,
@@ -2501,6 +2505,21 @@ static void handle_set_reputation(mw_win_daemon *d, struct out *o,
         daemon_fetch_reputation(d);
 }
 
+static void reply_selftest(mw_win_daemon *d, struct out *o,
+                           const mw_json_obj *req, uint64_t id)
+{
+    char buf[4096];
+    size_t len = 0;
+    mw_err rc = mw_win_daemon_selftest_json(d, req, id, buf, sizeof buf,
+                                            &len);
+
+    if (rc != MW_OK || len == 0) {
+        reply_error(o, id, "self-test reply too large");
+        return;
+    }
+    out_printf(o, "%s", buf);
+}
+
 static void handle_reputation_run(mw_win_daemon *d, struct out *o,
                                   uint64_t id)
 {
@@ -2636,6 +2655,8 @@ mw_err mw_win_daemon_request(mw_win_daemon *d, const char *peer_sid,
         reply_events_export(d, &o, &req, id);
     else if (strcmp(cmd, MW_IPC_CMD_UNSAFE_PERIODS) == 0)
         reply_unsafe_periods(d, &o, id);
+    else if (strcmp(cmd, MW_IPC_CMD_SELFTEST) == 0)
+        reply_selftest(d, &o, &req, id);
     else if (strcmp(cmd, MW_IPC_CMD_SETTINGS) == 0)
         reply_settings(d, &o, id);
     else if (strcmp(cmd, MW_IPC_CMD_SET_SETTINGS) == 0)
@@ -2662,6 +2683,8 @@ mw_err mw_win_daemon_request(mw_win_daemon *d, const char *peer_sid,
         reply_apps(d, &o, id);
     else if (strcmp(cmd, MW_IPC_CMD_SET_APPS) == 0)
         handle_apps(d, &o, &req, id);
+    else if (strcmp(cmd, MW_IPC_CMD_LAUNCH_PREP) == 0)
+        reply_error(&o, id, "launch preparation is not supported on Windows");
     else if (strcmp(cmd, MW_IPC_CMD_APPEARANCE_SETTINGS) == 0)
         reply_appearance_settings(d, &o, id);
     else if (strcmp(cmd, MW_IPC_CMD_SET_APPEARANCE) == 0)

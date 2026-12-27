@@ -132,6 +132,7 @@ add_library(mw_common STATIC
     src/common/version.c
     src/common/mono.c
     src/common/diagnostics.c
+    src/common/diag_common.c
     src/common/err.c
     src/common/log.c
     src/common/mem.c
@@ -249,6 +250,8 @@ if(WIN32)
         src/common/log.c
         src/common/text.c
         src/common/json.c
+        src/common/diag_common.c
+        src/common/diagnostics_win32.c
         src/common/config.c
         src/common/file_io_win32.c
         src/common/mono.c
@@ -266,6 +269,7 @@ if(WIN32)
         src/win/service_loop.c
         src/win/daemon_win32.c
         src/win/daemon_ipc_win32.c
+        src/win/selftest_win32.c
         src/fw/fw_policy.c
         src/core/killswitch.c
         src/core/ksctl.c
@@ -275,6 +279,7 @@ if(WIN32)
         src/core/psl.c
         src/core/history.c
         src/core/tz.c
+        src/core/leakcheck.c
         src/daemon/ipc_win32.c
         src/daemon/event_loop_win32.c
         src/daemon/core.c
@@ -378,6 +383,13 @@ if(WIN32)
         target_link_libraries(${MW_PRODUCT_SLUG}-win-test-core PRIVATE
             mw_win_common mw_win_hardening)
 
+        add_executable(${MW_PRODUCT_SLUG}-win-test-diagnostics
+            tests/test_win_diagnostics.c)
+        target_include_directories(${MW_PRODUCT_SLUG}-win-test-diagnostics
+            PRIVATE ${CMAKE_SOURCE_DIR}/tests)
+        target_link_libraries(${MW_PRODUCT_SLUG}-win-test-diagnostics PRIVATE
+            mw_win_common mw_win_fw mw_win_hardening)
+
         add_executable(${MW_PRODUCT_SLUG}-win-test-http
             tests/test_win_http.c)
         target_include_directories(${MW_PRODUCT_SLUG}-win-test-http PRIVATE
@@ -436,6 +448,8 @@ if(WIN32)
             COMMAND ${MW_PRODUCT_SLUG}-win-test-runtime)
         add_test(NAME win_core
             COMMAND ${MW_PRODUCT_SLUG}-win-test-core)
+        add_test(NAME win_diagnostics
+            COMMAND ${MW_PRODUCT_SLUG}-win-test-diagnostics)
         add_test(NAME win_net
             COMMAND ${MW_PRODUCT_SLUG}-win-test-net)
         add_test(NAME win_ipc
@@ -477,8 +491,9 @@ if(WIN32)
                 list(APPEND _mw_win_test_env "WINEPATH=${_mw_win_dll_path}")
             endif()
             set_tests_properties(win_wfp_rules win_wfp_backend win_daemon
-                win_svc win_runtime win_core win_http win_net win_ipc
-                win_service win_dns win_dns_takeover win_svc_dns_restore
+                win_svc win_runtime win_core win_diagnostics win_http win_net
+                win_ipc win_service win_dns win_dns_takeover
+                win_svc_dns_restore
                 PROPERTIES ENVIRONMENT "${_mw_win_test_env}"
                 RESOURCE_LOCK wine)
         endif()

@@ -73,6 +73,16 @@ rules, and the `kill-switch` check looks at what the real backend reports.
 `steadipiectl selftest` asks for one check per request (`index=N`) because the
 IPC JSON is flat and has a member cap; the command pages through them.
 
+## Windows notes
+
+The Windows daemon exposes the same paged `selftest` contract. IPv6 comes from
+`GetAdaptersAddresses`, DNS state from the per-interface Windows takeover
+journal/truth, the timezone is compared in Windows zone-key space (profile
+custom/follow-IP values are mapped), and the kill-switch check reads the WFP
+backend. The mock-backend drill is identical and never touches real WFP
+filters. Messages point at the Windows service log, `steadipie-win-svc.exe
+dns-restore` and `steadipie-win-fw.exe disarm` instead of Linux commands.
+
 ## The screen
 
 Tools -> Leak test (M11.2) runs the same checks when the page is opened, shows

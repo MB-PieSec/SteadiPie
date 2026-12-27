@@ -25,6 +25,27 @@ checks from `src/common/diagnostics.c`:
 Every check reports PASS/WARN/FAIL with a plain-language detail and a fix for
 non-PASS results. `steadipiectl doctor` exits non-zero when any check FAILs.
 
+## Windows checks
+
+On Windows (`src/common/diagnostics_win32.c`) the same PASS/WARN/FAIL report
+and redacted bundle format expose:
+
+1. Service active over the named pipe (client connects only if the pipe DACL
+   admits this user)
+2. Windows service installed/running through the Service Control Manager
+3. Allow-list (`users.conf` SID lines, current user SID listed; missing or
+   restricted private ProgramData files are explained warnings)
+4. WFP backend reachable and armed-state readable (requires elevation; runs
+   as an explained warning from a normal prompt)
+5. Windows time zone registry availability
+6. Native messaging registry registrations for Chrome/Chromium/Edge/Brave/
+   Firefox pointing at an existing helper manifest
+7. Extension id configured in a registered native messaging manifest
+8. Config/data files in `%ProgramData%\<slug>` readable (or warning that the
+   private ACL requires elevation)
+
+The bundle formatter and IP redaction are shared with Linux.
+
 ## Copy diagnostics (Health page)
 
 The Health page has an **Include IP addresses in diagnostics** switch (off by

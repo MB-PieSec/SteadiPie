@@ -2352,6 +2352,51 @@ int main(int argc, char **argv)
                             sid, 0, reply, sizeof reply));
     }
 
+    /* Self-test pages, drill, public access and Windows-unavailable cgroup
+     * launch-prep reply. */
+    MW_CHECK(request_ok(d,
+                        "{\"id\":240,\"cmd\":\"selftest\",\"index\":0}",
+                        sid, 0, reply, sizeof reply));
+    MW_CHECK(read_int_field(reply, "count", &nv) && nv == 7);
+    MW_CHECK(read_int_field(reply, "index", &nv) && nv == 0);
+    MW_CHECK(json_str_eq(reply, "name", "public-ip"));
+    MW_CHECK(json_str_eq(reply, "status", "pass"));
+    MW_CHECK(strstr(reply, "198.51.100.7") != NULL);
+    MW_CHECK(request_ok(d,
+                        "{\"id\":241,\"cmd\":\"selftest\",\"index\":6}",
+                        sid, 0, reply, sizeof reply));
+    MW_CHECK(json_str_eq(reply, "name", "locale"));
+    MW_CHECK(json_str_eq(reply, "status", "skip"));
+    MW_CHECK(!request_ok(d,
+                         "{\"id\":242,\"cmd\":\"selftest\",\"index\":7}",
+                         sid, 0, reply, sizeof reply));
+    MW_CHECK(json_str_eq(reply, "error", "no such check"));
+    MW_CHECK(request_ok(d,
+                        "{\"id\":243,\"cmd\":\"selftest\",\"index\":7,"
+                        "\"drill\":1}", sid, 0, reply, sizeof reply));
+    MW_CHECK(read_int_field(reply, "count", &nv) && nv == 8);
+    MW_CHECK(json_str_eq(reply, "name", "drill"));
+    MW_CHECK(json_str_eq(reply, "status", "pass"));
+    MW_CHECK(request_ok(d,
+                        "{\"id\":244,\"cmd\":\"selftest\",\"index\":8,"
+                        "\"drill\":1}", sid, 0, reply, sizeof reply) == 0);
+    MW_CHECK(json_str_eq(reply, "error", "no such check"));
+    MW_CHECK(request_ok(d,
+                        "{\"id\":245,\"cmd\":\"selftest\",\"index\":0}",
+                        other, 0, reply, sizeof reply));
+    MW_CHECK(json_str_eq(reply, "status", "pass"));
+    MW_CHECK(!request_ok(d,
+                         "{\"id\":246,\"cmd\":\"launch-prep\","
+                         "\"profile\":\"home\"}",
+                         sid, 0, reply, sizeof reply));
+    MW_CHECK(json_str_eq(reply, "error",
+                         "launch preparation is not supported on Windows"));
+    MW_CHECK(!request_ok(d,
+                         "{\"id\":247,\"cmd\":\"launch-prep\","
+                         "\"profile\":\"home\"}",
+                         other, 0, reply, sizeof reply));
+    MW_CHECK(json_str_eq(reply, "code", "command_not_allowed"));
+
     /* Service stop lifecycle and clean-stop hooks. */
     MW_CHECK(request_ok(d, "{\"id\":80,\"cmd\":\"service-stop\"}", sid, 0,
                         reply, sizeof reply));
