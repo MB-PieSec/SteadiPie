@@ -1,15 +1,19 @@
-/* Windows service host and manager (M12.3). The service owns the named-pipe
- * IPC endpoint and keeps the timezone state in memory, restoring the original
- * zone on stop/shutdown. The manager commands register, start, stop, query
- * and remove the service; all require an elevated prompt. */
+/* Windows service host and manager (M12.3/WP11a). The runtime owns the
+ * protection/state daemon, its multiplexed named-pipe IPC endpoint and
+ * clean-stop lifecycle; the manager commands register, start, stop, query,
+ * restore DNS and remove the service, all from an elevated prompt. */
+#include "win_service_loop.h"
 #include <mw/branding.h>
 #include <mw/eventlog.h>
+#include <mw/event_loop.h>
 #include <mw/fw.h>
 #include <mw/ipc.h>
 #include <mw/json.h>
+#include <mw/mono.h>
 #include <mw/netmon.h>
 #include <mw/tz.h>
 #include <mw/version.h>
+#include <mw/win_daemon.h>
 #include <mw/win_dns.h>
 #include <mw/win_path.h>
 #include <mw/win_service.h>
@@ -78,218 +82,37 @@ static DWORD WINAPI service_ctrl_ex(DWORD control, DWORD event_type,
     return NO_ERROR;
 }
 
-static void reply_error_code(mw_ipc_conn *conn, uint64_t id,
-                             const char *code, const char *message)
-{
-    char buf[MW_IPC_MAX_ERROR + MW_IPC_MAX_CODE + 96];
-    int n = snprintf(buf, sizeof buf,
-                     "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK "\":0,"
-                     "\"" MW_IPC_F_CODE "\":\"%s\",\"" MW_IPC_F_ERROR
-                     "\":\"%s\"}",
-                     (unsigned long long)id, code, message);
-
-    if (n > 0 && (size_t)n < sizeof buf)
-        (void)mw_ipc_conn_send(conn, buf, (size_t)n);
-}
-
-static void reply_error(mw_ipc_conn *conn, uint64_t id, const char *message)
-{
-    reply_error_code(conn, id, MW_IPC_CODE_FAILED, message);
-}
-
-/* Version handshake (D1), same contract as the Linux daemon. */
-static void reply_hello(mw_ipc_conn *conn, const mw_json_obj *req, uint64_t id)
-{
-    uint64_t protocol = 0;
-    char buf[MW_IPC_MAX_VERSION + MW_IPC_MAX_ERROR + 128];
-    int n;
-
-    if (!mw_json_uint(req, MW_IPC_F_PROTOCOL, &protocol) ||
-        protocol != MW_IPC_PROTO_VERSION) {
-        n = snprintf(buf, sizeof buf,
-                     "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK "\":0,"
-                     "\"" MW_IPC_F_CODE "\":\"" MW_IPC_CODE_VERSION_MISMATCH
-                     "\",\"" MW_IPC_F_ERROR "\":\""
-                     MW_IPC_ERR_VERSION_MISMATCH "\",\""
-                     MW_IPC_F_PROTOCOL "\":%d,\"" MW_IPC_F_VERSION
-                     "\":\"%s\"}",
-                     (unsigned long long)id, (int)MW_IPC_PROTO_VERSION,
-                     mw_version());
-    } else {
-        n = snprintf(buf, sizeof buf,
-                     "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK "\":1,"
-                     "\"" MW_IPC_F_PROTOCOL "\":%d,\"" MW_IPC_F_VERSION
-                     "\":\"%s\"}",
-                     (unsigned long long)id, (int)MW_IPC_PROTO_VERSION,
-                     mw_version());
-    }
-    if (n > 0 && (size_t)n < sizeof buf)
-        (void)mw_ipc_conn_send(conn, buf, (size_t)n);
-}
-
-static void reply_ok(mw_ipc_conn *conn, uint64_t id)
-{
-    char buf[64];
-    int n = snprintf(buf, sizeof buf, "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK "\":1}",
-                     (unsigned long long)id);
-
-    if (n > 0 && (size_t)n < sizeof buf)
-        (void)mw_ipc_conn_send(conn, buf, (size_t)n);
-}
-
-static void reply_status(mw_ipc_conn *conn, uint64_t id)
-{
-    char buf[256];
-    int n = snprintf(buf, sizeof buf,
-                     "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK "\":1,\"" MW_IPC_F_PID "\":%lu,\"" MW_IPC_F_VERSION "\":\"%s\","
-                     "\"" MW_IPC_F_STATUS "\":\"running\",\"" MW_IPC_F_IP "\":\"\",\"" MW_IPC_F_FAMILY "\":0,"
-                     "\"" MW_IPC_F_TUNNEL "\":0,\"" MW_IPC_F_SINCE "\":0}",
-                     (unsigned long long)id,
-                     (unsigned long)GetCurrentProcessId(), mw_version());
-
-    if (n > 0 && (size_t)n < sizeof buf)
-        (void)mw_ipc_conn_send(conn, buf, (size_t)n);
-}
-
-static void reply_tz_status(mw_ipc_conn *conn, const mw_tz_state *tz,
-                            uint64_t id)
-{
-    char current[MW_TZ_ID_MAX] = "";
-    char buf[640];
-    int n;
-
-    if (tz->backend && tz->backend->get)
-        (void)tz->backend->get(current, sizeof current);
-    n = snprintf(buf, sizeof buf,
-                 "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK "\":1,\"" MW_IPC_F_READABLE "\":%d,\"" MW_IPC_F_CHANGED "\":%d,"
-                 "\"" MW_IPC_F_REVERT_ON_EXIT "\":1,\"" MW_IPC_F_FOLLOW_PROFILE "\":0,"
-                 "\"" MW_IPC_F_ORIGINAL "\":\"%s\",\"" MW_IPC_F_APPLIED "\":\"%s\",\"" MW_IPC_F_CURRENT "\":\"%s\"}",
-                 (unsigned long long)id, tz->original[0] != '\0',
-                 mw_tz_changed(tz), tz->original, tz->applied, current);
-    if (n < 0 || (size_t)n >= sizeof buf) {
-        reply_error(conn, id, "timezone reply too large");
-        return;
-    }
-    (void)mw_ipc_conn_send(conn, buf, (size_t)n);
-}
-
-static void handle_conn(mw_tz_state *tz, mw_ipc_conn *conn)
-{
-    const void *body = NULL;
-    size_t len = 0;
-    mw_json_obj req;
-    const char *cmd;
-    uint64_t id = 0;
-
-    /* Reject tokens outside the interactive-user parity model (SYSTEM,
-     * Administrators, interactive logon) before reading any request bytes
-     * (BUG-108). The pipe DACL already restricts local interactive users and
-     * rejects remote clients; this is the explicit peer-identity check. */
-    if (!mw_ipc_conn_peer_trusted(conn))
-        return;
-    if (mw_ipc_conn_recv(conn, &body, &len) != MW_OK)
-        return;
-    /* The post-read impersonation refresh is authoritative; fail closed
-     * before parsing or acting on any request if it changed the verdict. */
-    if (!mw_ipc_conn_peer_trusted(conn))
-        return;
-    if (mw_json_parse(body, len, &req) != MW_OK) {
-        reply_error_code(conn, 0, MW_IPC_CODE_BAD_REQUEST,
-                         MW_IPC_ERR_BAD_REQUEST);
-        return;
-    }
-    (void)mw_json_uint(&req, MW_IPC_F_ID, &id);
-    cmd = mw_json_str(&req, MW_IPC_F_CMD);
-    if (!cmd) {
-        reply_error_code(conn, id, MW_IPC_CODE_MISSING_CMD,
-                             MW_IPC_ERR_MISSING_CMD);
-        return;
-    }
-    if (mw_win_service_cmd_requires_admin(cmd) &&
-        !mw_ipc_conn_peer_admin(conn)) {
-        reply_error_code(conn, id, MW_IPC_CODE_COMMAND_NOT_ALLOWED,
-                         MW_IPC_ERR_COMMAND_NOT_ALLOWED);
-        return;
-    }
-    if (strcmp(cmd, MW_IPC_CMD_HELLO) == 0) {
-        reply_hello(conn, &req, id);
-    } else if (strcmp(cmd, MW_IPC_CMD_STATUS) == 0) {
-        reply_status(conn, id);
-    } else if (strcmp(cmd, MW_IPC_CMD_TZ_STATUS) == 0) {
-        reply_tz_status(conn, tz, id);
-    } else if (strcmp(cmd, MW_IPC_CMD_TZ_SET) == 0) {
-        const char *zone = mw_json_str(&req, MW_IPC_F_ZONE);
-
-        if (!zone) {
-            reply_error(conn, id, "missing zone");
-        } else if (mw_tz_apply(tz, zone) != MW_OK) {
-            reply_error(conn, id, "cannot set timezone");
-        } else {
-            reply_ok(conn, id);
-        }
-    } else if (strcmp(cmd, MW_IPC_CMD_TZ_RESTORE) == 0) {
-        if (mw_tz_restore(tz) != MW_OK)
-            reply_error(conn, id, "cannot restore timezone");
-        else
-            reply_ok(conn, id);
-    } else if (strcmp(cmd, MW_IPC_CMD_SERVICE_STOP) == 0) {
-        const void *ignored = NULL;
-        size_t ignored_len = 0;
-
-        reply_ok(conn, id);
-        set_status(SERVICE_STOP_PENDING, NO_ERROR, 3000);
-        /* Let the client read the reply/close (or bound the wait) before the
-         * runtime disconnects the pipe and exits. */
-        (void)mw_ipc_conn_set_timeout_ms(conn, 500);
-        (void)mw_ipc_conn_recv(conn, &ignored, &ignored_len);
-        if (g_stop_event)
-            SetEvent(g_stop_event);
-        return;
-    } else {
-        reply_error_code(conn, id, MW_IPC_CODE_UNKNOWN_COMMAND,
-                             MW_IPC_ERR_UNKNOWN_COMMAND);
-    }
-}
+#define MW_SVC_CLIENT_DEADLINE_MS 2000
 
 struct svc_stop_ctx {
-    mw_tz_state *tz;
-    const char *data;
+    mw_win_daemon *d;
 };
 
 static mw_err stop_restore_dns(void *ctx)
 {
     struct svc_stop_ctx *s = ctx;
 
-    if (!s || !s->data)
+    if (!s || !s->d)
         return MW_ERR_INVALID;
-    return mw_win_dns_takeover_restore(s->data);
+    return mw_win_daemon_stop_restore_dns(s->d);
 }
 
 static mw_err stop_restore_tz(void *ctx)
 {
     struct svc_stop_ctx *s = ctx;
-    mw_tz_state *tz = s ? s->tz : NULL;
 
-    if (!tz || !mw_tz_changed(tz))
-        return MW_OK;
-    return mw_tz_restore(tz);
+    if (!s || !s->d)
+        return MW_ERR_INVALID;
+    return mw_win_daemon_stop_restore_tz(s->d);
 }
 
 static mw_err stop_disarm_wfp(void *ctx)
 {
-    mw_fw_backend *fw = NULL;
-    mw_err rc;
-    int armed = 0;
+    struct svc_stop_ctx *s = ctx;
 
-    (void)ctx;
-    rc = mw_fw_open("wfp", &fw);
-    if (rc != MW_OK)
-        return rc;
-    rc = mw_fw_is_armed(fw, &armed);
-    if (rc == MW_OK && armed)
-        rc = mw_fw_clear(fw);
-    mw_fw_close(fw);
-    return rc;
+    if (!s || !s->d)
+        return MW_ERR_INVALID;
+    return mw_win_daemon_stop_disarm_fw(s->d);
 }
 
 static DWORD WINAPI service_runtime(void)
@@ -297,7 +120,7 @@ static DWORD WINAPI service_runtime(void)
     mw_ipc_server *ipc = NULL;
     mw_eventlog *log = NULL;
     mw_netmon *mon = NULL;
-    mw_tz_state tz;
+    mw_win_daemon *daemon = NULL;
     struct svc_stop_ctx stop_ctx;
     mw_svc_stop_ops stop_ops = { stop_restore_dns, stop_restore_tz,
                                  stop_disarm_wfp };
@@ -310,8 +133,6 @@ static DWORD WINAPI service_runtime(void)
     DWORD exit_code = NO_ERROR;
     mw_err rc;
 
-    mw_tz_state_init(&tz, &mw_tz_backend_win32);
-    (void)mw_tz_capture(&tz);
     if (mw_win_service_prepare_paths(data, sizeof data, logs, sizeof logs) !=
             MW_OK ||
         mw_win_path_join(logs, "events.log", log_path,
@@ -321,12 +142,10 @@ static DWORD WINAPI service_runtime(void)
     (void)mw_eventlog_write(log, MW_LOG_INFO,
                             "service started (pid %lu)",
                             (unsigned long)GetCurrentProcessId());
-    /* A crash-left per-interface DNS takeover journal must be restored before
-     * the service starts accepting work; restart on failure lets SCM retry. */
-    rc = mw_win_dns_takeover_recover(data);
+    rc = mw_win_daemon_open(data, log, &daemon);
     if (rc != MW_OK) {
         (void)mw_eventlog_write(log, MW_LOG_ERROR,
-                                "cannot recover DNS takeover journal: %s",
+                                "service cannot initialize daemon: %s",
                                 mw_strerror(rc));
         mw_eventlog_close(log);
         return MW_SVC_EXIT_STARTUP;
@@ -334,12 +153,9 @@ static DWORD WINAPI service_runtime(void)
     if (mw_netmon_open(&mon) != MW_OK) {
         mon = NULL;
         (void)mw_eventlog_write(log, MW_LOG_WARN,
-                                "network monitor unavailable; DNS reapply on"
-                                " network changes disabled");
+                                "network monitor unavailable; network events"
+                                " disabled");
     }
-    stop_ctx.tz = &tz;
-    stop_ctx.data = data;
-
     if (mw_ipc_default_path(path, sizeof path) != MW_OK ||
         mw_ipc_server_open(path, &ipc) != MW_OK) {
         exit_code = MW_SVC_EXIT_IPC;
@@ -347,43 +163,25 @@ static DWORD WINAPI service_runtime(void)
                                 "service cannot open IPC endpoint");
     } else {
         set_status(SERVICE_RUNNING, NO_ERROR, 0);
-        while (WaitForSingleObject(g_stop_event, 0) != WAIT_OBJECT_0) {
-            mw_ipc_conn *conn = NULL;
-            mw_err arc = mw_ipc_server_accept_timeout(ipc, 250, &conn);
-
-            if (arc == MW_OK) {
-                handle_conn(&tz, conn);
-                mw_ipc_conn_close(conn);
-            } else if (arc != MW_ERR_TIMEOUT) {
-                exit_code = MW_SVC_EXIT_IPC;
-                (void)mw_eventlog_write(log, MW_LOG_ERROR,
-                                        "service IPC accept failed");
-                break;
-            }
-            if (mon) {
-                unsigned events = 0;
-
-                if (mw_netmon_poll(mon, &events) == MW_OK && events != 0) {
-                    mw_err drc = mw_win_dns_takeover_reapply(data);
-
-                    if (drc != MW_OK)
-                        (void)mw_eventlog_write(
-                            log, MW_LOG_ERROR,
-                            "DNS takeover reapply failed: %s",
-                            mw_strerror(drc));
-                }
-            }
+        rc = mw_win_service_loop_run(daemon, ipc, mon, log, g_stop_event,
+                                     MW_SVC_CLIENT_DEADLINE_MS, NULL,
+                                     &clean_stop);
+        if (rc != MW_OK) {
+            exit_code = MW_SVC_EXIT_IPC;
+            (void)mw_eventlog_write(log, MW_LOG_ERROR,
+                                    "service loop failed: %s",
+                                    mw_strerror(rc));
         }
         mw_ipc_server_close(ipc);
-        clean_stop = WaitForSingleObject(g_stop_event, 0) == WAIT_OBJECT_0;
     }
     if (mon)
         mw_netmon_close(mon);
 
-    /* Fatal startup/IPC failure is not a clean stop: restore timezone/DNS but
-     * leave firewall rules fail-closed (do not disarm WFP). */
+    /* Fatal startup/IPC failure is not a clean stop: restore DNS/timezone
+     * but leave firewall rules fail-closed (do not disarm WFP). */
     if (!clean_stop)
         stop_ops.disarm_firewall = NULL;
+    stop_ctx.d = daemon;
     rc = mw_win_service_clean_stop(&stop_ops, &stop_ctx, &failed_mask);
     if (clean_stop && rc == MW_OK) {
         (void)mw_eventlog_write(log, MW_LOG_INFO,
@@ -396,6 +194,7 @@ static DWORD WINAPI service_runtime(void)
             "service stopped without a clean stop (failed mask %u, exit %lu)",
             failed_mask, (unsigned long)exit_code);
     }
+    mw_win_daemon_close(daemon);
     mw_eventlog_close(log);
     return exit_code;
 }

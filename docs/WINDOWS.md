@@ -3,10 +3,11 @@
 Status: **CUI window, WFP firewall backend (kill switch and per-app rules)
 with the backend-neutral firewall policy layer, the local DNS resolver over
 UDP/TCP with plain/DoT/DoH upstreams, per-interface DNS takeover with a durable
-recovery journal, the service runtime with named-pipe IPC and the timezone
-backend, the portable HTTP/TLS/geo/reputation layer, Windows network
-monitoring plus reconnect, multiplexed named-pipe IPC with SID authorization
-helpers, and service clean-stop/helper-worker infrastructure.**
+recovery journal, the Windows service daemon (IP monitor, kill-switch state
+machine, DNS takeover, IANA/Windows timezone state, pause/resume/panic and
+multiplexed IPC), the service runtime with named-pipe IPC, the portable
+HTTP/TLS/geo/reputation layer, Windows network monitoring plus reconnect, SID
+authorization helpers, and service clean-stop/helper-worker infrastructure.**
 `steadipie-win.exe` shows the service state and the timezone controls;
 `steadipie-win-fw.exe` drives the WFP backend (M12.2, app rules M12.4);
 `steadipie-win-svc.exe` is the Windows service (M12.3). The full Linux
@@ -88,8 +89,8 @@ disabling the server.
 per-user SID allowlist, public read-only queries plus `panic` for any
 authenticated SID, restricted mutating commands for allowlisted SIDs, and a
 per-SID token-bucket connection rate limit. The service/daemon consume these
-helpers in WP8/WP11a/WP12; the old interactive-token check remains as the
-reject-before-read gate for the current minimal service. Wire-level semantics
+helpers in the WP11a service daemon; the old interactive-token check remains
+as the reject-before-read gate. Wire-level semantics
 (framing, 64 KiB cap, 2 s timeout) are unchanged.
 
 ## Service runtime and helper workers (WP8)
@@ -100,17 +101,16 @@ after 5/15/60 s including non-crash failures), prepares the private ProgramData
 and logs directories, and `uninstall` stops/deletes the service and removes the
 service event log/empty state directories with verified non-reparse private
 directory handles. Runtime startup opens the event log under ProgramData,
-accepts stop/shutdown/power controls, serves `service-stop` (admin-only in the
-minimal service: reply first, bounded wait for client close, then clean exit),
-and on a clean stop runs DNS restore, timezone restore and WFP disarm in that
-order; partial failure is logged and reported as a service-specific exit code,
-while fatal startup/IPC errors restore DNS and timezone but leave firewall
-rules fail-closed. `tz-set`, `tz-restore` and `service-stop` require a SYSTEM or
-elevated-Administrators peer token until the per-user SID allowlist is wired
-in; full allowlisting remains WP11a/WP12/WP17. The clean-stop DNS hook is now
-wired to the WP10b per-interface restore/recovery module, and startup restores
-a crash-left journal; the minimal service still has no forwarder, so the full
-daemon applies takeover in WP11a.
+runs the WP11a protection/state daemon with its multiplexed named-pipe event
+loop, accepts stop/shutdown/power controls, serves the WP11a command set after
+the per-user SID allowlist check (public read-only queries plus panic allowed;
+mutating commands require an allowlisted SID, with an Administrator fallback
+only while `users.conf` is absent), and on a clean stop runs DNS restore,
+timezone restore and WFP disarm in that order; partial failure is logged and
+reported as a service-specific exit code, while fatal startup/IPC errors
+restore DNS and timezone but leave firewall rules fail-closed. The WP10b DNS
+recovery journal is restored before the daemon applies its configured forwarder
+and takeover policy.
 
 `mw_win_service_clean_stop()` and `mw_win_service_prepare_paths/cleanup_paths()`
 live in `src/win/service_runtime.c`. `mw_win_proc_run()`
@@ -211,6 +211,9 @@ If the reverter cannot open the WFP backend or clear the rules, `apply`
 reports `COULD NOT REMOVE rules` and exits nonzero. The reverter's `clear`
 removes the persistent base too; if a snapshot/VM test leaves a blocking
 ruleset, recovery is `steadipie-win-fw.exe disarm` in an elevated prompt.
+Stop a running `steadipie-win-svc` before `disarm`: the WP11a daemon does not
+yet observe a local-disarm marker and can reapply rules on its next IP check
+or transition (marker parity is deferred to WP11b).
 
 The WFP calls were cross-compiled with MinGW-w64; plan/ordering/persistence,
 text render/parse and ruleset byte/limits tests run on Linux and under Wine
@@ -269,7 +272,7 @@ listeners on the same resolved address/port; a bind conflict returns the new
 `MW_ERR_INUSE` ("address or port already in use") and permission failure
 returns `MW_ERR_PERM`, rolling back any partial UDP/TCP bind. `mw_dns_fd` and
 `mw_dns_tcp_fd` remain the POSIX poll fds; native `mw_dns_udp_handle()` /
-`mw_dns_tcp_handle()` expose the SOCKET/fd for Windows/WP11a event loops.
+`mw_dns_tcp_handle()` expose the SOCKET/fd for Windows daemon loops.
 `mw_dns_handle()` serves UDP datagrams and `mw_dns_handle_tcp()` accepts one
 length-prefixed TCP query per connection (backlog 8, 250 ms client-read and
 500 ms write deadlines) so a silent local client cannot stall the single-
@@ -359,6 +362,97 @@ backend;
 network-event timing) still needs the elevated VM acceptance in WP11b/WP17;
 Wine cannot validate real `Get/SetInterfaceDnsSettings`.
 
+## Daemon protection and state (WP11a)
+
+`include/mw/win_daemon.h`, `src/win/daemon_win32.c` and
+`src/win/daemon_ipc_win32.c` implement the service daemon on top of the
+shared kill-switch state machine (`mw_ksctl`/`mw_killswitch`), the WP9b WFP
+policy backend and the WP10 DNS/takeover modules. Startup prepares the
+private ProgramData/log paths, opens the configured DNS forwarder (plain
+UDP/TCP, DoH or DoT), opens the firewall backend (`wfp` in production,
+`mock` in tests), probes surviving product filters and adopts them fail-closed
+when present, and initializes the kill switch when `arm_at_startup` is set
+(or the config is unreadable/corrupt) or when surviving rules were adopted;
+a live-enabled daemon with `arm_at_startup` off starts disarmed after a clean
+restart (TD4). It reads `%ProgramData%\<slug>\settings.conf` (atomic save via
+the shared config layer; an empty or corrupt file forces the kill switch
+fail-closed) and the optional SID allowlist `users.conf`, restores a
+crash-left DNS journal,
+recovers a leftover applied timezone before capturing the current original,
+and applies startup DNS takeover policy (startup takeover failure is reported
+as degraded/partial and attempts rollback instead of leaving a half-configured
+daemon).
+
+IP monitoring uses a `CreateThread` worker so an HTTPS endpoint cannot block
+status, pause, panic or IPC. The service loop drives a 100 ms tick, handles
+network monitor events (scheduling a fresh check after 1 s and reapplying the
+DNS takeover), and records public-IP changes in `mw_ip_state` with tunnel
+state from adapter classification. Kill-switch observations update the tunnel
+gateway (`mw_gwmon_lookup`) and feed `mw_ksctl_observe` /
+`mw_ksctl_connection_lost`; state transitions are logged and a configured
+reconnect argv command runs on a fresh block within its cooldown. Pause,
+resume and panic go through `mw_ksctl_pause`/`resume`/`panic`; panic reverts
+the timezone and latches blocked state until explicit resume. `set-kill-switch`
+validates expected IP, pins, exemptions, LAN/IPv6/auto-resume/stop/startup
+options into a WFP policy before applying, persists them, and clears the
+firewall when disabled. Clean stop restores DNS, restores the timezone (when
+`revert_on_exit` is on), then disarms WFP unless `block_on_stop` is enabled;
+fatal startup/IPC failure restores DNS/timezone but leaves WFP fail-closed.
+
+DNS `set-dns`/`dns-settings` drive the shared forwarder and Windows takeover
+transactionally: the old takeover is restored before replacing a listener,
+a new listener is opened, configured takeover is applied, and the kill-switch
+DNS 53/853 flag is resynchronized through `mw_ksctl_set_config`; any failure
+closes/reopens the old listener and restores the old takeover/firewall config
+where possible, reporting the residual error. `status` includes requested vs
+active DNS state and `dns_truth` (`ok`/`degraded`/`partial`/`rollback_failed`).
+Timezone state persists Windows key names in `tz_original`/`tz_applied`, accepts
+either a Windows key name or an IANA id via the CLDR mapping in
+`include/mw/tz_map.h`/`src/net/tz_map.c` (for example `America/New_York` to
+`Eastern Standard Time`), and keeps `tz-settings` (`revert_on_exit`,
+`follow_profile`). A failed leftover restore locks timezone changes until
+`tz-restore` succeeds.
+
+IPC handlers in WP11a: `hello`, `status`, `settings`/`set-settings`
+(endpoints/interval), `kill-switch-settings`/`set-kill-switch`,
+`reconnect-settings`/`set-reconnect`/`reconnect-run`, `tz-status`/`tz-set`/
+`tz-restore`/`tz-settings`, `dns-settings`/`set-dns`, `subscribe`, `pause`,
+`resume`, `panic` and `service-stop`. Commands are checked against the WP7
+SID allowlist (`users.conf`; public read-only commands and panic are allowed
+for any authenticated interactive SID, mutating commands require an
+allowlisted SID, with an Administrator-group compatibility fallback only while
+`users.conf` is absent); per-SID token-bucket rate limiting applies at accept.
+The service loop multiplexes named-pipe connections with nonblocking
+incremental receive/queued reply flush (`mw_event_loop`), keeps subscribers
+for IP-changed events, and bounds client/reply lifetimes. A completed reply
+keeps its connection open until the client closes it or a 1 s close grace
+expires, so a Windows pipe server never drops unread reply data by closing
+immediately after `WriteFile`. Windows local-disarm marker/auto-reapply
+coordination is not wired in WP11a; stop the service before running
+`steadipie-win-fw.exe disarm` (deferred to WP11b). `service-stop` replies
+first, waits up to 500 ms for the reply to flush/close, then exits through the
+clean-stop hooks. The local test `steadipie-win-test-daemon.exe`
+(`win_daemon`, Wine) drives the state module through fake IP/DNS/timezone
+operations and the mock firewall: mapping, auth/public/panic, settings
+(including interval-only rescheduling, config-save failure rollback and
+`config_dirty` retry), async IP check/events, kill-switch arm/pause/panic/
+resume/mismatch/auto-resume and enable/disable backend-failure rollback,
+TD4 startup gating (`arm_at_startup=0` starts disarmed after a clean restart;
+surviving rules are adopted), reconnect run, DNS transaction/rollback/disable,
+failed reopen reporting inactive/`rollback_failed`, startup takeover retry
+including a failed rollback, timezone mapping/restore and failed-apply/
+failed-leftover/failed-restore marker retention, persisted leftover,
+corrupt/empty/malformed settings fail-closed, malformed `users.conf` startup
+refusal, armed-rule adoption, stale-IP/job success/failure guards, zero-length
+IPC frame handling, subscriber limits, lowercase timezone canonicalization and
+service-stop due/hooks. It also runs the shared `mw_win_service_loop_run` IPC
+event loop over a real test named pipe (status, rate-limit rejection/refill,
+idle-connection reaping, subscriber cap/release, broadcast IP-changed event
+delivery, service-stop and stop-event clean exit). The SCM wrapper in
+`svc_main` and real backends are not executed under Wine; those, plus real
+WFP/BFE, networking and timezone registry changes, remain for the elevated VM
+acceptance in WP11b/WP17.
+
 ## Named-pipe IPC, timezone and service (M12.3)
 
 The server also checks the client process token before the service reads a
@@ -390,8 +484,9 @@ The shared state logic (`src/core/tz.c`) is unchanged: the original zone is
 captured before the first change and restored explicitly or when the service
 stops.
 
-The service (`steadipie-win-svc.exe`, `src/win/svc_main.c`) owns the pipe
-and the in-memory timezone state. From an elevated prompt:
+The service (`steadipie-win-svc.exe`, `src/win/svc_main.c`) owns the pipe and
+runs the WP11a daemon (see below) with clean-stop hooks. From an elevated
+prompt:
 
 ```
 steadipie-win-svc.exe install
@@ -400,9 +495,14 @@ steadipie-win-svc.exe uninstall
 ```
 
 It registers as an auto-start service running as LocalSystem named with the
-product slug, serves `status`, `tz-status`, `tz-set` and `tz-restore` over
-the pipe, and restores the original timezone on stop/shutdown. Launched
-directly it prints that it must be started by the service manager. The
+product slug and serves the WP11a daemon command set over the pipe (`hello`,
+`status`, `settings`/`set-settings`, `kill-switch-settings`/
+`set-kill-switch`, `reconnect-settings`/`set-reconnect`/`reconnect-run`,
+`tz-status`/`tz-set`/`tz-restore`/`tz-settings`, `dns-settings`/`set-dns`,
+`subscribe`, `pause`, `resume`, `panic` and `service-stop`), restoring DNS
+and the original timezone and disarming WFP on clean stop unless
+`block_on_stop` is set. Launched directly it prints that it must be started
+by the service manager. The
 Windows window (`steadipie-win.exe`) shows the unreachable state in red
 when the service is not running, and otherwise the original/current/applied
 zone with Set zone / Restore original / Refresh controls.
@@ -446,10 +546,10 @@ cmake --build build-win
 ctest --test-dir build-win --output-on-failure
 ```
 
-`ctest` runs the twelve Windows tests under Wine (`win_wfp_rules`,
-`win_wfp_backend`, `win_svc`, `win_runtime`, `win_core`, `win_net`,
-`win_ipc`, `win_service`, `win_dns`, `win_dns_takeover`, `win_http`,
-`win_svc_dns_restore`). On the
+`ctest` runs the thirteen Windows tests under Wine (`win_wfp_rules`,
+`win_wfp_backend`, `win_daemon`, `win_svc`, `win_runtime`, `win_core`,
+`win_net`, `win_ipc`, `win_service`, `win_dns`, `win_dns_takeover`,
+`win_http`, `win_svc_dns_restore`). On the
 Linux cross-build, `win_http` additionally needs host `python3` and `openssl`
 (used to generate the temporary CA/cert and run the loopback HTTPS server);
 if either is missing it falls back to running the executable's portable checks
@@ -466,8 +566,8 @@ and the portable/runtime Windows tests (`steadipie-win-test-svc.exe`,
 `steadipie-win-test-runtime.exe`, `steadipie-win-test-core.exe`,
 `steadipie-win-test-http.exe`, `steadipie-win-test-net.exe`,
 `steadipie-win-test-ipc.exe`, `steadipie-win-test-service.exe`,
-`steadipie-win-test-dns.exe`, `steadipie-win-test-dns-takeover.exe`), all
-linkable and runnable under Wine. On
+`steadipie-win-test-dns.exe`, `steadipie-win-test-dns-takeover.exe`,
+`steadipie-win-test-daemon.exe`), all linkable and runnable under Wine. On
 Linux the same tree configures and builds exactly as before — the Windows
 guards in `CMakeLists.txt` only skip the Linux-only targets (daemon, CLI,
 launcher, hotkey helper, tests) when the target system is Windows.
@@ -498,13 +598,14 @@ native app build.
 
 ## What is deliberately not there yet
 
-- No full daemon port: the service currently serves only `status` and the
-  timezone commands. IP monitoring, profiles, history and the rest of the
-  Linux daemon surface have no Windows milestone task yet; the kill switch
-  and the app rules on Windows are still driven by the standalone
-  `steadipie-win-fw.exe` tool (M12.2/M12.4), with no UI screen for them yet.
+- The WP11a daemon covers protection/state IPC (IP monitor, kill switch,
+  DNS takeover, timezone, reconnect, pause/resume/panic, service stop).
+  Profiles, rules, apps, site history, full settings/appearance/events,
+  reputation/geo UI data, leak self-test and diagnostics remain WP11b; the
+  full framed UI remains WP12. The standalone `steadipie-win-fw.exe` tool is
+  still available for local WFP dry-run/recovery.
 - No Windows UI beyond the service/timezone window; the full framed UI
-  stays Linux-only until the daemon port above exists.
+  stays Linux-only until WP12.
 - WFP translation is compile-checked only on this Linux host; run it under
   `--dev-revert-after` on real Windows before relying on it.
 - The Linux build is unchanged and remains the only fully tested one;

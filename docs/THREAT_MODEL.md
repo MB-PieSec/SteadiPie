@@ -662,10 +662,12 @@ public IP. It does not change the IP; it aligns everything around it.
   puts the override above app rules and exception/LAN permits above it).
   Policy/app/clear operations are serialized with a cross-session named mutex
   and one transaction so concurrent disarm/apply cannot leave a half-applied
-  filter set. What this does not cover: the service daemon's local-disarm
-  marker/auto-reapply race handling is wired with the full daemon in WP11a;
-  WFP live truth and filter semantics require the real elevated Windows VM
-  acceptance (WP17/WP18) and have not been run against a live BFE here.
+  filter set. What this does not cover: Windows local-disarm marker/
+  auto-reapply parity is **not** wired in WP11a (the daemon does not observe
+  `steadipie-win-fw.exe disarm`; stop the service before disarming) and is
+  deferred to WP11b; WFP live truth and filter semantics require the real
+  elevated Windows VM acceptance (WP17/WP18) and have not been run against a
+  live BFE here.
 - Windows per-app rules (M12.4, WP9b): `block-app`/`allow-app` match the ALE
   app-id of one executable on the outbound connect layers. They coexist with
   the kill-switch policy in a reserved key range and weight band rather than
@@ -715,6 +717,33 @@ public IP. It does not change the IP; it aligns everything around it.
   family's servers to truth as a leak; live `Get/SetInterfaceDnsSettings`,
   elevation, network-event timing and real adapter restoration await the
   elevated Windows VM acceptance (WP11b/WP17).
+- Windows daemon protection/state (WP11a): the service loads its private
+  ProgramData `settings.conf` atomically and an optional `users.conf` SID
+  allowlist (invalid/unreadable allowlist fails startup; without the file,
+  mutating commands fall back to an Administrator-group peer, while
+  read-only queries and panic remain available to authenticated interactive
+  users). Every connection is rate-limited per SID. IPC handlers validate all
+  JSON fields before changing state, apply the WP9b WFP policy through
+  `mw_ksctl`, and persist settings before reporting success. Failed handlers
+  restore in-memory and persisted settings and retry a failed rollback write
+  from the tick loop; empty/corrupt `settings.conf` forces the kill switch
+  fail-closed, while a clean startup otherwise arms only with `arm_at_startup`
+  or adopted surviving rules (TD4) and does not re-arm just because the
+  persisted live enabled bit was on. IP lookups run
+  in a bounded worker thread so a slow endpoint cannot stall status/panic;
+  network monitor events schedule checks and DNS reapply. DNS listener swaps
+  restore the old takeover and firewall DNS flag on failure; timezone accepts
+  mapped IANA ids or Windows zone keys, stores original/applied state and
+  reverts on panic/clean stop. What this does not cover: the daemon state
+  module and shared IPC service loop are Wine-tested with fake backend
+  operations; the `svc_main` SCM wrapper, real WFP/BFE interaction, real
+  endpoint fetches, real DNS sockets and real timezone registry writes are
+  not exercised under Wine and await elevated VM acceptance in WP11b/WP17;
+  local-disarm marker/auto-reapply coordination is deferred to WP11b (stop
+  the service before running `steadipie-win-fw.exe disarm`); profiles/rules/
+  history and leak self-test/export remain WP11b; an Administrator fallback
+  while `users.conf` is absent is broader than a strict per-user allowlist
+  until WP17 populates it.
 - Windows IPC, timezone and service (M12.3): the named pipe uses a protected
   DACL (System/Administrators full control, interactive users read/write),
   rejects remote clients and is first-instance only, so another process

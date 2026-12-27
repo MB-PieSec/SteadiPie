@@ -2,6 +2,7 @@
  * certificate verification; callers treat the body as hostile input. */
 
 #ifdef _WIN32
+#include <windows.h>
 #include <mw/branding.h>
 #include <mw/heartbeat.h>
 #include <mw/http.h>
@@ -64,8 +65,29 @@ struct sink {
 };
 
 /* curl_global_init must run once per process, and is not thread-safe. The
- * daemon's network checks run in a fresh exec'd worker process, so curl
- * initializes there without sharing the watchdog thread's locks. */
+ * Windows daemon's IP check worker and DoH path can initialize it
+ * concurrently, so Windows serializes it with InitOnce; Linux workers are
+ * separate exec processes. */
+#ifdef _WIN32
+static INIT_ONCE g_curl_once = INIT_ONCE_STATIC_INIT;
+static int g_curl_init_rc = CURLE_FAILED_INIT;
+
+static BOOL CALLBACK curl_init_once(PINIT_ONCE once, PVOID param, PVOID *ctx)
+{
+    (void)once;
+    (void)param;
+    (void)ctx;
+    g_curl_init_rc = curl_global_init(CURL_GLOBAL_DEFAULT);
+    return TRUE;
+}
+
+static mw_err curl_ensure(void)
+{
+    if (!InitOnceExecuteOnce(&g_curl_once, curl_init_once, NULL, NULL))
+        return MW_ERR_IO;
+    return g_curl_init_rc == CURLE_OK ? MW_OK : MW_ERR_IO;
+}
+#else
 static int g_curl_ready;
 
 static mw_err curl_ensure(void)
@@ -77,6 +99,7 @@ static mw_err curl_ensure(void)
     g_curl_ready = 1;
     return MW_OK;
 }
+#endif
 
 #ifdef SO_MARK
 /* Mark the daemon's own sockets so the blocked ruleset lets its IP check out.

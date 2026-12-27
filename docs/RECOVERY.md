@@ -207,15 +207,19 @@ timedatectl set-timezone <original-zone-from-the-UI>
 From an **elevated** prompt:
 
 ```
+steadipie-win-svc.exe stop                           # stop the service first
 steadipie-win-fw.exe disarm                          # remove WFP rules
-steadipie-win-svc.exe stop                           # stop the service
 steadipie-win-svc.exe dns-restore [DATA_DIR]          # restore DNS from journal
 steadipie-win-svc.exe uninstall                      # remove the service
 ```
 
 `disarm` removes all product WFP filters (persistent fail-closed base,
 runtime policy permits and layered app rules). If the machine is offline,
-`disarm` is the recovery path — it needs no service running.
+`disarm` is the recovery path — it needs no service running. **Stop the
+service before disarming on Windows:** the WP11a daemon does not yet observe
+a local-disarm marker, so a still-running armed daemon can reapply rules on
+its next IP check or state transition. Local-disarm marker parity is deferred
+to WP11b.
 
 If DNS stopped working after a DNS takeover or a crash, stop the service and
 run `steadipie-win-svc.exe dns-restore`. It restores every interface recorded
@@ -226,7 +230,9 @@ automatically before accepting work, and clean stop restores DNS first; if
 restore partially fails the journal stays in place for a retry. A corrupt
 journal is refused without changing DNS; restore/remove it only after checking
 the interfaces manually. Uninstall also attempts this restore before deleting
-the private data directories.
+the private data directories. The service daemon keeps its persisted
+protection settings in `%ProgramData%\<slug>\settings.conf` and its optional
+per-user SID allowlist in `users.conf` in the same private directory.
 
 ## 6. Wipe everything (Linux install)
 

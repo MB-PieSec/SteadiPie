@@ -1,0 +1,1221 @@
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0A00
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+
+#include "win_daemon_state.h"
+#include <mw/branding.h>
+#include <mw/json.h>
+#include <mw/killswitch.h>
+#include <mw/reconnect.h>
+#include <mw/tz_map.h>
+#include <mw/version.h>
+#include <mw/win_service.h>
+#include <windows.h>
+#include <errno.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+struct out {
+    char *buf;
+    size_t cap;
+    size_t len;
+    int err;
+};
+
+static void out_init(struct out *o, char *buf, size_t cap)
+{
+    o->buf = buf;
+    o->cap = cap;
+    o->len = 0;
+    o->err = 0;
+    if (cap > 0)
+        buf[0] = '\0';
+}
+
+static void out_printf(struct out *o, const char *fmt, ...)
+{
+    va_list ap;
+    int n;
+
+    if (o->err || o->len >= o->cap)
+        return;
+    va_start(ap, fmt);
+    n = vsnprintf(o->buf + o->len, o->cap - o->len, fmt, ap);
+    va_end(ap);
+    if (n < 0 || (size_t)n >= o->cap - o->len) {
+        o->err = 1;
+        return;
+    }
+    o->len += (size_t)n;
+}
+
+static void reply_ok(struct out *o, uint64_t id)
+{
+    out_printf(o, "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK "\":1}",
+               (unsigned long long)id);
+}
+
+static void reply_error_code(struct out *o, uint64_t id, const char *code,
+                             const char *message)
+{
+    char esc[MW_IPC_MAX_ERROR * 2 + 8];
+    char esc_code[MW_IPC_MAX_CODE * 2 + 8];
+
+    daemon_json_escape(esc, sizeof esc, message, strlen(message));
+    daemon_json_escape(esc_code, sizeof esc_code, code, strlen(code));
+    out_printf(o, "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK "\":0,"
+               "\"" MW_IPC_F_CODE "\":\"%s\",\"" MW_IPC_F_ERROR "\":\"%s\"}",
+               (unsigned long long)id, esc_code, esc);
+}
+
+static void reply_error(struct out *o, uint64_t id, const char *message)
+{
+    reply_error_code(o, id, MW_IPC_CODE_FAILED, message);
+}
+
+int daemon_cmd_restricted(const char *cmd)
+{
+    static const char *const restricted[] = {
+        MW_IPC_CMD_SET_SETTINGS,
+        MW_IPC_CMD_SET_KILL_SWITCH,
+        MW_IPC_CMD_SET_RECONNECT,
+        MW_IPC_CMD_RECONNECT_RUN,
+        MW_IPC_CMD_TZ_SET,
+        MW_IPC_CMD_TZ_RESTORE,
+        MW_IPC_CMD_TZ_SETTINGS,
+        MW_IPC_CMD_SET_DNS,
+        MW_IPC_CMD_PAUSE,
+        MW_IPC_CMD_RESUME,
+        MW_IPC_CMD_SERVICE_STOP,
+    };
+    size_t i;
+
+    if (!cmd)
+        return 0;
+    for (i = 0; i < sizeof restricted / sizeof restricted[0]; i++) {
+        if (strcmp(cmd, restricted[i]) == 0)
+            return 1;
+    }
+    return 0;
+}
+
+static int zone_names_equal(const char *a, const char *b)
+{
+    unsigned char ca, cb;
+
+    if (!a || !b)
+        return 0;
+    while (*a && *b) {
+        ca = (unsigned char)*a++;
+        cb = (unsigned char)*b++;
+        if (ca >= 'A' && ca <= 'Z')
+            ca = (unsigned char)(ca - 'A' + 'a');
+        if (cb >= 'A' && cb <= 'Z')
+            cb = (unsigned char)(cb - 'A' + 'a');
+        if (ca != cb)
+            return 0;
+    }
+    return *a == '\0' && *b == '\0';
+}
+
+int mw_win_daemon_rate_allow(mw_win_daemon *d, const char *sid, int64_t now_ms)
+{
+    if (!d || !sid)
+        return 0;
+    return mw_ipc_auth_rate_allow(&d->auth, sid, now_ms);
+}
+
+static int cmd_known(const char *cmd)
+{
+    static const char *const names[] = {
+        MW_IPC_CMD_HELLO,
+        MW_IPC_CMD_STATUS,
+        MW_IPC_CMD_SETTINGS,
+        MW_IPC_CMD_SET_SETTINGS,
+        MW_IPC_CMD_KILL_SWITCH_SETTINGS,
+        MW_IPC_CMD_SET_KILL_SWITCH,
+        MW_IPC_CMD_RECONNECT_SETTINGS,
+        MW_IPC_CMD_SET_RECONNECT,
+        MW_IPC_CMD_RECONNECT_RUN,
+        MW_IPC_CMD_TZ_STATUS,
+        MW_IPC_CMD_TZ_SET,
+        MW_IPC_CMD_TZ_RESTORE,
+        MW_IPC_CMD_TZ_SETTINGS,
+        MW_IPC_CMD_DNS_SETTINGS,
+        MW_IPC_CMD_SET_DNS,
+        MW_IPC_CMD_SUBSCRIBE,
+        MW_IPC_CMD_PAUSE,
+        MW_IPC_CMD_RESUME,
+        MW_IPC_CMD_PANIC,
+        MW_IPC_CMD_SERVICE_STOP,
+    };
+    size_t i;
+
+    for (i = 0; i < sizeof names / sizeof names[0]; i++) {
+        if (strcmp(cmd, names[i]) == 0)
+            return 1;
+    }
+    return 0;
+}
+
+/* --- Replies ----------------------------------------------------------- */
+
+static void reply_hello(mw_win_daemon *d, struct out *o,
+                        const mw_json_obj *req, uint64_t id)
+{
+    uint64_t protocol = 0;
+    (void)d;
+    if (!mw_json_uint(req, MW_IPC_F_PROTOCOL, &protocol) ||
+        protocol != MW_IPC_PROTO_VERSION) {
+        out_printf(o, "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK
+                   "\":0,\"" MW_IPC_F_CODE "\":\""
+                   MW_IPC_CODE_VERSION_MISMATCH "\",\""
+                   MW_IPC_F_ERROR "\":\"" MW_IPC_ERR_VERSION_MISMATCH
+                   "\",\"" MW_IPC_F_PROTOCOL "\":%d,\"" MW_IPC_F_VERSION
+                   "\":\"%s\"}",
+                   (unsigned long long)id, (int)MW_IPC_PROTO_VERSION,
+                   mw_version());
+    } else {
+        out_printf(o, "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK
+                   "\":1,\"" MW_IPC_F_PROTOCOL "\":%d,\"" MW_IPC_F_VERSION
+                   "\":\"%s\"}",
+                   (unsigned long long)id, (int)MW_IPC_PROTO_VERSION,
+                   mw_version());
+    }
+}
+
+static void reply_status(mw_win_daemon *d, struct out *o, uint64_t id)
+{
+    int has_ip = (d->state.flags & MW_IPSTATE_VALID) != 0;
+
+    out_printf(o,
+               "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK "\":1,"
+               "\"" MW_IPC_F_PID "\":%ld,\"" MW_IPC_F_VERSION "\":\"%s\","
+               "\"" MW_IPC_F_STATUS "\":\"running\",\"" MW_IPC_F_IP
+               "\":\"%s\",\"" MW_IPC_F_FAMILY "\":%d,"
+               "\"" MW_IPC_F_TUNNEL "\":%d,\"" MW_IPC_F_SINCE "\":%llu",
+               (unsigned long long)id,
+               (long)GetCurrentProcessId(),
+               mw_version(), has_ip ? d->state.ip.address : "",
+               has_ip ? (int)d->state.ip.family : 0,
+               has_ip ? d->state.tunnel : 0,
+               (unsigned long long)(has_ip ? d->state.changed_at : 0));
+    if (o->err)
+        return;
+    if (d->ks_enabled) {
+        int armed = 0;
+        mw_err frc = d->fw ? mw_fw_is_armed(d->fw, &armed) : MW_ERR_INVALID;
+        const char *fw_truth = frc != MW_OK ? "unknown" :
+                               (armed ? "armed" : "unarmed");
+        char expected[MW_IPC_EXPECTED_IP_MAX * 2 + 8];
+        unsigned long long until = mw_ks_pause_until(&d->ksctl.ks);
+
+        daemon_json_escape(expected, sizeof expected,
+                           mw_ksctl_expected(&d->ksctl)->address,
+                           strlen(mw_ksctl_expected(&d->ksctl)->address));
+        out_printf(o, ",\"" MW_IPC_F_KILLSWITCH "\":\"%s\",\""
+                   MW_IPC_F_EXPECTED "\":\"%s\",\""
+                   MW_IPC_F_FW_TRUTH "\":\"%s\"",
+                   mw_ks_state_name(mw_ksctl_state(&d->ksctl)), expected,
+                   fw_truth);
+        if (until != 0) {
+            unsigned long long now =
+                (unsigned long long)((int64_t)(d->ops->mono_ms
+                                                   ? d->ops->mono_ms(d->ctx)
+                                                   : 0) /
+                                     1000);
+            out_printf(o, ",\"" MW_IPC_F_PAUSE_SECONDS "\":%llu",
+                       until > now ? until - now : 0);
+        }
+        if (mw_ks_panic_latched(&d->ksctl.ks))
+            out_printf(o, ",\"" MW_IPC_F_PANIC "\":1");
+        {
+            const char *rt = mw_ksctl_ruleset_truth(&d->ksctl);
+
+            if (rt)
+                out_printf(o, ",\"" MW_IPC_F_RULESET_TRUTH "\":\"%s\"",
+                           rt);
+        }
+    }
+    if (d->dns_takeover || d->dns_last_error[0] || d->dns_rollback_failed)
+        out_printf(o, ",\"" MW_IPC_F_DNS_TRUTH "\":\"%s\"",
+                   daemon_dns_truth_state(d));
+    if (mw_tz_changed(&d->tz)) {
+        char live[MW_TZ_ID_MAX] = "";
+        mw_err tz_rc = d->tz.backend && d->tz.backend->get
+                           ? d->tz.backend->get(live, sizeof live)
+                           : MW_ERR_INVALID;
+        const char *tz_truth =
+            tz_rc != MW_OK ? "unknown" :
+            (zone_names_equal(live, d->tz.applied) ? "match" : "mismatch");
+
+        out_printf(o, ",\"" MW_IPC_F_TZ_TRUTH "\":\"%s\"", tz_truth);
+    }
+    out_printf(o, "}");
+}
+
+static void reply_settings(mw_win_daemon *d, struct out *o, uint64_t id)
+{
+    char ifaces[1024];
+    char esc[2048];
+    mw_iface *list = NULL;
+    size_t count = 0, used = 0, i;
+
+    ifaces[0] = '\0';
+    if (mw_iface_list(&list, &count) == MW_OK) {
+        for (i = 0; i < count && used < sizeof ifaces; i++) {
+            int n = snprintf(ifaces + used, sizeof ifaces - used, "%s %d\n",
+                             list[i].name, (int)list[i].kind);
+
+            if (n < 0 || (size_t)n >= sizeof ifaces - used)
+                break;
+            used += (size_t)n;
+        }
+        mw_iface_list_free(list);
+    }
+    daemon_json_escape(esc, sizeof esc, ifaces, used);
+    out_printf(o, "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK "\":1,\""
+               MW_IPC_F_INTERVAL "\":%lld,\"" MW_IPC_F_ENDPOINT_COUNT
+               "\":%llu",
+               (unsigned long long)id,
+               (long long)(d->interval_ms / 1000),
+               (unsigned long long)d->endpoint_count);
+    for (i = 0; i < d->endpoint_count; i++)
+        out_printf(o, ",\"" MW_IPC_F_ENDPOINT_PREFIX "%llu\":\"%s\"",
+               (unsigned long long)i, d->endpoints[i]);
+    out_printf(o, ",\"" MW_IPC_F_INTERFACES "\":\"%s\"}", esc);
+}
+
+static void reply_kill_switch_settings(mw_win_daemon *d, struct out *o,
+                                       uint64_t id)
+{
+    char pin[MW_FW_ADDR_MAX + 16];
+    char esc[MW_IPC_EXPECTED_IP_MAX * 2 + 8];
+    size_t i;
+
+    daemon_json_escape(esc, sizeof esc, d->ks_expected_text,
+                       strlen(d->ks_expected_text));
+    out_printf(o,
+               "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK "\":1,\""
+               MW_IPC_F_ENABLED "\":%d,\"" MW_IPC_F_ARM_AT_STARTUP
+               "\":%d,\"" MW_IPC_F_AUTO_RESUME "\":%u,\""
+               MW_IPC_F_BLOCK_ON_STOP "\":%d,\"" MW_IPC_F_EXPECTED
+               "\":\"%s\",\"" MW_IPC_F_ALLOW_LAN "\":%d,\""
+               MW_IPC_F_ALLOW_IPV6_TUNNEL "\":%d,\""
+               MW_IPC_F_PIN_COUNT "\":%llu",
+               (unsigned long long)id, d->ks_enabled, d->arm_at_startup,
+               d->auto_resume, d->block_on_stop, esc, d->fw_cfg.allow_lan,
+               d->fw_cfg.ipv6_allow_tunnel,
+               (unsigned long long)d->fw_cfg.pin_count);
+    for (i = 0; i < d->fw_cfg.pin_count; i++) {
+        if (mw_fw_pin_format(&d->fw_cfg.pins[i], pin, sizeof pin) != MW_OK) {
+            out_init(o, o->buf, o->cap);
+            reply_error(o, id, "invalid firewall pin");
+            return;
+        }
+        out_printf(o, ",\"" MW_IPC_F_PIN_PREFIX "%u\":\"%s\"",
+                   (unsigned)i, pin);
+    }
+    out_printf(o, ",\"" MW_IPC_F_EXEMPT_COUNT "\":%llu",
+               (unsigned long long)d->fw_cfg.exempt_count);
+    for (i = 0; i < d->fw_cfg.exempt_count; i++) {
+        char e[MW_FW_IFNAME_MAX * 2 + 8];
+
+        daemon_json_escape(e, sizeof e, d->fw_cfg.exempt[i],
+                           strlen(d->fw_cfg.exempt[i]));
+        out_printf(o, ",\"" MW_IPC_F_EXEMPT_PREFIX "%u\":\"%s\"",
+                   (unsigned)i, e);
+    }
+    out_printf(o, "}");
+}
+
+static void reply_reconnect_settings(mw_win_daemon *d, struct out *o,
+                                     uint64_t id)
+{
+    unsigned long long now = d->ops->mono_ms
+                                 ? d->ops->mono_ms(d->ctx) / 1000
+                                 : 0;
+    unsigned long long age = 0;
+    size_t i;
+
+    if (d->reconnect.last_at != 0 && now > d->reconnect.last_at)
+        age = now - d->reconnect.last_at;
+    out_printf(o,
+               "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK "\":1,\""
+               MW_IPC_F_ENABLED "\":%d,\"" MW_IPC_F_ARGC "\":%llu,\""
+               MW_IPC_F_ATTEMPTS "\":%u,\"" MW_IPC_F_LAST_OK "\":%d,\""
+               MW_IPC_F_LAST_AGE "\":%llu",
+               (unsigned long long)id, d->reconnect.enabled,
+               (unsigned long long)d->reconnect.argc, d->reconnect.attempts,
+               d->reconnect.last_ok, age);
+    for (i = 0; i < d->reconnect.argc; i++) {
+        char esc[MW_RECONNECT_ARG_MAX * 2 + 8];
+
+        daemon_json_escape(esc, sizeof esc, d->reconnect.args[i],
+                           strlen(d->reconnect.args[i]));
+        out_printf(o, ",\"" MW_IPC_F_ARG_PREFIX "%llu\":\"%s\"",
+                   (unsigned long long)i, esc);
+    }
+    out_printf(o, "}");
+}
+
+static void reply_tz_status(mw_win_daemon *d, struct out *o, uint64_t id)
+{
+    char current[MW_TZ_ID_MAX] = "";
+    char eo[MW_TZ_ID_MAX * 2 + 8], ea[MW_TZ_ID_MAX * 2 + 8],
+        ec[MW_TZ_ID_MAX * 2 + 8];
+    const char *orig = d->tz.original[0] ? d->tz.original
+                                         : d->tz_saved_original;
+    const char *applied = d->tz.applied[0] ? d->tz.applied
+                                           : d->tz_saved_applied;
+    int changed = d->tz.applied[0] != '\0' ||
+                  (d->tz_locked && d->tz_saved_applied[0] != '\0');
+
+    if (d->ops->tz && d->ops->tz->get)
+        (void)d->ops->tz->get(current, sizeof current);
+    daemon_json_escape(eo, sizeof eo, orig, strlen(orig));
+    daemon_json_escape(ea, sizeof ea, applied, strlen(applied));
+    daemon_json_escape(ec, sizeof ec, current, strlen(current));
+    out_printf(o,
+               "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK "\":1,\""
+               MW_IPC_F_READABLE "\":%d,\"" MW_IPC_F_CHANGED "\":%d,\""
+               MW_IPC_F_REVERT_ON_EXIT "\":%d,\"" MW_IPC_F_FOLLOW_PROFILE
+               "\":%d,\"" MW_IPC_F_ORIGINAL "\":\"%s\",\""
+               MW_IPC_F_APPLIED "\":\"%s\",\"" MW_IPC_F_CURRENT
+               "\":\"%s\"}",
+               (unsigned long long)id, orig[0] != '\0', changed,
+               d->tz_revert_on_exit, d->tz_follow_profile, eo, ea, ec);
+}
+
+static void reply_dns_settings(mw_win_daemon *d, struct out *o, uint64_t id)
+{
+    char el[MW_IPC_DNS_LISTEN_MAX * 2 + 8];
+    char eu[MW_IPC_DNS_UPSTREAM_MAX * 2 + 8];
+    char ed[MW_IPC_DNS_DOH_MAX * 2 + 8];
+    char et[MW_IPC_DNS_DOT_MAX * 2 + 8];
+    char elaste[MW_IPC_LAST_ERROR_MAX * 2 + 8];
+    char active[MW_IPC_DNS_LISTEN_MAX + MW_IPC_DNS_UPSTREAM_MAX +
+                 MW_IPC_DNS_DOH_MAX + MW_IPC_DNS_DOT_MAX + 32];
+    char eactive[sizeof active * 2 + 8];
+    int active_takeover = d->dns_takeover_active;
+
+    daemon_json_escape(el, sizeof el, d->dns_listen_text,
+                       strlen(d->dns_listen_text));
+    daemon_json_escape(eu, sizeof eu, d->dns_upstream_text,
+                       strlen(d->dns_upstream_text));
+    daemon_json_escape(ed, sizeof ed, d->dns_doh_text,
+                       strlen(d->dns_doh_text));
+    daemon_json_escape(et, sizeof et, d->dns_dot_text,
+                       strlen(d->dns_dot_text));
+    daemon_json_escape(elaste, sizeof elaste, d->dns_last_error,
+                       strlen(d->dns_last_error));
+    if (d->dns)
+        (void)snprintf(active, sizeof active, "%d\n%s\n%s\n%s\n%s",
+                       d->dns_mode, d->dns_listen_text,
+                       d->dns_upstream_text, d->dns_doh_text,
+                       d->dns_dot_text);
+    else
+        active[0] = '\0';
+    daemon_json_escape(eactive, sizeof eactive, active, strlen(active));
+    out_printf(o,
+               "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK "\":1,\""
+               MW_IPC_F_ENABLED "\":%d,\"" MW_IPC_F_MODE "\":%d,\""
+               MW_IPC_F_LISTENING "\":%d,\"" MW_IPC_F_TAKEOVER "\":%d,\""
+               MW_IPC_F_LISTEN "\":\"%s\",\"" MW_IPC_F_UPSTREAM
+               "\":\"%s\",\"" MW_IPC_F_DOH "\":\"%s\",\"" MW_IPC_F_DOT
+               "\":\"%s\",\"" MW_IPC_F_REQUESTED_TAKEOVER "\":%d,\""
+               MW_IPC_F_RESOLVCONF_STATE "\":%d,\"" MW_IPC_F_NM_STATE
+               "\":%d,\"" MW_IPC_F_RESOLVED_STATE "\":%d,\""
+               MW_IPC_F_TAKEOVER_ACTIVE "\":%d,\"" MW_IPC_F_TAKEOVER_STATE
+               "\":\"%s\",\"" MW_IPC_F_ACTIVE_CONFIG "\":\"%s\",\""
+               MW_IPC_F_LAST_ERROR "\":\"%s\"}",
+               (unsigned long long)id, d->dns_listen_text[0] != '\0',
+               d->dns_mode, d->dns != NULL, active_takeover, el, eu, ed, et,
+               d->dns_takeover, 0, 0, 0, active_takeover,
+               daemon_dns_takeover_state(d), eactive, elaste);
+}
+
+/* --- Handlers ---------------------------------------------------------- */
+
+static void handle_settings(mw_win_daemon *d, struct out *o,
+                            const mw_json_obj *req, uint64_t id)
+{
+    char urls[MW_ENDPOINT_MAX][MW_ENDPOINT_URL_MAX];
+    char old_text[MW_ENDPOINT_MAX][MW_ENDPOINT_URL_MAX];
+    uint64_t interval, count, i;
+    size_t old_count = d->endpoint_count;
+    int64_t old_interval = d->interval_ms;
+    int64_t old_next = d->next_check_ms;
+    mw_ip_state old_state = d->state;
+    int changed = 0;
+    mw_err rc;
+
+    if (!mw_json_uint(req, MW_IPC_F_INTERVAL, &interval) ||
+        interval < MW_POLL_MIN_S || interval > MW_POLL_MAX_S) {
+        reply_error(o, id, "interval out of range");
+        return;
+    }
+    if (!mw_json_uint(req, MW_IPC_F_ENDPOINT_COUNT, &count) ||
+        count > MW_ENDPOINT_MAX) {
+        reply_error(o, id, "bad endpoint count");
+        return;
+    }
+    for (i = 0; i < count; i++) {
+        char key[24];
+
+        (void)snprintf(key, sizeof key, MW_IPC_F_ENDPOINT_PREFIX "%u",
+                       (unsigned)i);
+        if (!daemon_endpoint_valid(mw_json_str(req, key))) {
+            reply_error(o, id, "endpoint must be an https:// URL");
+            return;
+        }
+        (void)snprintf(urls[i], sizeof urls[i], "%s", mw_json_str(req, key));
+    }
+    if (old_count != (size_t)count)
+        changed = 1;
+    for (i = 0; i < old_count; i++) {
+        (void)snprintf(old_text[i], sizeof old_text[i], "%s",
+                       d->endpoint_text[i]);
+        if (i < count && strcmp(old_text[i], urls[i]) != 0)
+            changed = 1;
+    }
+    for (i = 0; i < (size_t)count; i++) {
+        (void)snprintf(d->endpoint_text[i], sizeof d->endpoint_text[i],
+                       "%s", urls[i]);
+        d->endpoints[i] = d->endpoint_text[i];
+    }
+    d->endpoint_count = (size_t)count;
+    d->interval_ms = (int64_t)interval * 1000;
+    rc = daemon_persist(d);
+    if (!mw_err_committed(rc)) {
+        for (i = 0; i < old_count; i++) {
+            (void)snprintf(d->endpoint_text[i],
+                           sizeof d->endpoint_text[i], "%s", old_text[i]);
+            d->endpoints[i] = d->endpoint_text[i];
+        }
+        for (i = old_count; i < d->endpoint_count; i++)
+            d->endpoint_text[i][0] = '\0';
+        d->endpoint_count = old_count;
+        d->interval_ms = old_interval;
+        d->next_check_ms = old_next;
+        d->state = old_state;
+        reply_error(o, id, "cannot save settings");
+        return;
+    }
+    daemon_log(d, MW_LOG_INFO,
+               "settings changed: %llu endpoint(s), interval %llu s",
+               (unsigned long long)d->endpoint_count,
+               (unsigned long long)interval);
+    if (changed) {
+        d->ip_gen++;
+        memset(&d->state, 0, sizeof d->state);
+        d->next_check_ms = 0;
+        d->check_reschedule = 0;
+        daemon_log(d, MW_LOG_INFO,
+                   "public IP state cleared: endpoint settings changed");
+    } else if (d->interval_ms != old_interval) {
+        /* Lowering the interval must not wait out the old schedule. */
+        d->next_check_ms = 0;
+    }
+    reply_ok(o, id);
+}
+
+static int exempt_name_valid(const char *name)
+{
+    if (!name || !name[0] || strlen(name) >= MW_FW_IFNAME_MAX ||
+        daemon_has_control_chars(name))
+        return 0;
+    if (strchr(name, '"') || strchr(name, '\\'))
+        return 0;
+    return 1;
+}
+
+static void handle_kill_switch_settings(mw_win_daemon *d, struct out *o,
+                                        const mw_json_obj *req, uint64_t id)
+{
+    mw_fw_policy cfg = d->fw_cfg;
+    mw_public_ip expected = d->ks_expected;
+    char expected_text[MW_IPC_EXPECTED_IP_MAX];
+    uint64_t enabled, auto_resume, count, i, block_on_stop = d->block_on_stop;
+    uint64_t arm_at_startup = d->arm_at_startup;
+    const char *text;
+    int have_expected = 0;
+    mw_err rc;
+    struct {
+        int enabled;
+        int adopted;
+        int arm_at_startup;
+        int block_on_stop;
+        unsigned auto_resume;
+        char expected_text[MW_IPC_EXPECTED_IP_MAX];
+        mw_public_ip expected;
+        mw_fw_policy cfg;
+        int64_t retry_at;
+    } old;
+
+    old.enabled = d->ks_enabled;
+    old.adopted = d->ks_adopted;
+    old.arm_at_startup = d->arm_at_startup;
+    old.block_on_stop = d->block_on_stop;
+    old.auto_resume = d->auto_resume;
+    (void)snprintf(old.expected_text, sizeof old.expected_text, "%s",
+                   d->ks_expected_text);
+    old.expected = d->ks_expected;
+    old.cfg = d->fw_cfg;
+    old.retry_at = d->ks_retry_at;
+    (void)snprintf(expected_text, sizeof expected_text, "%s",
+                   d->ks_expected_text);
+    if (!mw_json_uint(req, MW_IPC_F_ENABLED, &enabled) || enabled > 1 ||
+        !mw_json_uint(req, MW_IPC_F_AUTO_RESUME, &auto_resume) ||
+        auto_resume > MW_KS_AUTO_RESUME_MAX) {
+        reply_error(o, id, "invalid kill switch settings");
+        return;
+    }
+    if (mw_json_str(req, MW_IPC_F_BLOCK_ON_STOP) != NULL ||
+        (mw_json_uint(req, MW_IPC_F_BLOCK_ON_STOP, &block_on_stop) &&
+         block_on_stop > 1)) {
+        reply_error(o, id, "invalid stop setting");
+        return;
+    }
+    if (mw_json_str(req, MW_IPC_F_ARM_AT_STARTUP) != NULL ||
+        (mw_json_uint(req, MW_IPC_F_ARM_AT_STARTUP, &arm_at_startup) &&
+         arm_at_startup > 1)) {
+        reply_error(o, id, "invalid startup setting");
+        return;
+    }
+    text = mw_json_str(req, MW_IPC_F_EXPECTED);
+    if (text && text[0]) {
+        if (mw_ip_parse(text, strlen(text), &expected) != MW_OK) {
+            reply_error(o, id, "invalid expected IP");
+            return;
+        }
+        (void)snprintf(expected_text, sizeof expected_text, "%s",
+                       expected.address);
+        have_expected = 1;
+    } else if (enabled) {
+        reply_error(o, id, "invalid expected IP");
+        return;
+    }
+    if (!mw_json_uint(req, MW_IPC_F_ALLOW_LAN, &count) || count > 1) {
+        reply_error(o, id, "invalid LAN setting");
+        return;
+    }
+    cfg.allow_lan = (int)count;
+    if (!mw_json_uint(req, MW_IPC_F_ALLOW_IPV6_TUNNEL, &count) || count > 1) {
+        reply_error(o, id, "invalid IPv6 setting");
+        return;
+    }
+    cfg.ipv6_allow_tunnel = (int)count;
+    if (!mw_json_uint(req, MW_IPC_F_PIN_COUNT, &count) ||
+        count > MW_FW_MAX_PINS) {
+        reply_error(o, id, "bad pinned endpoint count");
+        return;
+    }
+    cfg.pin_count = 0;
+    for (i = 0; i < count; i++) {
+        char key[24];
+
+        (void)snprintf(key, sizeof key, MW_IPC_F_PIN_PREFIX "%u",
+                       (unsigned)i);
+        text = mw_json_str(req, key);
+        if (!text ||
+            mw_fw_pin_parse(text, &cfg.pins[cfg.pin_count]) != MW_OK) {
+            reply_error(o, id, "invalid pinned endpoint");
+            return;
+        }
+        cfg.pin_count++;
+    }
+    if (!mw_json_uint(req, MW_IPC_F_EXEMPT_COUNT, &count))
+        count = 0;
+    if (count > MW_FW_MAX_EXEMPT) {
+        reply_error(o, id, "bad exempt interface count");
+        return;
+    }
+    cfg.exempt_count = 0;
+    for (i = 0; i < count; i++) {
+        char key[24];
+
+        (void)snprintf(key, sizeof key, MW_IPC_F_EXEMPT_PREFIX "%u",
+                       (unsigned)i);
+        text = mw_json_str(req, key);
+        if (!exempt_name_valid(text)) {
+            reply_error(o, id, "invalid exempt interface");
+            return;
+        }
+        (void)snprintf(cfg.exempt[cfg.exempt_count],
+                       sizeof cfg.exempt[cfg.exempt_count], "%s", text);
+        cfg.exempt_count++;
+    }
+
+    /* Persist desired settings before touching the live controller/firewall. */
+    d->fw_cfg = cfg;
+    d->auto_resume = (unsigned)auto_resume;
+    d->block_on_stop = (int)block_on_stop;
+    d->arm_at_startup = (int)arm_at_startup;
+    d->ks_enabled = (int)enabled;
+    if (have_expected) {
+        d->ks_expected = expected;
+        (void)snprintf(d->ks_expected_text, sizeof d->ks_expected_text,
+                       "%s", expected_text);
+    }
+    rc = daemon_persist(d);
+    if (!mw_err_committed(rc)) {
+        d->ks_enabled = old.enabled;
+        d->ks_adopted = old.adopted;
+        d->arm_at_startup = old.arm_at_startup;
+        d->block_on_stop = old.block_on_stop;
+        d->auto_resume = old.auto_resume;
+        d->ks_expected = old.expected;
+        (void)snprintf(d->ks_expected_text, sizeof d->ks_expected_text,
+                       "%s", old.expected_text);
+        d->fw_cfg = old.cfg;
+        d->ks_retry_at = old.retry_at;
+        reply_error(o, id, "cannot save settings");
+        return;
+    }
+
+    if (enabled) {
+        unsigned long long now =
+            (unsigned long long)((d->ops->mono_ms
+                                      ? d->ops->mono_ms(d->ctx)
+                                      : 0) /
+                                 1000);
+        if (!old.enabled) {
+            mw_ksctl old_ksctl = d->ksctl;
+
+            rc = mw_ksctl_init(&d->ksctl, d->fw, &cfg, &expected,
+                               (unsigned)auto_resume);
+            if (rc != MW_OK) {
+                daemon_log(d, MW_LOG_ERROR, "cannot arm kill switch: %s",
+                           mw_strerror(rc));
+                d->ksctl = old_ksctl;
+                d->ks_enabled = old.enabled;
+                d->ks_adopted = old.adopted;
+                d->arm_at_startup = old.arm_at_startup;
+                d->block_on_stop = old.block_on_stop;
+                d->auto_resume = old.auto_resume;
+                d->ks_expected = old.expected;
+                (void)snprintf(d->ks_expected_text,
+                               sizeof d->ks_expected_text, "%s",
+                               old.expected_text);
+                d->fw_cfg = old.cfg;
+                d->ks_retry_at = old.retry_at;
+                (void)daemon_persist(d);
+                reply_error(o, id, "cannot arm kill switch");
+                return;
+            }
+            d->ks_enabled = 1;
+            d->ks_adopted = 0;
+        } else {
+            const mw_public_ip *observed =
+                (d->state.flags & MW_IPSTATE_VALID) ? &d->state.ip : NULL;
+            mw_ks_result ks;
+
+            rc = mw_ksctl_reconfigure_observe(
+                &d->ksctl, &cfg, &expected, (unsigned)auto_resume, observed,
+                now, observed ? &ks : NULL);
+            if (rc != MW_OK) {
+                daemon_log(d, MW_LOG_ERROR,
+                           "cannot update kill switch settings: %s",
+                           mw_strerror(rc));
+                d->ks_enabled = old.enabled;
+                d->ks_adopted = old.adopted;
+                d->arm_at_startup = old.arm_at_startup;
+                d->block_on_stop = old.block_on_stop;
+                d->auto_resume = old.auto_resume;
+                d->ks_expected = old.expected;
+                (void)snprintf(d->ks_expected_text,
+                               sizeof d->ks_expected_text, "%s",
+                               old.expected_text);
+                d->fw_cfg = old.cfg;
+                d->ks_retry_at = old.retry_at;
+                (void)daemon_persist(d);
+                reply_error(o, id, "cannot update kill switch");
+                return;
+            }
+            if (observed && ks.changed)
+                daemon_ks_log_transition(d, &ks, observed->address);
+        }
+    } else {
+        if (d->fw) {
+            rc = mw_fw_clear(d->fw);
+            if (rc != MW_OK) {
+                daemon_log(d, MW_LOG_ERROR,
+                           "kill switch: cannot remove firewall rules: %s",
+                           mw_strerror(rc));
+                d->ks_enabled = old.enabled;
+                d->ks_adopted = old.adopted;
+                d->arm_at_startup = old.arm_at_startup;
+                d->block_on_stop = old.block_on_stop;
+                d->auto_resume = old.auto_resume;
+                d->ks_expected = old.expected;
+                (void)snprintf(d->ks_expected_text,
+                               sizeof d->ks_expected_text, "%s",
+                               old.expected_text);
+                d->fw_cfg = old.cfg;
+                d->ks_retry_at = old.retry_at;
+                (void)daemon_persist(d);
+                reply_error(o, id, "cannot disable kill switch");
+                return;
+            }
+        }
+        d->ks_enabled = 0;
+        d->ks_adopted = 0;
+        d->ksctl.applied = 0;
+        d->ksctl.rules_applied = 0;
+        d->ksctl.resync_pending = 0;
+        d->ksctl.resync_target = MW_KS_RESYNC_NONE;
+        d->ks_retry_at = 0;
+    }
+    daemon_log(d, MW_LOG_INFO,
+               "kill switch settings changed: enabled=%llu,"
+               " arm_at_startup=%llu, pins=%llu, exempt=%llu,"
+               " block_on_stop=%d",
+               (unsigned long long)enabled,
+               (unsigned long long)arm_at_startup,
+               (unsigned long long)cfg.pin_count,
+               (unsigned long long)cfg.exempt_count, d->block_on_stop);
+    reply_ok(o, id);
+}
+
+static void handle_ks_command(mw_win_daemon *d, struct out *o,
+                              const mw_json_obj *req, const char *cmd,
+                              uint64_t id)
+{
+    mw_ks_result result;
+    unsigned long long now = (unsigned long long)((d->ops->mono_ms
+                                                       ? d->ops->mono_ms(d->ctx)
+                                                       : 0) /
+                                                  1000);
+    uint64_t seconds;
+    mw_err rc;
+
+    if (!d->ks_enabled) {
+        reply_error(o, id, "kill switch is not enabled");
+        return;
+    }
+    if (strcmp(cmd, MW_IPC_CMD_PAUSE) == 0) {
+        if (!mw_json_uint(req, MW_IPC_F_SECONDS, &seconds) || seconds == 0 ||
+            seconds > MW_KS_PAUSE_MAX) {
+            reply_error(o, id, "pause seconds must be 1..86400");
+            return;
+        }
+        rc = mw_ksctl_pause(&d->ksctl, (unsigned)seconds, now, &result);
+        if (rc == MW_OK)
+            daemon_log(d, MW_LOG_WARN, "kill switch paused for %llu seconds",
+                       (unsigned long long)seconds);
+    } else if (strcmp(cmd, MW_IPC_CMD_RESUME) == 0) {
+        rc = mw_ksctl_resume(&d->ksctl, now, &result);
+        if (rc == MW_OK)
+            daemon_log(d, MW_LOG_WARN,
+                       "kill switch resume confirmed by user");
+    } else {
+        rc = mw_ksctl_panic(&d->ksctl, now, &result);
+        if (rc == MW_OK)
+            daemon_log(d, MW_LOG_WARN,
+                       "panic: kill switch forced to blocked");
+        (void)daemon_tz_restore_logged(d, "panic");
+    }
+    if (rc != MW_OK) {
+        daemon_log(d, MW_LOG_WARN, "kill switch command %s failed: %s", cmd,
+                   mw_strerror(rc));
+        reply_error(o, id, "kill switch action failed");
+        return;
+    }
+    if (result.changed && cmd[0] != '\0' && strcmp(cmd, MW_IPC_CMD_PAUSE) != 0)
+        daemon_log(d, MW_LOG_INFO, "kill switch: %s -> %s",
+                   mw_ks_state_name(result.from), mw_ks_state_name(result.to));
+    reply_ok(o, id);
+}
+
+static void handle_reconnect_settings(mw_win_daemon *d, struct out *o,
+                                      const mw_json_obj *req, uint64_t id)
+{
+    const char *args[MW_RECONNECT_MAX_ARGS];
+    mw_reconnect next = d->reconnect;
+    mw_reconnect old = d->reconnect;
+    uint64_t enabled, count, i;
+    mw_err rc;
+
+    if (!mw_json_uint(req, MW_IPC_F_ENABLED, &enabled) || enabled > 1 ||
+        !mw_json_uint(req, MW_IPC_F_ARGC, &count) ||
+        count > MW_RECONNECT_MAX_ARGS) {
+        reply_error(o, id, "invalid reconnect settings");
+        return;
+    }
+    for (i = 0; i < count; i++) {
+        char key[24];
+
+        (void)snprintf(key, sizeof key, MW_IPC_F_ARG_PREFIX "%u",
+                       (unsigned)i);
+        args[i] = mw_json_str(req, key);
+        if (!args[i]) {
+            reply_error(o, id, "missing reconnect argument");
+            return;
+        }
+    }
+    rc = mw_reconnect_set(&next, (int)enabled, args, (size_t)count);
+    if (rc != MW_OK) {
+        reply_error(o, id, "invalid reconnect command");
+        return;
+    }
+    d->reconnect = next;
+    rc = daemon_persist(d);
+    if (!mw_err_committed(rc)) {
+        d->reconnect = old;
+        reply_error(o, id, "cannot save settings");
+        return;
+    }
+    daemon_log(d, MW_LOG_INFO,
+               "reconnect command changed: enabled=%llu, %llu arg(s)",
+               (unsigned long long)enabled, (unsigned long long)count);
+    reply_ok(o, id);
+}
+
+static void handle_reconnect_run(mw_win_daemon *d, struct out *o, uint64_t id)
+{
+    unsigned long long now = (unsigned long long)((d->ops->mono_ms
+                                                       ? d->ops->mono_ms(d->ctx)
+                                                       : 0) /
+                                                  1000);
+    int ok;
+
+    if (d->reconnect.argc == 0) {
+        reply_error(o, id, "no reconnect command is set");
+        return;
+    }
+    if (!d->reconnect.enabled) {
+        reply_error(o, id, "reconnect command is disabled");
+        return;
+    }
+    ok = mw_reconnect_run(&d->reconnect, now);
+    daemon_log(d, ok ? MW_LOG_INFO : MW_LOG_WARN,
+               "reconnect command run on request: %s", ok ? "ok" : "failed");
+    out_printf(o, "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK
+               "\":1,\"" MW_IPC_F_EXIT_OK "\":%d}",
+               (unsigned long long)id, ok);
+}
+
+static void handle_tz_set(mw_win_daemon *d, struct out *o,
+                          const mw_json_obj *req, uint64_t id)
+{
+    const char *zone = mw_json_str(req, MW_IPC_F_ZONE);
+    char target[MW_TZ_ID_MAX];
+    char old_orig[MW_TZ_ID_MAX], old_applied[MW_TZ_ID_MAX];
+    mw_tz_state old_tz = d->tz;
+    mw_err rc;
+
+    if (!zone) {
+        reply_error(o, id, "missing zone");
+        return;
+    }
+    if (!daemon_tz_resolve(zone, target, sizeof target)) {
+        reply_error(o, id, "invalid or unknown timezone");
+        return;
+    }
+    if (d->tz_locked) {
+        reply_error(o, id, "cannot restore previous timezone");
+        return;
+    }
+    (void)snprintf(old_orig, sizeof old_orig, "%s", d->tz_saved_original);
+    (void)snprintf(old_applied, sizeof old_applied, "%s",
+                   d->tz_saved_applied);
+    if (!d->tz.original[0] && mw_tz_capture(&d->tz) != MW_OK) {
+        d->tz = old_tz;
+        reply_error(o, id, "cannot set timezone");
+        return;
+    }
+    (void)snprintf(d->tz_saved_original, sizeof d->tz_saved_original, "%s",
+                   d->tz.original);
+    (void)snprintf(d->tz_saved_applied, sizeof d->tz_saved_applied, "%s",
+                   target);
+    rc = daemon_persist(d);
+    if (!mw_err_committed(rc)) {
+        d->tz = old_tz;
+        (void)snprintf(d->tz_saved_original, sizeof d->tz_saved_original,
+                       "%s", old_orig);
+        (void)snprintf(d->tz_saved_applied, sizeof d->tz_saved_applied,
+                       "%s", old_applied);
+        reply_error(o, id, "cannot save settings");
+        return;
+    }
+    rc = mw_tz_apply(&d->tz, target);
+    if (rc != MW_OK) {
+        daemon_log(d, MW_LOG_WARN, "timezone: cannot set %s: %s", target,
+                   mw_strerror(rc));
+        d->tz = old_tz;
+        (void)snprintf(d->tz_saved_original, sizeof d->tz_saved_original,
+                       "%s", old_orig);
+        (void)snprintf(d->tz_saved_applied, sizeof d->tz_saved_applied,
+                       "%s", old_applied);
+        (void)daemon_persist(d);
+        reply_error(o, id, "cannot set timezone");
+        return;
+    }
+    daemon_log(d, MW_LOG_INFO, "timezone: set to %s (original %s)",
+               target, d->tz.original);
+    reply_ok(o, id);
+}
+
+static void handle_tz_restore(mw_win_daemon *d, struct out *o, uint64_t id)
+{
+    char old_orig[MW_TZ_ID_MAX], old_applied[MW_TZ_ID_MAX];
+    mw_tz_state old_tz = d->tz;
+    int old_follow = d->tz_follow_profile;
+    int had_zone = mw_tz_changed(&d->tz);
+    int was_locked = d->tz_locked;
+    mw_err rc;
+
+    (void)snprintf(old_orig, sizeof old_orig, "%s", d->tz_saved_original);
+    (void)snprintf(old_applied, sizeof old_applied, "%s",
+                   d->tz_saved_applied);
+    /* Restore the live zone before clearing the persisted retry marker. A
+     * crash before the save leaves the marker on disk so the next start
+     * restores again; a crash after restore is idempotent. */
+    if (was_locked) {
+        if (!old_orig[0] || mw_tz_validate(old_orig) != MW_OK)
+            rc = MW_ERR_INVALID;
+        else
+            rc = d->ops->tz->set(old_orig);
+    } else if (had_zone) {
+        rc = mw_tz_restore(&d->tz);
+    } else {
+        rc = MW_OK;
+    }
+    if (rc != MW_OK) {
+        d->tz = old_tz;
+        d->tz_locked = was_locked;
+        d->tz_follow_profile = old_follow;
+        (void)snprintf(d->tz_saved_original, sizeof d->tz_saved_original,
+                       "%s", old_orig);
+        (void)snprintf(d->tz_saved_applied, sizeof d->tz_saved_applied,
+                       "%s", old_applied);
+        daemon_log(d, MW_LOG_ERROR, "timezone: restore failed: %s",
+                   mw_strerror(rc));
+        reply_error(o, id, "cannot restore timezone");
+        return;
+    }
+    d->tz_follow_profile = 0;
+    d->tz_saved_applied[0] = '\0';
+    if (was_locked) {
+        d->tz_locked = 0;
+        mw_tz_state_init(&d->tz, d->ops->tz);
+        if (mw_tz_capture(&d->tz) == MW_OK)
+            (void)snprintf(d->tz_saved_original,
+                           sizeof d->tz_saved_original, "%s",
+                           d->tz.original);
+        else
+            (void)snprintf(d->tz_saved_original,
+                           sizeof d->tz_saved_original, "%s", old_orig);
+    } else if (d->tz.original[0]) {
+        (void)snprintf(d->tz_saved_original, sizeof d->tz_saved_original,
+                       "%s", d->tz.original);
+    }
+    rc = daemon_persist(d);
+    if (!mw_err_committed(rc)) {
+        /* The live zone is already restored; config_dirty retries the save
+         * and the old marker on disk is safe (idempotent restore). */
+        reply_error(o, id, "cannot save settings");
+        return;
+    }
+    daemon_log(d, MW_LOG_INFO, "timezone: restored original zone");
+    reply_ok(o, id);
+}
+
+static void handle_tz_settings(mw_win_daemon *d, struct out *o,
+                               const mw_json_obj *req, uint64_t id)
+{
+    uint64_t revert = 0, follow = 0;
+    int have_revert = mw_json_uint(req, MW_IPC_F_REVERT_ON_EXIT, &revert);
+    int have_follow = mw_json_uint(req, MW_IPC_F_FOLLOW_PROFILE, &follow);
+    int old_revert = d->tz_revert_on_exit;
+    int old_follow = d->tz_follow_profile;
+    mw_err rc;
+
+    if ((have_revert && revert > 1) || (have_follow && follow > 1) ||
+        (!have_revert && !have_follow)) {
+        reply_error(o, id, "invalid timezone setting");
+        return;
+    }
+    if (have_revert)
+        d->tz_revert_on_exit = (int)revert;
+    if (have_follow)
+        d->tz_follow_profile = (int)follow;
+    rc = daemon_persist(d);
+    if (!mw_err_committed(rc)) {
+        d->tz_revert_on_exit = old_revert;
+        d->tz_follow_profile = old_follow;
+        reply_error(o, id, "cannot save settings");
+        return;
+    }
+    daemon_log(d, MW_LOG_INFO,
+               "timezone settings changed: revert_on_exit %s,"
+               " follow_profile %s",
+               d->tz_revert_on_exit ? "on" : "off",
+               d->tz_follow_profile ? "on" : "off");
+    reply_ok(o, id);
+}
+
+static void handle_set_dns(mw_win_daemon *d, struct out *o,
+                           const mw_json_obj *req, uint64_t id)
+{
+    uint64_t enabled, mode, takeover;
+    const char *listen, *upstream, *doh, *dot;
+    mw_err rc;
+
+    if (!mw_json_uint(req, MW_IPC_F_ENABLED, &enabled) || enabled > 1 ||
+        !mw_json_uint(req, MW_IPC_F_MODE, &mode) || mode > 2 ||
+        !mw_json_uint(req, MW_IPC_F_TAKEOVER, &takeover) || takeover > 1 ||
+        (listen = mw_json_str(req, MW_IPC_F_LISTEN)) == NULL ||
+        (upstream = mw_json_str(req, MW_IPC_F_UPSTREAM)) == NULL ||
+        (doh = mw_json_str(req, MW_IPC_F_DOH)) == NULL ||
+        (dot = mw_json_str(req, MW_IPC_F_DOT)) == NULL) {
+        reply_error(o, id, "invalid dns settings");
+        return;
+    }
+    rc = daemon_set_dns(d, (int)enabled, (int)mode, listen, upstream, doh,
+                        dot, (int)takeover);
+    if (rc != MW_OK && !mw_err_committed(rc)) {
+        reply_error(o, id, "cannot change dns settings");
+        return;
+    }
+    reply_ok(o, id);
+}
+
+static void handle_service_stop(mw_win_daemon *d, struct out *o,
+                                uint64_t id, unsigned *flags)
+{
+    unsigned long long now = (unsigned long long)((d->ops->mono_ms
+                                                       ? d->ops->mono_ms(d->ctx)
+                                                       : 0));
+
+    if (mw_daemon_core_service_stop_requested(&d->core)) {
+        reply_error(o, id, "service stop already requested");
+        return;
+    }
+    mw_daemon_core_request_service_stop(&d->core, (int64_t)now);
+    daemon_log(d, MW_LOG_WARN, "background service stop requested over ipc");
+    if (flags)
+        *flags |= MW_WIN_DAEMON_FLAG_SERVICE_STOP;
+    reply_ok(o, id);
+}
+
+/* --- Request entry point ---------------------------------------------- */
+
+static int authorize_request(mw_win_daemon *d, const char *sid, int admin,
+                             const char *cmd)
+{
+    if (mw_ipc_auth_command_allowed(&d->auth, sid, cmd))
+        return 1;
+    if (!d->users_present && admin && daemon_cmd_restricted(cmd))
+        return 1;
+    return 0;
+}
+
+mw_err mw_win_daemon_request(mw_win_daemon *d, const char *peer_sid,
+                             int peer_trusted, int peer_admin,
+                             const void *body, size_t len, char *reply,
+                             size_t cap, size_t *reply_len, unsigned *flags)
+{
+    mw_json_obj req;
+    struct out o;
+    const char *cmd;
+    uint64_t id = 0;
+    mw_err rc;
+
+    if (!d || !reply || !reply_len)
+        return MW_ERR_INVALID;
+    *reply_len = 0;
+    if (flags)
+        *flags = 0;
+    if (cap == 0)
+        return MW_ERR_RANGE;
+    if (!body && len > 0)
+        return MW_ERR_INVALID;
+    out_init(&o, reply, cap);
+    if (!peer_trusted || !peer_sid || !peer_sid[0])
+        return MW_ERR_PERM;
+    rc = mw_json_parse(body, len, &req);
+    if (rc != MW_OK) {
+        reply_error_code(&o, 0, MW_IPC_CODE_BAD_REQUEST,
+                         MW_IPC_ERR_BAD_REQUEST);
+        goto done;
+    }
+    (void)mw_json_uint(&req, MW_IPC_F_ID, &id);
+    cmd = mw_json_str(&req, MW_IPC_F_CMD);
+    if (!cmd) {
+        reply_error_code(&o, id, MW_IPC_CODE_MISSING_CMD,
+                         MW_IPC_ERR_MISSING_CMD);
+        goto done;
+    }
+    if (!cmd_known(cmd)) {
+        reply_error_code(&o, id, MW_IPC_CODE_UNKNOWN_COMMAND,
+                         MW_IPC_ERR_UNKNOWN_COMMAND);
+        goto done;
+    }
+    if (!authorize_request(d, peer_sid, peer_admin, cmd)) {
+        reply_error_code(&o, id, MW_IPC_CODE_COMMAND_NOT_ALLOWED,
+                         MW_IPC_ERR_COMMAND_NOT_ALLOWED);
+        goto done;
+    }
+    if (strcmp(cmd, MW_IPC_CMD_HELLO) == 0)
+        reply_hello(d, &o, &req, id);
+    else if (strcmp(cmd, MW_IPC_CMD_STATUS) == 0)
+        reply_status(d, &o, id);
+    else if (strcmp(cmd, MW_IPC_CMD_SETTINGS) == 0)
+        reply_settings(d, &o, id);
+    else if (strcmp(cmd, MW_IPC_CMD_SET_SETTINGS) == 0)
+        handle_settings(d, &o, &req, id);
+    else if (strcmp(cmd, MW_IPC_CMD_KILL_SWITCH_SETTINGS) == 0)
+        reply_kill_switch_settings(d, &o, id);
+    else if (strcmp(cmd, MW_IPC_CMD_SET_KILL_SWITCH) == 0)
+        handle_kill_switch_settings(d, &o, &req, id);
+    else if (strcmp(cmd, MW_IPC_CMD_RECONNECT_SETTINGS) == 0)
+        reply_reconnect_settings(d, &o, id);
+    else if (strcmp(cmd, MW_IPC_CMD_SET_RECONNECT) == 0)
+        handle_reconnect_settings(d, &o, &req, id);
+    else if (strcmp(cmd, MW_IPC_CMD_RECONNECT_RUN) == 0)
+        handle_reconnect_run(d, &o, id);
+    else if (strcmp(cmd, MW_IPC_CMD_TZ_STATUS) == 0)
+        reply_tz_status(d, &o, id);
+    else if (strcmp(cmd, MW_IPC_CMD_TZ_SET) == 0)
+        handle_tz_set(d, &o, &req, id);
+    else if (strcmp(cmd, MW_IPC_CMD_TZ_RESTORE) == 0)
+        handle_tz_restore(d, &o, id);
+    else if (strcmp(cmd, MW_IPC_CMD_TZ_SETTINGS) == 0)
+        handle_tz_settings(d, &o, &req, id);
+    else if (strcmp(cmd, MW_IPC_CMD_DNS_SETTINGS) == 0)
+        reply_dns_settings(d, &o, id);
+    else if (strcmp(cmd, MW_IPC_CMD_SET_DNS) == 0)
+        handle_set_dns(d, &o, &req, id);
+    else if (strcmp(cmd, MW_IPC_CMD_SUBSCRIBE) == 0) {
+        if (!flags || !mw_win_daemon_subscribers_reserve(d, peer_sid)) {
+            reply_error_code(&o, id, MW_IPC_CODE_TOO_MANY_SUBSCRIBERS,
+                             MW_IPC_ERR_TOO_MANY_SUBSCRIBERS);
+        } else {
+            out_printf(&o, "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK
+                       "\":1,\"" MW_IPC_F_SUBSCRIBED "\":1}",
+                       (unsigned long long)id);
+            if (o.err)
+                mw_win_daemon_subscribers_release(d, peer_sid);
+            else
+                *flags |= MW_WIN_DAEMON_FLAG_SUBSCRIBED;
+        }
+    } else if (strcmp(cmd, MW_IPC_CMD_PAUSE) == 0 ||
+               strcmp(cmd, MW_IPC_CMD_RESUME) == 0 ||
+               strcmp(cmd, MW_IPC_CMD_PANIC) == 0)
+        handle_ks_command(d, &o, &req, cmd, id);
+    else if (strcmp(cmd, MW_IPC_CMD_SERVICE_STOP) == 0)
+        handle_service_stop(d, &o, id, flags);
+
+done:
+    if (o.err)
+        return MW_ERR_RANGE;
+    *reply_len = o.len;
+    return MW_OK;
+}

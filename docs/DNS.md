@@ -478,7 +478,9 @@ through `GetInterfaceDnsSettings`/`SetInterfaceDnsSettings` (Windows 10 build
 recovery and `steadipie-win-svc.exe dns-restore` as the elevated recovery
 command. Reapply runs on Windows network monitor events and the resolver cache
 is flushed with `DnsFlushResolverCache`. See `docs/WINDOWS.md` WP10b for the
-journal/partial-failure/truth contract and VM gaps.
+journal/partial-failure/truth contract and VM gaps. The WP11a Windows daemon
+drives the forwarder and takeover from `set-dns`/`dns-settings`, reapplies on
+network events, and reports requested/active/truth state in status replies.
 
 ## Current coverage and remaining limits
 

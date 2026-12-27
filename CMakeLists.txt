@@ -263,7 +263,12 @@ if(WIN32)
         src/common/win_proc.c
         src/common/ipc_auth.c
         src/win/service_runtime.c
+        src/win/service_loop.c
+        src/win/daemon_win32.c
+        src/win/daemon_ipc_win32.c
         src/fw/fw_policy.c
+        src/core/killswitch.c
+        src/core/ksctl.c
         src/core/profile.c
         src/core/rules.c
         src/core/apps.c
@@ -275,6 +280,8 @@ if(WIN32)
         src/daemon/core.c
         src/daemon/net_job.c
         src/net/ip_parse.c
+        src/net/ipmon.c
+        src/net/tz_map.c
         src/net/dns.c
         src/net/dns_wire.c
         src/net/dnsquery_win32.c
@@ -343,6 +350,13 @@ if(WIN32)
             PRIVATE ${CMAKE_SOURCE_DIR}/tests)
         target_link_libraries(${MW_PRODUCT_SLUG}-win-test-wfp-backend PRIVATE
             mw_win_fw mw_win_hardening)
+
+        add_executable(${MW_PRODUCT_SLUG}-win-test-daemon
+            tests/test_win_daemon.c)
+        target_include_directories(${MW_PRODUCT_SLUG}-win-test-daemon PRIVATE
+            ${CMAKE_SOURCE_DIR}/tests ${CMAKE_SOURCE_DIR}/src/win)
+        target_link_libraries(${MW_PRODUCT_SLUG}-win-test-daemon PRIVATE
+            mw_win_common mw_win_fw mw_win_hardening)
 
         add_executable(${MW_PRODUCT_SLUG}-win-test-svc tests/test_win_svc.c)
         target_include_directories(${MW_PRODUCT_SLUG}-win-test-svc PRIVATE
@@ -414,6 +428,8 @@ if(WIN32)
             COMMAND ${MW_PRODUCT_SLUG}-win-test-wfp-rules)
         add_test(NAME win_wfp_backend
             COMMAND ${MW_PRODUCT_SLUG}-win-test-wfp-backend)
+        add_test(NAME win_daemon
+            COMMAND ${MW_PRODUCT_SLUG}-win-test-daemon)
         add_test(NAME win_svc
             COMMAND ${MW_PRODUCT_SLUG}-win-test-svc)
         add_test(NAME win_runtime
@@ -460,9 +476,9 @@ if(WIN32)
                 string(REPLACE "/" "\\" _mw_win_dll_path "${_mw_win_dll_path}")
                 list(APPEND _mw_win_test_env "WINEPATH=${_mw_win_dll_path}")
             endif()
-            set_tests_properties(win_wfp_rules win_wfp_backend win_svc
-                win_runtime win_core win_http win_net win_ipc win_service
-                win_dns win_dns_takeover win_svc_dns_restore
+            set_tests_properties(win_wfp_rules win_wfp_backend win_daemon
+                win_svc win_runtime win_core win_http win_net win_ipc
+                win_service win_dns win_dns_takeover win_svc_dns_restore
                 PROPERTIES ENVIRONMENT "${_mw_win_test_env}"
                 RESOURCE_LOCK wine)
         endif()
