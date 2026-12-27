@@ -213,7 +213,7 @@ removes the persistent base too; if a snapshot/VM test leaves a blocking
 ruleset, recovery is `steadipie-win-fw.exe disarm` in an elevated prompt.
 Stop a running `steadipie-win-svc` before `disarm`: the WP11a daemon does not
 yet observe a local-disarm marker and can reapply rules on its next IP check
-or transition (marker parity is deferred to WP11b).
+or transition (marker parity is deferred to WP11b-2).
 
 The WFP calls were cross-compiled with MinGW-w64; plan/ordering/persistence,
 text render/parse and ruleset byte/limits tests run on Linux and under Wine
@@ -428,8 +428,8 @@ for IP-changed events, and bounds client/reply lifetimes. A completed reply
 keeps its connection open until the client closes it or a 1 s close grace
 expires, so a Windows pipe server never drops unread reply data by closing
 immediately after `WriteFile`. Windows local-disarm marker/auto-reapply
-coordination is not wired in WP11a; stop the service before running
-`steadipie-win-fw.exe disarm` (deferred to WP11b). `service-stop` replies
+coordination is not wired yet; stop the service before running
+`steadipie-win-fw.exe disarm` (deferred to WP11b-2). `service-stop` replies
 first, waits up to 500 ms for the reply to flush/close, then exits through the
 clean-stop hooks. The local test `steadipie-win-test-daemon.exe`
 (`win_daemon`, Wine) drives the state module through fake IP/DNS/timezone
@@ -452,6 +452,33 @@ delivery, service-stop and stop-event clean exit). The SCM wrapper in
 `svc_main` and real backends are not executed under Wine; those, plus real
 WFP/BFE, networking and timezone registry changes, remain for the elevated VM
 acceptance in WP11b/WP17.
+
+## Daemon data surfaces (WP11b split)
+
+WP11b exceeded one task's safe scope, so it is split into: WP11b-1 profiles,
+rules, apps and appearance; WP11b-2 local-disarm parity, event log/export and
+unsafe moments; WP11b-3 site history and browser context/capabilities;
+WP11b-4 geo/reputation and leak self-test/diagnostics.
+
+WP11b-1 adds `profiles`/`set-profiles`, `rules`/`set-rules`, `apps`/`set-apps`
+and `appearance-settings`/`set-appearance` over the Windows service IPC.
+Profiles, rules and apps persist atomically in `profiles.conf`, `rules.conf`
+and `apps.conf` under the private ProgramData directory (a broken file is
+logged and starts empty, never blocking the kill switch); appearance settings
+persist in `settings.conf` with dark theme as the default. Mutating commands
+require an allowlisted SID (or the no-`users.conf` Administrator fallback);
+reads are public. Rules validate profile references before save, and profile
+changes are rejected while a rule or app still references the old profile.
+Site/domain rules are installed into the Windows DNS forwarder through
+`mw_dns_set_rules()` (with daemon endpoint/DoH/DoT hosts exempted and the
+current public IP updated on IP changes). Cgroup `block`/`direct` rules are
+validated, persisted and compiled into the shared firewall user-rule set, but
+the production WFP backend rejects non-empty cgroup user rules until WP15's
+app-id integration; Wine tests use the mock backend to verify the rule path.
+The `win_daemon` tests cover profile/rule/app CRUD, validation and reference
+protection, persistence across restart, appearance defaults/updates,
+resolver-policy/endpoint-exemption sync on DNS enable/rule change, and status
+truth fields.
 
 ## Named-pipe IPC, timezone and service (M12.3)
 
@@ -598,11 +625,11 @@ native app build.
 
 ## What is deliberately not there yet
 
-- The WP11a daemon covers protection/state IPC (IP monitor, kill switch,
-  DNS takeover, timezone, reconnect, pause/resume/panic, service stop).
-  Profiles, rules, apps, site history, full settings/appearance/events,
-  reputation/geo UI data, leak self-test and diagnostics remain WP11b; the
-  full framed UI remains WP12. The standalone `steadipie-win-fw.exe` tool is
+- The WP11a/WP11b-1 daemon covers protection/state IPC (IP monitor, kill
+  switch, DNS takeover, timezone, reconnect, pause/resume/panic, service stop)
+  plus profiles, rules, apps and appearance data. Site history, browser data,
+  geo/reputation, events/export, leak self-test and diagnostics remain
+  WP11b-2..WP11b-4; the full framed UI remains WP12. The standalone `steadipie-win-fw.exe` tool is
   still available for local WFP dry-run/recovery.
 - No Windows UI beyond the service/timezone window; the full framed UI
   stays Linux-only until WP12.

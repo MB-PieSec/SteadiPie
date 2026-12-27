@@ -40,6 +40,16 @@ typedef struct mw_win_daemon_ops {
     mw_err (*dns_restore)(void *ctx, const char *data_dir);
     mw_err (*dns_truth)(void *ctx, const char *data_dir,
                         mw_win_dns_truth *out);
+    mw_err (*dns_set_rules)(void *ctx, void *dns,
+                            const mw_rule_set *rules,
+                            const mw_profile_set *profiles, const char *ip,
+                            const char *country);
+    mw_err (*dns_set_exempt)(void *ctx, void *dns,
+                             const char *const *hosts, size_t count);
+    const char *(*dns_rules_truth)(void *ctx, void *dns,
+                                   const mw_rule_set *rules,
+                                   const mw_profile_set *profiles,
+                                   const char *ip, const char *country);
     void *ctx;
 } mw_win_daemon_ops;
 

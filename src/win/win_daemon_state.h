@@ -2,12 +2,15 @@
 #define MW_WIN_DAEMON_STATE_H
 
 #include "win_daemon_internal.h"
+#include <mw/apps.h>
 #include <mw/config.h>
 #include <mw/daemon_core.h>
 #include <mw/fw.h>
 #include <mw/ipc.h>
 #include <mw/ipc_auth.h>
 #include <mw/ipmon.h>
+#include <mw/profile.h>
+#include <mw/rules.h>
 #include <mw/ksctl.h>
 #include <mw/netmon.h>
 #include <mw/reconnect.h>
@@ -27,6 +30,16 @@ struct mw_win_daemon {
     char data_dir[MW_WIN_D_PATH_MAX];
     char config_path[MW_WIN_D_CONFIG_MAX];
     char users_path[MW_WIN_D_CONFIG_MAX];
+    char profiles_path[MW_WIN_D_CONFIG_MAX];
+    char rules_path[MW_WIN_D_CONFIG_MAX];
+    char apps_path[MW_WIN_D_CONFIG_MAX];
+
+    mw_profile_set profiles;
+    mw_rule_set rules;
+    mw_app_set apps;
+    int ui_theme;
+    int ui_accent;
+    int ui_reduce_motion;
 
     mw_ipc_auth auth;
     int users_present;
@@ -100,6 +113,8 @@ size_t daemon_json_escape(char *out, size_t cap, const char *in, size_t len);
 int daemon_has_control_chars(const char *s);
 int daemon_endpoint_valid(const char *url);
 mw_err daemon_persist(mw_win_daemon *d);
+void daemon_sync_dns_rules(mw_win_daemon *d);
+void daemon_apply_rules(mw_win_daemon *d);
 const char *daemon_dns_takeover_state(const mw_win_daemon *d);
 const char *daemon_dns_truth_state(const mw_win_daemon *d);
 mw_err daemon_set_dns(mw_win_daemon *d, int enable, int mode,

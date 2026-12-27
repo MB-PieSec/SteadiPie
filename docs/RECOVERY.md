@@ -219,7 +219,7 @@ runtime policy permits and layered app rules). If the machine is offline,
 service before disarming on Windows:** the WP11a daemon does not yet observe
 a local-disarm marker, so a still-running armed daemon can reapply rules on
 its next IP check or state transition. Local-disarm marker parity is deferred
-to WP11b.
+to WP11b-2.
 
 If DNS stopped working after a DNS takeover or a crash, stop the service and
 run `steadipie-win-svc.exe dns-restore`. It restores every interface recorded

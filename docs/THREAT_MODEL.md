@@ -665,7 +665,7 @@ public IP. It does not change the IP; it aligns everything around it.
   filter set. What this does not cover: Windows local-disarm marker/
   auto-reapply parity is **not** wired in WP11a (the daemon does not observe
   `steadipie-win-fw.exe disarm`; stop the service before disarming) and is
-  deferred to WP11b; WFP live truth and filter semantics require the real
+  deferred to WP11b-2; WFP live truth and filter semantics require the real
   elevated Windows VM acceptance (WP17/WP18) and have not been run against a
   live BFE here.
 - Windows per-app rules (M12.4, WP9b): `block-app`/`allow-app` match the ALE
@@ -739,9 +739,13 @@ public IP. It does not change the IP; it aligns everything around it.
   operations; the `svc_main` SCM wrapper, real WFP/BFE interaction, real
   endpoint fetches, real DNS sockets and real timezone registry writes are
   not exercised under Wine and await elevated VM acceptance in WP11b/WP17;
-  local-disarm marker/auto-reapply coordination is deferred to WP11b (stop
+  local-disarm marker/auto-reapply coordination is deferred to WP11b-2 (stop
   the service before running `steadipie-win-fw.exe disarm`); profiles/rules/
-  history and leak self-test/export remain WP11b; an Administrator fallback
+  apps/appearance IPC is segmented in WP11b-1 (validated, persisted atomically
+  in the private data dir, with resolver rules synced to the forwarder; WFP
+  rejects cgroup user rules until WP15); site history, browser data, geo/
+  reputation, events/export, leak self-test and diagnostics remain WP11b-2..
+  WP11b-4; an Administrator fallback
   while `users.conf` is absent is broader than a strict per-user allowlist
   until WP17 populates it.
 - Windows IPC, timezone and service (M12.3): the named pipe uses a protected

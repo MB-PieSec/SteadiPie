@@ -54,6 +54,17 @@ struct fake_state {
     int dns_restore_calls;
     int dns_truth_calls;
     int dns_active;
+    int dns_set_rules_calls;
+    int dns_set_exempt_calls;
+    size_t last_dns_rule_count;
+    size_t last_dns_profile_count;
+    mw_rule_set last_rules;
+    mw_profile_set last_profiles;
+    int last_rules_valid;
+    char last_dns_ip[64];
+    char last_dns_country[8];
+    size_t last_exempt_count;
+    char last_exempt[MW_DNS_EXEMPT_MAX][MW_DNS_HOST_MAX];
     int dns_apply_fail;
     int dns_restore_fail;
     int dns_restore_skip;
@@ -260,6 +271,110 @@ static mw_err fake_dns_truth(void *ctx, const char *data_dir,
     return MW_OK;
 }
 
+static mw_err fake_dns_set_rules(void *ctx, void *dns,
+                                 const mw_rule_set *rules,
+                                 const mw_profile_set *profiles,
+                                 const char *ip, const char *country)
+{
+    struct fake_state *s = ctx;
+
+    (void)dns;
+    if (!s || !rules || !profiles || !ip || !country)
+        return MW_ERR_INVALID;
+    s->dns_set_rules_calls++;
+    s->last_rules = *rules;
+    s->last_profiles = *profiles;
+    s->last_rules_valid = 1;
+    s->last_dns_rule_count = rules->count;
+    s->last_dns_profile_count = profiles->count;
+    (void)snprintf(s->last_dns_ip, sizeof s->last_dns_ip, "%s", ip);
+    (void)snprintf(s->last_dns_country, sizeof s->last_dns_country, "%s",
+                   country);
+    return MW_OK;
+}
+
+static mw_err fake_dns_set_exempt(void *ctx, void *dns,
+                                  const char *const *hosts, size_t count)
+{
+    struct fake_state *s = ctx;
+    size_t i;
+
+    (void)dns;
+    if (!s || (!hosts && count > 0) || count > MW_DNS_EXEMPT_MAX)
+        return MW_ERR_INVALID;
+    s->dns_set_exempt_calls++;
+    s->last_exempt_count = count;
+    for (i = 0; i < count; i++)
+        (void)snprintf(s->last_exempt[i], sizeof s->last_exempt[i], "%s",
+                       hosts[i]);
+    return MW_OK;
+}
+
+static int rules_equal(const mw_rule_set *a, const mw_rule_set *b)
+{
+    size_t i;
+
+    if (a->count != b->count)
+        return 0;
+    for (i = 0; i < a->count; i++) {
+        const mw_rule *x = &a->items[i];
+        const mw_rule *y = &b->items[i];
+
+        if (x->match != y->match || x->action != y->action ||
+            strcmp(x->pattern, y->pattern) != 0 ||
+            strcmp(x->target, y->target) != 0)
+            return 0;
+    }
+    return 1;
+}
+
+static int profiles_equal(const mw_profile_set *a, const mw_profile_set *b)
+{
+    size_t i;
+
+    if (a->count != b->count)
+        return 0;
+    for (i = 0; i < a->count; i++) {
+        const mw_profile *x = &a->items[i];
+        const mw_profile *y = &b->items[i];
+
+        if (x->tz_mode != y->tz_mode ||
+            strcmp(x->name, y->name) != 0 ||
+            strcmp(x->expect_ip, y->expect_ip) != 0 ||
+            strcmp(x->country, y->country) != 0 ||
+            strcmp(x->tz, y->tz) != 0 ||
+            strcmp(x->locale, y->locale) != 0)
+            return 0;
+    }
+    return 1;
+}
+
+static const char *fake_dns_rules_truth(void *ctx, void *dns,
+                                        const mw_rule_set *rules,
+                                        const mw_profile_set *profiles,
+                                        const char *ip, const char *country)
+{
+    struct fake_state *s = ctx;
+    size_t i;
+
+    if (!s || !rules || !profiles || !ip || !country)
+        return "mismatch";
+    if (!dns) {
+        for (i = 0; i < rules->count; i++) {
+            if (rules->items[i].match == MW_RULE_SITE ||
+                rules->items[i].match == MW_RULE_DOMAIN)
+                return "mismatch";
+        }
+        return "match";
+    }
+    if (!s->last_rules_valid || !rules_equal(&s->last_rules, rules) ||
+        !profiles_equal(&s->last_profiles, profiles) ||
+        strcmp(s->last_dns_ip, ip) != 0 ||
+        strcmp(s->last_dns_country, country) != 0)
+        return "mismatch";
+    return "match";
+}
+
 static const mw_win_daemon_ops fake_ops = {
     .fw_backend = "mock",
     .fetch_ip = fake_fetch_ip,
@@ -277,6 +392,9 @@ static const mw_win_daemon_ops fake_ops = {
     .dns_reapply = fake_dns_reapply,
     .dns_restore = fake_dns_restore,
     .dns_truth = fake_dns_truth,
+    .dns_set_rules = fake_dns_set_rules,
+    .dns_set_exempt = fake_dns_set_exempt,
+    .dns_rules_truth = fake_dns_rules_truth,
 };
 
 static void fake_reset(struct fake_state *s)
@@ -313,6 +431,17 @@ static uint64_t real_mono_ms_cb(void *ctx)
 {
     (void)ctx;
     return mw_mono_ms();
+}
+
+static int exempt_has(const struct fake_state *s, const char *host)
+{
+    size_t i;
+
+    for (i = 0; i < s->last_exempt_count; i++) {
+        if (strcmp(s->last_exempt[i], host) == 0)
+            return 1;
+    }
+    return 0;
 }
 
 static void delete_file(const char *path)
@@ -798,6 +927,7 @@ int main(int argc, char **argv)
     char temp[900], leaf[128], root[1200];
     char users_path[1400], config_path[1400], journal_path[1400];
     char lock_path[1400];
+    char profiles_file[1400], rules_file[1400], apps_file[1400];
     uint64_t nonce = 0;
     struct fake_state fake;
     const char *sid = "S-1-5-21-1-2-3-1000";
@@ -829,6 +959,12 @@ int main(int argc, char **argv)
                               sizeof journal_path) == MW_OK);
     MW_CHECK(mw_win_path_join(root, "dns-takeover.lock", lock_path,
                               sizeof lock_path) == MW_OK);
+    MW_CHECK(mw_win_path_join(root, "profiles.conf", profiles_file,
+                              sizeof profiles_file) == MW_OK);
+    MW_CHECK(mw_win_path_join(root, "rules.conf", rules_file,
+                              sizeof rules_file) == MW_OK);
+    MW_CHECK(mw_win_path_join(root, "apps.conf", apps_file,
+                              sizeof apps_file) == MW_OK);
     delete_file(users_path);
     delete_file(config_path);
     delete_file(journal_path);
@@ -889,6 +1025,86 @@ int main(int argc, char **argv)
     rc = mw_win_daemon_request(d, "", 1, 0, "{\"id\":1,\"cmd\":\"status\"}",
                                26, reply, sizeof reply, &rlen, NULL);
     MW_CHECK(rc == MW_ERR_PERM);
+
+    /* Profiles, rules, apps and appearance persistence/validation. */
+    MW_CHECK(request_ok(d, "{\"id\":160,\"cmd\":\"profiles\"}", sid, 0,
+                        reply, sizeof reply));
+    MW_CHECK(read_int_field(reply, "count", &nv) && nv == 0);
+    MW_CHECK(request_ok(d, "{\"id\":161,\"cmd\":\"rules\"}", sid, 0,
+                        reply, sizeof reply));
+    MW_CHECK(read_int_field(reply, "count", &nv) && nv == 0);
+    MW_CHECK(request_ok(d, "{\"id\":162,\"cmd\":\"apps\"}", sid, 0,
+                        reply, sizeof reply));
+    MW_CHECK(read_int_field(reply, "count", &nv) && nv == 0);
+    MW_CHECK(request_ok(d,
+                        "{\"id\":163,\"cmd\":\"appearance-settings\"}",
+                        sid, 0, reply, sizeof reply));
+    MW_CHECK(read_int_field(reply, "theme", &nv) && nv == 1);
+    MW_CHECK(read_int_field(reply, "accent", &nv) && nv == 0);
+    MW_CHECK(read_int_field(reply, "reduce_motion", &nv) && nv == 0);
+    MW_CHECK(!request_ok(d,
+                         "{\"id\":164,\"cmd\":\"set-profiles\","
+                         "\"profiles\":\"broken\"}",
+                         sid, 0, reply, sizeof reply));
+    MW_CHECK(json_str_eq(reply, "code", "failed"));
+    MW_CHECK(request_ok(d,
+                        "{\"id\":165,\"cmd\":\"set-profiles\","
+                        "\"profiles\":\"home|198.51.100.7|US|follow-ip||"
+                        "en_US.UTF-8\\n\"}",
+                        sid, 0, reply, sizeof reply));
+    MW_CHECK(request_ok(d, "{\"id\":166,\"cmd\":\"profiles\"}", sid, 0,
+                        reply, sizeof reply));
+    MW_CHECK(read_int_field(reply, "count", &nv) && nv == 1);
+    MW_CHECK(strstr(reply, "home|198.51.100.7|US|follow-ip||en_US.UTF-8"));
+    MW_CHECK(!request_ok(d,
+                         "{\"id\":167,\"cmd\":\"set-rules\","
+                         "\"rules\":\"site|x.test|profile|missing\\n\"}",
+                         sid, 0, reply, sizeof reply));
+    MW_CHECK(request_ok(d,
+                        "{\"id\":168,\"cmd\":\"set-rules\","
+                        "\"rules\":\"site|example.com|profile|home\\n"
+                        "cgroup|steadipie.slice/mw-home.scope|block|\\n\"}",
+                        sid, 0, reply, sizeof reply));
+    MW_CHECK(request_ok(d, "{\"id\":169,\"cmd\":\"rules\"}", sid, 0,
+                        reply, sizeof reply));
+    MW_CHECK(read_int_field(reply, "count", &nv) && nv == 2);
+    MW_CHECK(strstr(reply, "site|example.com|profile|home"));
+    MW_CHECK(strstr(reply, "cgroup|steadipie.slice/mw-home.scope|block|"));
+    MW_CHECK(request_ok(d, "{\"id\":177,\"cmd\":\"status\"}", sid, 0,
+                        reply, sizeof reply));
+    MW_CHECK(json_str_eq(reply, "dns_rules_truth", "mismatch"));
+    MW_CHECK(!request_ok(d,
+                         "{\"id\":170,\"cmd\":\"set-apps\","
+                         "\"apps\":\"bad|cmd.exe||missing|0\\n\"}",
+                         sid, 0, reply, sizeof reply));
+    MW_CHECK(request_ok(d,
+                        "{\"id\":171,\"cmd\":\"set-apps\","
+                        "\"apps\":\"browser|browser.exe||home|0\\n\"}",
+                        sid, 0, reply, sizeof reply));
+    MW_CHECK(request_ok(d, "{\"id\":172,\"cmd\":\"apps\"}", sid, 0,
+                        reply, sizeof reply));
+    MW_CHECK(read_int_field(reply, "count", &nv) && nv == 1);
+    MW_CHECK(strstr(reply, "browser|browser.exe||home|0"));
+    MW_CHECK(!request_ok(d,
+                         "{\"id\":173,\"cmd\":\"set-profiles\","
+                         "\"profiles\":\"other|203.0.113.1||system||\\n\"}",
+                         sid, 0, reply, sizeof reply));
+    MW_CHECK(request_ok(d,
+                        "{\"id\":174,\"cmd\":\"set-appearance\","
+                        "\"theme\":2,\"accent\":3,"
+                        "\"reduce_motion\":1}",
+                        sid, 0, reply, sizeof reply));
+    MW_CHECK(request_ok(d,
+                        "{\"id\":175,\"cmd\":\"appearance-settings\"}",
+                        sid, 0, reply, sizeof reply));
+    MW_CHECK(read_int_field(reply, "theme", &nv) && nv == 2);
+    MW_CHECK(read_int_field(reply, "accent", &nv) && nv == 3);
+    MW_CHECK(read_int_field(reply, "reduce_motion", &nv) && nv == 1);
+    MW_CHECK(!request_ok(d,
+                         "{\"id\":176,\"cmd\":\"set-appearance\","
+                         "\"theme\":9,\"accent\":0,"
+                         "\"reduce_motion\":0}",
+                         sid, 0, reply, sizeof reply));
     flags = 0;
     rc = request(d, "{\"id\":7,\"cmd\":\"subscribe\"}", sid, 0, reply,
                  sizeof reply, &rlen, &flags);
@@ -1148,6 +1364,13 @@ int main(int argc, char **argv)
     MW_CHECK(fake.dns_apply_calls >= 1);
     MW_CHECK(strcmp(fake.last_v4, "127.0.0.1") == 0);
     MW_CHECK(fake.last_v6[0] == '\0');
+    MW_CHECK(fake.dns_set_rules_calls >= 1);
+    MW_CHECK(fake.last_dns_rule_count == 2);
+    MW_CHECK(fake.last_dns_profile_count == 1);
+    MW_CHECK(strcmp(fake.last_dns_ip, "198.51.100.7") == 0);
+    MW_CHECK(fake.dns_set_exempt_calls >= 1);
+    MW_CHECK(fake.last_exempt_count >= 1);
+    MW_CHECK(strcmp(fake.last_exempt[0], "example.test") == 0);
     MW_CHECK(request_ok(d, "{\"id\":44,\"cmd\":\"dns-settings\"}", sid, 0,
                         reply, sizeof reply));
     MW_CHECK(read_int_field(reply, "enabled", &nv) && nv == 1);
@@ -1159,6 +1382,23 @@ int main(int argc, char **argv)
     MW_CHECK(request_ok(d, "{\"id\":45,\"cmd\":\"status\"}", sid, 0, reply,
                         sizeof reply));
     MW_CHECK(json_str_eq(reply, "dns_truth", "ok"));
+    MW_CHECK(json_str_eq(reply, "dns_rules_truth", "match"));
+    {
+        int calls_before = fake.dns_set_rules_calls;
+
+        MW_CHECK(request_ok(d,
+                            "{\"id\":146,\"cmd\":\"set-rules\","
+                            "\"rules\":\"domain|example.org|block|\\n\"}",
+                            sid, 0, reply, sizeof reply));
+        MW_CHECK(fake.dns_set_rules_calls > calls_before);
+        MW_CHECK(fake.last_dns_rule_count == 1);
+        MW_CHECK(request_ok(d,
+                            "{\"id\":147,\"cmd\":\"set-rules\","
+                            "\"rules\":\"site|example.com|profile|home\\n"
+                            "cgroup|steadipie.slice/mw-home.scope|block|\\n\"}",
+                            sid, 0, reply, sizeof reply));
+        MW_CHECK(fake.last_dns_rule_count == 2);
+    }
 
     /* Reapply failure surfaces partial truth; success clears it. */
     fake.dns_reapply_fail = 1;
@@ -1188,25 +1428,35 @@ int main(int argc, char **argv)
     MW_CHECK(json_str_eq(reply, "upstream", "203.0.113.9:53"));
     MW_CHECK(read_int_field(reply, "takeover_active", &nv) && nv == 1);
 
-    /* New takeover failure reopens the old listener and reapplies it. */
-    fake.dns_apply_fail = 1;
-    MW_CHECK(!request_ok(d,
-                         "{\"id\":46,\"cmd\":\"set-dns\",\"enabled\":1,"
-                         "\"mode\":0,\"takeover\":1,"
-                         "\"listen\":\"127.0.0.1:53\","
-                         "\"upstream\":\"203.0.113.12:53\","
-                         "\"doh\":\"\",\"dot\":\"\"}",
-                         sid, 0, reply, sizeof reply));
-    MW_CHECK(fake.dns_active == 1);
-    MW_CHECK(request_ok(d, "{\"id\":46,\"cmd\":\"dns-settings\"}", sid, 0,
-                        reply, sizeof reply));
-    MW_CHECK(json_str_eq(reply, "upstream", "203.0.113.9:53"));
-    MW_CHECK(read_int_field(reply, "takeover_active", &nv) && nv == 1);
+    /* New takeover failure reopens the old listener and reapplies it,
+     * including resolver rules/exemptions on the reopened listener. */
+    {
+        int calls_before = fake.dns_set_rules_calls;
+
+        fake.dns_apply_fail = 1;
+        MW_CHECK(!request_ok(d,
+                             "{\"id\":46,\"cmd\":\"set-dns\",\"enabled\":1,"
+                             "\"mode\":0,\"takeover\":1,"
+                             "\"listen\":\"127.0.0.1:53\","
+                             "\"upstream\":\"203.0.113.12:53\","
+                             "\"doh\":\"\",\"dot\":\"\"}",
+                             sid, 0, reply, sizeof reply));
+        MW_CHECK(fake.dns_active == 1);
+        MW_CHECK(fake.dns_set_rules_calls > calls_before);
+        MW_CHECK(fake.last_dns_rule_count == 2);
+        MW_CHECK(fake.last_dns_profile_count == 1);
+        MW_CHECK(exempt_has(&fake, "example.test"));
+        MW_CHECK(request_ok(d, "{\"id\":46,\"cmd\":\"dns-settings\"}", sid, 0,
+                            reply, sizeof reply));
+        MW_CHECK(json_str_eq(reply, "upstream", "203.0.113.9:53"));
+        MW_CHECK(read_int_field(reply, "takeover_active", &nv) && nv == 1);
+    }
 
     /* Firewall update failure rolls the swap back. */
     {
         char fail_path[1400];
         char envbuf[1500];
+        int calls_before = fake.dns_set_rules_calls;
 
         MW_CHECK(mw_win_path_join(root, "fw-fail", fail_path,
                                   sizeof fail_path) == MW_OK);
@@ -1227,21 +1477,29 @@ int main(int argc, char **argv)
                             sid, 0, reply, sizeof reply));
         MW_CHECK(json_str_eq(reply, "upstream", "203.0.113.9:53"));
         MW_CHECK(read_int_field(reply, "takeover_active", &nv) && nv == 1);
+        MW_CHECK(fake.dns_set_rules_calls > calls_before);
+        MW_CHECK(fake.last_dns_rule_count == 2);
+        MW_CHECK(exempt_has(&fake, "example.test"));
     }
 
     /* Disable failure restoring the takeover leaves the listener intact. */
-    fake.dns_restore_fail = 1;
-    MW_CHECK(!request_ok(d,
-                         "{\"id\":46,\"cmd\":\"set-dns\","
-                         "\"enabled\":0,\"mode\":0,\"takeover\":0,"
-                         "\"listen\":\"\",\"upstream\":\"\","
-                         "\"doh\":\"\",\"dot\":\"\"}",
-                         sid, 0, reply, sizeof reply));
-    fake.dns_restore_fail = 0;
-    MW_CHECK(request_ok(d, "{\"id\":46,\"cmd\":\"dns-settings\"}", sid, 0,
-                        reply, sizeof reply));
-    MW_CHECK(read_int_field(reply, "enabled", &nv) && nv == 1);
-    MW_CHECK(read_int_field(reply, "takeover_active", &nv) && nv == 1);
+    {
+        int calls_before = fake.dns_set_rules_calls;
+
+        fake.dns_restore_fail = 1;
+        MW_CHECK(!request_ok(d,
+                             "{\"id\":46,\"cmd\":\"set-dns\","
+                             "\"enabled\":0,\"mode\":0,\"takeover\":0,"
+                             "\"listen\":\"\",\"upstream\":\"\","
+                             "\"doh\":\"\",\"dot\":\"\"}",
+                             sid, 0, reply, sizeof reply));
+        fake.dns_restore_fail = 0;
+        MW_CHECK(request_ok(d, "{\"id\":46,\"cmd\":\"dns-settings\"}", sid, 0,
+                            reply, sizeof reply));
+        MW_CHECK(read_int_field(reply, "enabled", &nv) && nv == 1);
+        MW_CHECK(read_int_field(reply, "takeover_active", &nv) && nv == 1);
+        MW_CHECK(fake.dns_set_rules_calls > calls_before);
+    }
 
     MW_CHECK(!request_ok(d,
                          "{\"id\":46,\"cmd\":\"set-dns\",\"enabled\":1,"
@@ -1269,6 +1527,9 @@ int main(int argc, char **argv)
     MW_CHECK(request_ok(d, "{\"id\":50,\"cmd\":\"dns-settings\"}", sid, 0,
                         reply, sizeof reply));
     MW_CHECK(read_int_field(reply, "enabled", &nv) && nv == 0);
+    MW_CHECK(request_ok(d, "{\"id\":50,\"cmd\":\"status\"}", sid, 0,
+                        reply, sizeof reply));
+    MW_CHECK(json_str_eq(reply, "dns_rules_truth", "mismatch"));
 
     /* If reopening the previous listener/takeover also fails, report the
      * actual inactive state and rollback_failed, never the stale snapshot. */
@@ -1293,6 +1554,9 @@ int main(int argc, char **argv)
     MW_CHECK(read_int_field(reply, "takeover_active", &nv) && nv == 0);
     MW_CHECK(json_str_eq(reply, "takeover_state", "rollback_failed"));
     MW_CHECK(json_str_eq(reply, "upstream", "203.0.113.9:53"));
+    MW_CHECK(request_ok(d, "{\"id\":53,\"cmd\":\"status\"}", sid, 0,
+                        reply, sizeof reply));
+    MW_CHECK(json_str_eq(reply, "dns_rules_truth", "mismatch"));
     MW_CHECK(request_ok(d,
                         "{\"id\":54,\"cmd\":\"set-dns\",\"enabled\":1,"
                         "\"mode\":0,\"takeover\":1,"
@@ -1429,6 +1693,23 @@ int main(int argc, char **argv)
                         reply, sizeof reply));
     MW_CHECK(json_str_eq(reply, "original", "UTC"));
     MW_CHECK(read_int_field(reply, "changed", &nv) && nv == 0);
+    MW_CHECK(request_ok(d,
+                        "{\"id\":191,\"cmd\":\"profiles\"}", sid, 0,
+                        reply, sizeof reply));
+    MW_CHECK(read_int_field(reply, "count", &nv) && nv == 1);
+    MW_CHECK(strstr(reply, "home|198.51.100.7|US|follow-ip||en_US.UTF-8"));
+    MW_CHECK(request_ok(d, "{\"id\":192,\"cmd\":\"rules\"}", sid, 0,
+                        reply, sizeof reply));
+    MW_CHECK(read_int_field(reply, "count", &nv) && nv == 2);
+    MW_CHECK(request_ok(d, "{\"id\":193,\"cmd\":\"apps\"}", sid, 0,
+                        reply, sizeof reply));
+    MW_CHECK(read_int_field(reply, "count", &nv) && nv == 1);
+    MW_CHECK(request_ok(d,
+                        "{\"id\":194,\"cmd\":\"appearance-settings\"}",
+                        sid, 0, reply, sizeof reply));
+    MW_CHECK(read_int_field(reply, "theme", &nv) && nv == 2);
+    MW_CHECK(read_int_field(reply, "accent", &nv) && nv == 3);
+    MW_CHECK(read_int_field(reply, "reduce_motion", &nv) && nv == 1);
     MW_CHECK(request_ok(d, "{\"id\":93,\"cmd\":\"kill-switch-settings\"}",
                         sid, 0, reply, sizeof reply));
     MW_CHECK(read_int_field(reply, "enabled", &nv) && nv == 1);
@@ -1785,6 +2066,9 @@ int main(int argc, char **argv)
     delete_file(config_path);
     delete_file(journal_path);
     delete_file(lock_path);
+    delete_file(profiles_file);
+    delete_file(rules_file);
+    delete_file(apps_file);
     fake_reset(&fake);
     ops.ctx = &fake;
     MW_CHECK(mw_win_daemon_open_with_ops(root, NULL, &ops, &d) == MW_OK);
@@ -1827,6 +2111,66 @@ int main(int argc, char **argv)
         MW_CHECK(fetch_count(&fake) > before);
         Sleep(20);
         mw_win_daemon_tick(d, (int64_t)fake.mono);
+
+        /* Resolver rules/exemptions sync on DNS enable, settings endpoint
+         * change, IP change, DoH switch and numeric-label hostnames. */
+        MW_CHECK(request_ok(d,
+                            "{\"id\":166,\"cmd\":\"set-rules\","
+                            "\"rules\":\"domain|example.org|block|\\n\"}",
+                            sid, 0, reply, sizeof reply));
+        MW_CHECK(request_ok(d, "{\"id\":167,\"cmd\":\"status\"}", sid, 0,
+                            reply, sizeof reply));
+        MW_CHECK(json_str_eq(reply, "dns_rules_truth", "mismatch"));
+        MW_CHECK(request_ok(d,
+                            "{\"id\":168,\"cmd\":\"set-dns\","
+                            "\"enabled\":1,\"mode\":0,\"takeover\":0,"
+                            "\"listen\":\"127.0.0.1:53\","
+                            "\"upstream\":\"203.0.113.9:53\","
+                            "\"doh\":\"\",\"dot\":\"\"}",
+                            sid, 0, reply, sizeof reply));
+        MW_CHECK(fake.dns_set_rules_calls >= 1);
+        MW_CHECK(fake.last_dns_rule_count == 1);
+        MW_CHECK(fake.last_dns_profile_count == 0);
+        MW_CHECK(strcmp(fake.last_dns_ip, "198.51.100.7") == 0);
+        MW_CHECK(exempt_has(&fake, "example.test"));
+        {
+            int calls_before = fake.dns_set_rules_calls;
+
+            MW_CHECK(request_ok(d,
+                                "{\"id\":169,\"cmd\":\"set-settings\","
+                                "\"interval\":1,\"endpoint_count\":1,"
+                                "\"endpoint0\":\"https://alt.example.test/ip\"}",
+                                sid, 0, reply, sizeof reply));
+            MW_CHECK(strcmp(fake.last_dns_ip, "") == 0);
+            MW_CHECK(fake.dns_set_rules_calls > calls_before);
+            MW_CHECK(exempt_has(&fake, "alt.example.test"));
+            fake.mono += 3000;
+            MW_CHECK(wait_status_ip(d, sid, &fake, "198.51.100.7"));
+            MW_CHECK(strcmp(fake.last_dns_ip, "198.51.100.7") == 0);
+            calls_before = fake.dns_set_rules_calls;
+            fake.ip[11] = '8';
+            fake.mono += 3000;
+            MW_CHECK(wait_status_ip(d, sid, &fake, "198.51.100.8"));
+            MW_CHECK(fake.dns_set_rules_calls > calls_before);
+            MW_CHECK(strcmp(fake.last_dns_ip, "198.51.100.8") == 0);
+        }
+        MW_CHECK(request_ok(d,
+                            "{\"id\":170,\"cmd\":\"set-dns\","
+                            "\"enabled\":1,\"mode\":1,\"takeover\":0,"
+                            "\"listen\":\"127.0.0.1:53\","
+                            "\"upstream\":\"\","
+                            "\"doh\":\"https://doh.example.test/dns\","
+                            "\"dot\":\"\"}",
+                            sid, 0, reply, sizeof reply));
+        MW_CHECK(exempt_has(&fake, "alt.example.test"));
+        MW_CHECK(exempt_has(&fake, "doh.example.test"));
+        MW_CHECK(request_ok(d,
+                            "{\"id\":171,\"cmd\":\"set-settings\","
+                            "\"interval\":1,\"endpoint_count\":1,"
+                            "\"endpoint0\":\"https://123.456/ip\"}",
+                            sid, 0, reply, sizeof reply));
+        MW_CHECK(exempt_has(&fake, "123.456"));
+        MW_CHECK(exempt_has(&fake, "doh.example.test"));
         mw_win_daemon_close(d);
         d = NULL;
     }
@@ -1863,6 +2207,9 @@ int main(int argc, char **argv)
     delete_file(config_path);
     delete_file(journal_path);
     delete_file(lock_path);
+    delete_file(profiles_file);
+    delete_file(rules_file);
+    delete_file(apps_file);
     remove_dir(root);
     test_service_loop();
     return mw_test_failures ? 1 : 0;

@@ -85,6 +85,10 @@ int daemon_cmd_restricted(const char *cmd)
         MW_IPC_CMD_SET_KILL_SWITCH,
         MW_IPC_CMD_SET_RECONNECT,
         MW_IPC_CMD_RECONNECT_RUN,
+        MW_IPC_CMD_SET_PROFILES,
+        MW_IPC_CMD_SET_RULES,
+        MW_IPC_CMD_SET_APPS,
+        MW_IPC_CMD_SET_APPEARANCE,
         MW_IPC_CMD_TZ_SET,
         MW_IPC_CMD_TZ_RESTORE,
         MW_IPC_CMD_TZ_SETTINGS,
@@ -142,6 +146,14 @@ static int cmd_known(const char *cmd)
         MW_IPC_CMD_RECONNECT_SETTINGS,
         MW_IPC_CMD_SET_RECONNECT,
         MW_IPC_CMD_RECONNECT_RUN,
+        MW_IPC_CMD_PROFILES,
+        MW_IPC_CMD_SET_PROFILES,
+        MW_IPC_CMD_RULES,
+        MW_IPC_CMD_SET_RULES,
+        MW_IPC_CMD_APPS,
+        MW_IPC_CMD_SET_APPS,
+        MW_IPC_CMD_APPEARANCE_SETTINGS,
+        MW_IPC_CMD_SET_APPEARANCE,
         MW_IPC_CMD_TZ_STATUS,
         MW_IPC_CMD_TZ_SET,
         MW_IPC_CMD_TZ_RESTORE,
@@ -234,13 +246,17 @@ static void reply_status(mw_win_daemon *d, struct out *o, uint64_t id)
         }
         if (mw_ks_panic_latched(&d->ksctl.ks))
             out_printf(o, ",\"" MW_IPC_F_PANIC "\":1");
-        {
-            const char *rt = mw_ksctl_ruleset_truth(&d->ksctl);
+    }
+    {
+        const char *rt = NULL, *at = NULL;
 
-            if (rt)
-                out_printf(o, ",\"" MW_IPC_F_RULESET_TRUTH "\":\"%s\"",
-                           rt);
-        }
+        mw_ksctl_rules_truth_pair(&d->ksctl, &rt, &at);
+        if (!d->ks_enabled)
+            at = NULL;
+        if (rt)
+            out_printf(o, ",\"" MW_IPC_F_RULESET_TRUTH "\":\"%s\"", rt);
+        if (at)
+            out_printf(o, ",\"" MW_IPC_F_APP_RULES_TRUTH "\":\"%s\"", at);
     }
     if (d->dns_takeover || d->dns_last_error[0] || d->dns_rollback_failed)
         out_printf(o, ",\"" MW_IPC_F_DNS_TRUTH "\":\"%s\"",
@@ -255,6 +271,30 @@ static void reply_status(mw_win_daemon *d, struct out *o, uint64_t id)
             (zone_names_equal(live, d->tz.applied) ? "match" : "mismatch");
 
         out_printf(o, ",\"" MW_IPC_F_TZ_TRUTH "\":\"%s\"", tz_truth);
+    }
+    {
+        int has_dns_rule = 0;
+        size_t ri;
+
+        for (ri = 0; ri < d->rules.count; ri++) {
+            if (d->rules.items[ri].match == MW_RULE_SITE ||
+                d->rules.items[ri].match == MW_RULE_DOMAIN) {
+                has_dns_rule = 1;
+                break;
+            }
+        }
+        if (d->dns || has_dns_rule) {
+            const char *ip = has_ip ? d->state.ip.address : "";
+            const char *drt = d->ops->dns_rules_truth
+                                  ? d->ops->dns_rules_truth(
+                                        d->ctx, d->dns, &d->rules,
+                                        &d->profiles, ip, "")
+                                  : NULL;
+
+            if (drt)
+                out_printf(o, ",\"" MW_IPC_F_DNS_RULES_TRUTH
+                           "\":\"%s\"", drt);
+        }
     }
     out_printf(o, "}");
 }
@@ -507,10 +547,6 @@ static void handle_settings(mw_win_daemon *d, struct out *o,
         reply_error(o, id, "cannot save settings");
         return;
     }
-    daemon_log(d, MW_LOG_INFO,
-               "settings changed: %llu endpoint(s), interval %llu s",
-               (unsigned long long)d->endpoint_count,
-               (unsigned long long)interval);
     if (changed) {
         d->ip_gen++;
         memset(&d->state, 0, sizeof d->state);
@@ -522,6 +558,12 @@ static void handle_settings(mw_win_daemon *d, struct out *o,
         /* Lowering the interval must not wait out the old schedule. */
         d->next_check_ms = 0;
     }
+    if (d->dns)
+        daemon_sync_dns_rules(d);
+    daemon_log(d, MW_LOG_INFO,
+               "settings changed: %llu endpoint(s), interval %llu s",
+               (unsigned long long)d->endpoint_count,
+               (unsigned long long)interval);
     reply_ok(o, id);
 }
 
@@ -711,6 +753,7 @@ static void handle_kill_switch_settings(mw_win_daemon *d, struct out *o,
             }
             d->ks_enabled = 1;
             d->ks_adopted = 0;
+            daemon_apply_rules(d);
         } else {
             const mw_public_ip *observed =
                 (d->state.flags & MW_IPSTATE_VALID) ? &d->state.ip : NULL;
@@ -1061,6 +1104,247 @@ static void handle_tz_settings(mw_win_daemon *d, struct out *o,
     reply_ok(o, id);
 }
 
+static int profile_exists(const mw_profile_set *set, const char *name)
+{
+    size_t i;
+
+    for (i = 0; i < set->count; i++) {
+        if (strcmp(set->items[i].name, name) == 0)
+            return 1;
+    }
+    return 0;
+}
+
+static void reply_profiles(mw_win_daemon *d, struct out *o, uint64_t id)
+{
+    char text[MW_PROFILE_TEXT_MAX];
+    char esc[MW_PROFILE_TEXT_MAX * 2 + 8];
+    size_t used = 0;
+
+    if (mw_profiles_format(&d->profiles, text, sizeof text, &used) != MW_OK) {
+        reply_error(o, id, "cannot format profiles");
+        return;
+    }
+    daemon_json_escape(esc, sizeof esc, text, used);
+    out_printf(o, "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK "\":1,"
+               "\"" MW_IPC_F_COUNT "\":%llu,\"" MW_IPC_F_PROFILES
+               "\":\"%s\"}",
+               (unsigned long long)id,
+               (unsigned long long)d->profiles.count, esc);
+}
+
+static void handle_profiles(mw_win_daemon *d, struct out *o,
+                            const mw_json_obj *req, uint64_t id)
+{
+    const char *text = mw_json_str(req, MW_IPC_F_PROFILES);
+    mw_profile_set set;
+    size_t i;
+    mw_err rc;
+
+    if (!text) {
+        reply_error(o, id, "missing profiles");
+        return;
+    }
+    rc = mw_profiles_parse(&set, text, strlen(text));
+    if (rc != MW_OK) {
+        reply_error(o, id, "bad profile list");
+        return;
+    }
+    for (i = 0; i < d->rules.count; i++) {
+        if (d->rules.items[i].action == MW_RULE_REQUIRE_PROFILE &&
+            !profile_exists(&set, d->rules.items[i].target)) {
+            reply_error(o, id, "profile is still used by a rule or app");
+            return;
+        }
+    }
+    for (i = 0; i < d->apps.count; i++) {
+        if (!profile_exists(&set, d->apps.items[i].profile)) {
+            reply_error(o, id, "profile is still used by a rule or app");
+            return;
+        }
+    }
+    rc = mw_profiles_save(d->profiles_path, &set);
+    if (!mw_err_committed(rc)) {
+        daemon_log(d, MW_LOG_ERROR, "cannot save profiles to %s: %s",
+                   d->profiles_path, mw_strerror(rc));
+        reply_error(o, id, "cannot save profiles");
+        return;
+    }
+    if (rc == MW_ERR_DURABILITY)
+        daemon_log(d, MW_LOG_WARN,
+                   "profiles saved but durability unconfirmed");
+    d->profiles = set;
+    daemon_apply_rules(d);
+    daemon_log(d, MW_LOG_INFO, "profiles changed over ipc: %llu profile(s)",
+               (unsigned long long)set.count);
+    reply_ok(o, id);
+}
+
+static void reply_rules(mw_win_daemon *d, struct out *o, uint64_t id)
+{
+    char text[MW_RULE_TEXT_MAX];
+    char esc[MW_RULE_TEXT_MAX * 2 + 8];
+    size_t used = 0;
+
+    if (mw_rules_format(&d->rules, text, sizeof text, &used) != MW_OK) {
+        reply_error(o, id, "cannot format rules");
+        return;
+    }
+    daemon_json_escape(esc, sizeof esc, text, used);
+    out_printf(o, "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK "\":1,"
+               "\"" MW_IPC_F_COUNT "\":%llu,\"" MW_IPC_F_RULES
+               "\":\"%s\"}",
+               (unsigned long long)id,
+               (unsigned long long)d->rules.count, esc);
+}
+
+static void handle_rules(mw_win_daemon *d, struct out *o,
+                         const mw_json_obj *req, uint64_t id)
+{
+    const char *text = mw_json_str(req, MW_IPC_F_RULES);
+    mw_rule_set set;
+    size_t i;
+    mw_err rc;
+
+    if (!text) {
+        reply_error(o, id, "missing rules");
+        return;
+    }
+    rc = mw_rules_parse(&set, text, strlen(text));
+    if (rc == MW_ERR_UNSUPPORTED) {
+        reply_error(o, id, "app match rules are not supported");
+        return;
+    }
+    if (rc != MW_OK) {
+        reply_error(o, id, "bad rule list");
+        return;
+    }
+    for (i = 0; i < set.count; i++) {
+        if (set.items[i].action == MW_RULE_REQUIRE_PROFILE &&
+            !profile_exists(&d->profiles, set.items[i].target)) {
+            reply_error(o, id, "rule names an unknown profile");
+            return;
+        }
+    }
+    rc = mw_rules_save(d->rules_path, &set);
+    if (!mw_err_committed(rc)) {
+        daemon_log(d, MW_LOG_ERROR, "cannot save rules to %s: %s",
+                   d->rules_path, mw_strerror(rc));
+        reply_error(o, id, "cannot save rules");
+        return;
+    }
+    if (rc == MW_ERR_DURABILITY)
+        daemon_log(d, MW_LOG_WARN,
+                   "rules saved but durability unconfirmed");
+    d->rules = set;
+    daemon_apply_rules(d);
+    daemon_log(d, MW_LOG_INFO, "rules changed over ipc: %llu rule(s)",
+               (unsigned long long)set.count);
+    reply_ok(o, id);
+}
+
+static void reply_apps(mw_win_daemon *d, struct out *o, uint64_t id)
+{
+    char text[MW_APP_TEXT_MAX];
+    char esc[MW_APP_TEXT_MAX * 2 + 8];
+    size_t used = 0;
+
+    if (mw_apps_format(&d->apps, text, sizeof text, &used) != MW_OK) {
+        reply_error(o, id, "cannot format apps");
+        return;
+    }
+    daemon_json_escape(esc, sizeof esc, text, used);
+    out_printf(o, "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK "\":1,"
+               "\"" MW_IPC_F_COUNT "\":%llu,\"" MW_IPC_F_APPS
+               "\":\"%s\"}",
+               (unsigned long long)id,
+               (unsigned long long)d->apps.count, esc);
+}
+
+static void handle_apps(mw_win_daemon *d, struct out *o,
+                        const mw_json_obj *req, uint64_t id)
+{
+    const char *text = mw_json_str(req, MW_IPC_F_APPS);
+    mw_app_set set;
+    size_t i;
+    mw_err rc;
+
+    if (!text) {
+        reply_error(o, id, "missing apps");
+        return;
+    }
+    rc = mw_apps_parse(&set, text, strlen(text));
+    if (rc != MW_OK) {
+        reply_error(o, id, "bad app list");
+        return;
+    }
+    for (i = 0; i < set.count; i++) {
+        if (!profile_exists(&d->profiles, set.items[i].profile)) {
+            reply_error(o, id, "app names an unknown profile");
+            return;
+        }
+    }
+    rc = mw_apps_save(d->apps_path, &set);
+    if (!mw_err_committed(rc)) {
+        daemon_log(d, MW_LOG_ERROR, "cannot save apps to %s: %s",
+                   d->apps_path, mw_strerror(rc));
+        reply_error(o, id, "cannot save apps");
+        return;
+    }
+    if (rc == MW_ERR_DURABILITY)
+        daemon_log(d, MW_LOG_WARN,
+                   "apps saved but durability unconfirmed");
+    d->apps = set;
+    daemon_log(d, MW_LOG_INFO, "apps changed over ipc: %llu app(s)",
+               (unsigned long long)set.count);
+    reply_ok(o, id);
+}
+
+static void reply_appearance_settings(mw_win_daemon *d, struct out *o,
+                                      uint64_t id)
+{
+    out_printf(o, "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK
+               "\":1,\"" MW_IPC_F_THEME "\":%d,\"" MW_IPC_F_ACCENT
+               "\":%d,\"" MW_IPC_F_REDUCE_MOTION "\":%d}",
+               (unsigned long long)id, d->ui_theme, d->ui_accent,
+               d->ui_reduce_motion);
+}
+
+static void handle_appearance_settings(mw_win_daemon *d, struct out *o,
+                                       const mw_json_obj *req, uint64_t id)
+{
+    uint64_t theme, accent, reduce_motion;
+    int old_theme = d->ui_theme, old_accent = d->ui_accent,
+        old_reduce = d->ui_reduce_motion;
+    mw_err rc;
+
+    if (!mw_json_uint(req, MW_IPC_F_THEME, &theme) ||
+        theme > MW_IPC_THEME_MAX ||
+        !mw_json_uint(req, MW_IPC_F_ACCENT, &accent) ||
+        accent > MW_IPC_ACCENT_MAX ||
+        !mw_json_uint(req, MW_IPC_F_REDUCE_MOTION, &reduce_motion) ||
+        reduce_motion > 1) {
+        reply_error(o, id, "invalid appearance settings");
+        return;
+    }
+    d->ui_theme = (int)theme;
+    d->ui_accent = (int)accent;
+    d->ui_reduce_motion = (int)reduce_motion;
+    rc = daemon_persist(d);
+    if (!mw_err_committed(rc)) {
+        d->ui_theme = old_theme;
+        d->ui_accent = old_accent;
+        d->ui_reduce_motion = old_reduce;
+        reply_error(o, id, "cannot save settings");
+        return;
+    }
+    daemon_log(d, MW_LOG_INFO,
+               "appearance changed over ipc: theme=%d, accent=%d,"
+               " reduce_motion=%d", d->ui_theme, d->ui_accent,
+               d->ui_reduce_motion);
+    reply_ok(o, id);
+}
+
 static void handle_set_dns(mw_win_daemon *d, struct out *o,
                            const mw_json_obj *req, uint64_t id)
 {
@@ -1181,6 +1465,22 @@ mw_err mw_win_daemon_request(mw_win_daemon *d, const char *peer_sid,
         handle_reconnect_settings(d, &o, &req, id);
     else if (strcmp(cmd, MW_IPC_CMD_RECONNECT_RUN) == 0)
         handle_reconnect_run(d, &o, id);
+    else if (strcmp(cmd, MW_IPC_CMD_PROFILES) == 0)
+        reply_profiles(d, &o, id);
+    else if (strcmp(cmd, MW_IPC_CMD_SET_PROFILES) == 0)
+        handle_profiles(d, &o, &req, id);
+    else if (strcmp(cmd, MW_IPC_CMD_RULES) == 0)
+        reply_rules(d, &o, id);
+    else if (strcmp(cmd, MW_IPC_CMD_SET_RULES) == 0)
+        handle_rules(d, &o, &req, id);
+    else if (strcmp(cmd, MW_IPC_CMD_APPS) == 0)
+        reply_apps(d, &o, id);
+    else if (strcmp(cmd, MW_IPC_CMD_SET_APPS) == 0)
+        handle_apps(d, &o, &req, id);
+    else if (strcmp(cmd, MW_IPC_CMD_APPEARANCE_SETTINGS) == 0)
+        reply_appearance_settings(d, &o, id);
+    else if (strcmp(cmd, MW_IPC_CMD_SET_APPEARANCE) == 0)
+        handle_appearance_settings(d, &o, &req, id);
     else if (strcmp(cmd, MW_IPC_CMD_TZ_STATUS) == 0)
         reply_tz_status(d, &o, id);
     else if (strcmp(cmd, MW_IPC_CMD_TZ_SET) == 0)

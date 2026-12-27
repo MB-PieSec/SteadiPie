@@ -7,11 +7,15 @@
 
 #include "win_daemon_state.h"
 #include "win_daemon_internal.h"
+#include <mw/apps.h>
 #include <mw/branding.h>
+#include <mw/dns.h>
 #include <mw/file_io.h>
 #include <mw/fw.h>
 #include <mw/mem.h>
 #include <mw/mono.h>
+#include <mw/profile.h>
+#include <mw/rules.h>
 #include <mw/tz_map.h>
 #include <mw/version.h>
 #include <mw/win_path.h>
@@ -26,6 +30,9 @@
 
 #define MW_WIN_D_CONFIG_FILE "settings.conf"
 #define MW_WIN_D_USERS_FILE "users.conf"
+#define MW_WIN_D_PROFILES_FILE "profiles.conf"
+#define MW_WIN_D_RULES_FILE "rules.conf"
+#define MW_WIN_D_APPS_FILE "apps.conf"
 #define MW_WIN_D_DEFAULT_INTERVAL_MS 5000
 
 struct ip_job {
@@ -405,6 +412,13 @@ mw_err daemon_persist(mw_win_daemon *d)
     (void)snprintf(nbuf, sizeof nbuf, "%d", d->dns_takeover);
     set_cfg_str(cfg, "dns_takeover", nbuf);
 
+    (void)snprintf(nbuf, sizeof nbuf, "%d", d->ui_theme);
+    set_cfg_str(cfg, "ui_theme", nbuf);
+    (void)snprintf(nbuf, sizeof nbuf, "%d", d->ui_accent);
+    set_cfg_str(cfg, "ui_accent", nbuf);
+    (void)snprintf(nbuf, sizeof nbuf, "%d", d->ui_reduce_motion);
+    set_cfg_str(cfg, "ui_reduce_motion", nbuf);
+
     (void)snprintf(nbuf, sizeof nbuf, "%d", d->tz_revert_on_exit);
     set_cfg_str(cfg, "tz_revert_on_exit", nbuf);
     (void)snprintf(nbuf, sizeof nbuf, "%d", d->tz_follow_profile);
@@ -566,6 +580,12 @@ static void load_config(mw_win_daemon *d)
                        "ignoring invalid reconnect command in %s",
                        d->config_path);
     }
+    if (cfg_int(cfg, "ui_theme", 0, MW_IPC_THEME_MAX, &n))
+        d->ui_theme = (int)n;
+    if (cfg_int(cfg, "ui_accent", 0, MW_IPC_ACCENT_MAX, &n))
+        d->ui_accent = (int)n;
+    if (cfg_int(cfg, "ui_reduce_motion", 0, 1, &n))
+        d->ui_reduce_motion = (int)n;
     if (cfg_int(cfg, "dns_mode", 0, 2, &n))
         d->dns_mode = (int)n;
     v = mw_config_get(cfg, "dns_listen");
@@ -790,6 +810,94 @@ static void dns_check_truth(mw_win_daemon *d)
     }
 }
 
+static int win_url_host(const char *text, char *out, size_t cap)
+{
+    const char *start;
+    size_t len, i;
+    mw_public_ip ip;
+
+    if (!text || !out || cap == 0)
+        return 0;
+    start = strstr(text, "://");
+    start = start ? start + 3 : text;
+    len = strcspn(start, "/:?#");
+    if (len == 0 || len >= cap || memchr(start, '@', len) != NULL)
+        return 0;
+    if (start[0] == '[')
+        return 0;
+    memcpy(out, start, len);
+    out[len] = '\0';
+    for (i = 0; i < len; i++) {
+        unsigned char ch = (unsigned char)out[i];
+
+        if (ch >= 'A' && ch <= 'Z')
+            out[i] = (char)(ch - 'A' + 'a');
+    }
+    /* Numeric IP literals are never resolved, so they need no exemption.
+     * Hostnames with numeric labels still do (mirrors the Linux helper). */
+    if (mw_ip_parse(out, len, &ip) == MW_OK)
+        return 0;
+    return 1;
+}
+
+void daemon_sync_dns_rules(mw_win_daemon *d)
+{
+    char hosts[MW_DNS_EXEMPT_MAX][MW_DNS_HOST_MAX];
+    const char *ptrs[MW_DNS_EXEMPT_MAX];
+    const char *ip, *country = "";
+    size_t count = 0, i;
+    mw_err rc;
+
+    if (!d || !d->dns || !d->ops)
+        return;
+    ip = (d->state.flags & MW_IPSTATE_VALID) ? d->state.ip.address : "";
+    if (d->ops->dns_set_rules) {
+        rc = d->ops->dns_set_rules(d->ctx, d->dns, &d->rules, &d->profiles,
+                                   ip, country);
+        if (rc != MW_OK)
+            daemon_log(d, MW_LOG_WARN, "rules: cannot apply resolver rules: %s",
+                       mw_strerror(rc));
+    }
+    if (!d->ops->dns_set_exempt)
+        return;
+    for (i = 0; i < d->endpoint_count && count < MW_DNS_EXEMPT_MAX; i++) {
+        if (win_url_host(d->endpoints[i], hosts[count], MW_DNS_HOST_MAX))
+            count++;
+    }
+    if (d->dns_mode == 1 && count < MW_DNS_EXEMPT_MAX &&
+        win_url_host(d->dns_doh_text, hosts[count], MW_DNS_HOST_MAX))
+        count++;
+    if (d->dns_mode == 2 && count < MW_DNS_EXEMPT_MAX &&
+        win_url_host(d->dns_dot_text, hosts[count], MW_DNS_HOST_MAX))
+        count++;
+    for (i = 0; i < count; i++)
+        ptrs[i] = hosts[i];
+    rc = d->ops->dns_set_exempt(d->ctx, d->dns, ptrs, count);
+    if (rc != MW_OK)
+        daemon_log(d, MW_LOG_WARN, "site check: cannot set exempt hosts: %s",
+                   mw_strerror(rc));
+}
+
+void daemon_apply_rules(mw_win_daemon *d)
+{
+    mw_fw_user_rules fw_rules;
+    mw_err rc;
+
+    if (!d)
+        return;
+    rc = mw_rules_compile_fw(&d->rules, &fw_rules);
+    if (rc != MW_OK) {
+        daemon_log(d, MW_LOG_ERROR, "rules: cannot compile user rules");
+    } else if (d->ks_enabled && d->ksctl.fw) {
+        rc = mw_ksctl_set_user_rules(&d->ksctl, &fw_rules);
+        if (rc != MW_OK)
+            daemon_log(d, MW_LOG_WARN,
+                       "rules: cannot apply firewall rules: %s",
+                       mw_strerror(rc));
+    }
+    daemon_sync_dns_rules(d);
+}
+
 const char *daemon_dns_takeover_state(const mw_win_daemon *d)
 {
     if (!d)
@@ -945,6 +1053,7 @@ mw_err daemon_set_dns(mw_win_daemon *d, int enable, int mode,
             restore_dns_fields(d, &snap);
             if (rb)
                 d->dns_rollback_failed = 1;
+            daemon_sync_dns_rules(d);
             dns_set_error(d, errmsg);
             (void)daemon_persist(d);
             return rc;
@@ -998,6 +1107,7 @@ mw_err daemon_set_dns(mw_win_daemon *d, int enable, int mode,
                            "cannot restore old DNS takeover: %s",
                            mw_strerror(rc));
             restore_dns_fields(d, &snap);
+            daemon_sync_dns_rules(d);
             dns_set_error(d, errmsg);
             (void)daemon_persist(d);
             return rc;
@@ -1018,6 +1128,7 @@ mw_err daemon_set_dns(mw_win_daemon *d, int enable, int mode,
 
             (void)reopen_old_dns(d, &snap, &old_active);
             restore_dns_after_reopen(d, &snap, old_active);
+            daemon_sync_dns_rules(d);
         }
         dns_set_error(d, errmsg);
         (void)daemon_persist(d);
@@ -1037,6 +1148,7 @@ mw_err daemon_set_dns(mw_win_daemon *d, int enable, int mode,
 
                 (void)reopen_old_dns(d, &snap, &old_active);
                 restore_dns_after_reopen(d, &snap, old_active);
+                daemon_sync_dns_rules(d);
             }
             dns_set_error(d, errmsg);
             (void)daemon_persist(d);
@@ -1069,6 +1181,7 @@ mw_err daemon_set_dns(mw_win_daemon *d, int enable, int mode,
 
                 (void)reopen_old_dns(d, &snap, &old_active);
                 restore_dns_after_reopen(d, &snap, old_active);
+                daemon_sync_dns_rules(d);
             }
             (void)daemon_persist(d);
         } else {
@@ -1076,6 +1189,7 @@ mw_err daemon_set_dns(mw_win_daemon *d, int enable, int mode,
              * config and surface rollback_failed truthfully. */
             d->dns_rollback_failed = 1;
             d->dns_takeover_active = new_active;
+            daemon_sync_dns_rules(d);
         }
         dns_set_error(d, errmsg);
         return rc;
@@ -1087,6 +1201,7 @@ mw_err daemon_set_dns(mw_win_daemon *d, int enable, int mode,
     d->dns_retry_logged = 0;
     if (new_active)
         dns_check_truth(d);
+    daemon_sync_dns_rules(d);
     daemon_log(d, MW_LOG_INFO, "dns forwarder changed: mode %d listen %s%s",
                mode, listen, takeover ? " (takeover)" : "");
     return MW_OK;
@@ -1216,6 +1331,32 @@ static mw_err prod_dns_truth(void *ctx, const char *data_dir,
     return mw_win_dns_takeover_truth(data_dir, out);
 }
 
+static mw_err prod_dns_set_rules(void *ctx, void *dns,
+                                 const mw_rule_set *rules,
+                                 const mw_profile_set *profiles,
+                                 const char *ip, const char *country)
+{
+    (void)ctx;
+    return mw_dns_set_rules((mw_dns *)dns, rules, profiles, ip, country);
+}
+
+static mw_err prod_dns_set_exempt(void *ctx, void *dns,
+                                  const char *const *hosts, size_t count)
+{
+    (void)ctx;
+    return mw_dns_set_exempt((mw_dns *)dns, hosts, count);
+}
+
+static const char *prod_dns_rules_truth(void *ctx, void *dns,
+                                        const mw_rule_set *rules,
+                                        const mw_profile_set *profiles,
+                                        const char *ip, const char *country)
+{
+    (void)ctx;
+    return mw_dns_rules_truth((const mw_dns *)dns, rules, profiles, ip,
+                              country);
+}
+
 static const mw_win_daemon_ops win32_ops = {
     .fw_backend = "wfp",
     .fetch_ip = prod_fetch_ip,
@@ -1233,6 +1374,9 @@ static const mw_win_daemon_ops win32_ops = {
     .dns_reapply = prod_dns_reapply,
     .dns_restore = prod_dns_restore,
     .dns_truth = prod_dns_truth,
+    .dns_set_rules = prod_dns_set_rules,
+    .dns_set_exempt = prod_dns_set_exempt,
+    .dns_rules_truth = prod_dns_rules_truth,
     .ctx = NULL,
 };
 
@@ -1357,6 +1501,7 @@ void daemon_apply_ip_result(mw_win_daemon *d, const char *reason, mw_err rc,
             daemon_event_push(d, body);
         else
             daemon_log(d, MW_LOG_ERROR, "cannot format ip event");
+        daemon_sync_dns_rules(d);
     }
 }
 
@@ -1490,14 +1635,45 @@ mw_err mw_win_daemon_open_with_ops(const char *data_dir, mw_eventlog *log,
                           sizeof d->users_path);
     if (rc != MW_OK)
         goto fail;
+    if (mw_win_path_join(data_dir, MW_WIN_D_PROFILES_FILE, d->profiles_path,
+                         sizeof d->profiles_path) != MW_OK ||
+        mw_win_path_join(data_dir, MW_WIN_D_RULES_FILE, d->rules_path,
+                         sizeof d->rules_path) != MW_OK ||
+        mw_win_path_join(data_dir, MW_WIN_D_APPS_FILE, d->apps_path,
+                         sizeof d->apps_path) != MW_OK) {
+        rc = MW_ERR_RANGE;
+        goto fail;
+    }
     mw_ipc_auth_init(&d->auth);
     d->interval_ms = MW_WIN_D_DEFAULT_INTERVAL_MS;
+    d->ui_theme = 1;
     d->tz_revert_on_exit = 1;
     mw_daemon_core_init(&d->core);
     rc = load_users(d);
     if (rc != MW_OK)
         goto fail;
     load_config(d);
+    rc = mw_profiles_load(d->profiles_path, &d->profiles);
+    if (rc != MW_OK) {
+        d->profiles.count = 0;
+        daemon_log(d, MW_LOG_ERROR,
+                   "cannot load profiles from %s: %s; starting with none",
+                   d->profiles_path, mw_strerror(rc));
+    }
+    rc = mw_rules_load(d->rules_path, &d->rules);
+    if (rc != MW_OK) {
+        d->rules.count = 0;
+        daemon_log(d, MW_LOG_ERROR,
+                   "cannot load rules from %s: %s; starting with none",
+                   d->rules_path, mw_strerror(rc));
+    }
+    rc = mw_apps_load(d->apps_path, &d->apps);
+    if (rc != MW_OK) {
+        d->apps.count = 0;
+        daemon_log(d, MW_LOG_ERROR,
+                   "cannot load apps from %s: %s; starting with none",
+                   d->apps_path, mw_strerror(rc));
+    }
 
     /* Restore a crash-left DNS journal before opening anything new. */
     rc = ops->dns_restore(d->ctx, d->data_dir);
@@ -1619,6 +1795,7 @@ mw_err mw_win_daemon_open_with_ops(const char *data_dir, mw_eventlog *log,
     if (d->tz_locked)
         (void)daemon_persist(d);
     d->next_check_ms = 0;
+    daemon_apply_rules(d);
     *out = d;
     return MW_OK;
 
