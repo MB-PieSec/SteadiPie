@@ -468,6 +468,18 @@ startup the snapshot is created before DoT hostname resolution can need it.
 A clean stop removes the snapshot; a crashed run keeps it for the next start's
 recovery, and a start without DNS takeover discards any stale snapshot.
 
+## Windows system takeover
+
+On Windows the shared resolver (`src/net/dns.c`) runs over Winsock UDP/TCP and
+the system takeover uses `src/net/dns_takeover_win32.c` instead of
+`/etc/resolv.conf`: per-interface IPv4/IPv6 DNS is captured/applied/restored
+through `GetInterfaceDnsSettings`/`SetInterfaceDnsSettings` (Windows 10 build
+19041+), with a durable private journal under `%ProgramData%\<slug>` for crash
+recovery and `steadipie-win-svc.exe dns-restore` as the elevated recovery
+command. Reapply runs on Windows network monitor events and the resolver cache
+is flushed with `DnsFlushResolverCache`. See `docs/WINDOWS.md` WP10b for the
+journal/partial-failure/truth contract and VM gaps.
+
 ## Current coverage and remaining limits
 
 - NetworkManager suppression is implemented (see above); managers that

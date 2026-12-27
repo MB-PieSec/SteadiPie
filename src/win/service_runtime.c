@@ -6,10 +6,12 @@
 #endif
 
 #include "../common/win32_internal.h"
+#include <mw/branding.h>
 #include <mw/ipc_proto.h>
 #include <mw/win_service.h>
 #include <mw/win_path.h>
 #include <windows.h>
+#include <winsvc.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -229,6 +231,35 @@ mw_err mw_win_service_cleanup_paths_at(const char *data, const char *logs)
         rc = remove_verified_dir(&h_data);
     else
         rc = MW_OK;
+    return rc;
+}
+
+mw_err mw_win_service_query_running(int *running)
+{
+    SC_HANDLE scm = NULL, svc = NULL;
+    SERVICE_STATUS status;
+    DWORD err;
+    mw_err rc = MW_OK;
+
+    if (!running)
+        return MW_ERR_INVALID;
+    *running = 0;
+    scm = OpenSCManagerA(NULL, NULL, SC_MANAGER_CONNECT);
+    if (!scm)
+        return MW_ERR_IO;
+    svc = OpenServiceA(scm, MW_PRODUCT_SLUG, SERVICE_QUERY_STATUS);
+    if (!svc) {
+        err = GetLastError();
+        CloseServiceHandle(scm);
+        return err == ERROR_SERVICE_DOES_NOT_EXIST ? MW_OK : MW_ERR_IO;
+    }
+    memset(&status, 0, sizeof status);
+    if (!QueryServiceStatus(svc, &status))
+        rc = MW_ERR_IO;
+    else if (status.dwCurrentState != SERVICE_STOPPED)
+        *running = 1;
+    CloseServiceHandle(svc);
+    CloseServiceHandle(scm);
     return rc;
 }
 

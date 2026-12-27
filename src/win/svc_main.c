@@ -7,8 +7,10 @@
 #include <mw/fw.h>
 #include <mw/ipc.h>
 #include <mw/json.h>
+#include <mw/netmon.h>
 #include <mw/tz.h>
 #include <mw/version.h>
+#include <mw/win_dns.h>
 #include <mw/win_path.h>
 #include <mw/win_service.h>
 #include <stdio.h>
@@ -249,9 +251,24 @@ static void handle_conn(mw_tz_state *tz, mw_ipc_conn *conn)
     }
 }
 
+struct svc_stop_ctx {
+    mw_tz_state *tz;
+    const char *data;
+};
+
+static mw_err stop_restore_dns(void *ctx)
+{
+    struct svc_stop_ctx *s = ctx;
+
+    if (!s || !s->data)
+        return MW_ERR_INVALID;
+    return mw_win_dns_takeover_restore(s->data);
+}
+
 static mw_err stop_restore_tz(void *ctx)
 {
-    mw_tz_state *tz = ctx;
+    struct svc_stop_ctx *s = ctx;
+    mw_tz_state *tz = s ? s->tz : NULL;
 
     if (!tz || !mw_tz_changed(tz))
         return MW_OK;
@@ -279,8 +296,11 @@ static DWORD WINAPI service_runtime(void)
 {
     mw_ipc_server *ipc = NULL;
     mw_eventlog *log = NULL;
+    mw_netmon *mon = NULL;
     mw_tz_state tz;
-    mw_svc_stop_ops stop_ops = { NULL, stop_restore_tz, stop_disarm_wfp };
+    struct svc_stop_ctx stop_ctx;
+    mw_svc_stop_ops stop_ops = { stop_restore_dns, stop_restore_tz,
+                                 stop_disarm_wfp };
     unsigned failed_mask = 0;
     int clean_stop = 0;
     char data[1024];
@@ -301,6 +321,24 @@ static DWORD WINAPI service_runtime(void)
     (void)mw_eventlog_write(log, MW_LOG_INFO,
                             "service started (pid %lu)",
                             (unsigned long)GetCurrentProcessId());
+    /* A crash-left per-interface DNS takeover journal must be restored before
+     * the service starts accepting work; restart on failure lets SCM retry. */
+    rc = mw_win_dns_takeover_recover(data);
+    if (rc != MW_OK) {
+        (void)mw_eventlog_write(log, MW_LOG_ERROR,
+                                "cannot recover DNS takeover journal: %s",
+                                mw_strerror(rc));
+        mw_eventlog_close(log);
+        return MW_SVC_EXIT_STARTUP;
+    }
+    if (mw_netmon_open(&mon) != MW_OK) {
+        mon = NULL;
+        (void)mw_eventlog_write(log, MW_LOG_WARN,
+                                "network monitor unavailable; DNS reapply on"
+                                " network changes disabled");
+    }
+    stop_ctx.tz = &tz;
+    stop_ctx.data = data;
 
     if (mw_ipc_default_path(path, sizeof path) != MW_OK ||
         mw_ipc_server_open(path, &ipc) != MW_OK) {
@@ -322,16 +360,31 @@ static DWORD WINAPI service_runtime(void)
                                         "service IPC accept failed");
                 break;
             }
+            if (mon) {
+                unsigned events = 0;
+
+                if (mw_netmon_poll(mon, &events) == MW_OK && events != 0) {
+                    mw_err drc = mw_win_dns_takeover_reapply(data);
+
+                    if (drc != MW_OK)
+                        (void)mw_eventlog_write(
+                            log, MW_LOG_ERROR,
+                            "DNS takeover reapply failed: %s",
+                            mw_strerror(drc));
+                }
+            }
         }
         mw_ipc_server_close(ipc);
         clean_stop = WaitForSingleObject(g_stop_event, 0) == WAIT_OBJECT_0;
     }
+    if (mon)
+        mw_netmon_close(mon);
 
-    /* Fatal startup/IPC failure is not a clean stop: restore timezone but
+    /* Fatal startup/IPC failure is not a clean stop: restore timezone/DNS but
      * leave firewall rules fail-closed (do not disarm WFP). */
     if (!clean_stop)
         stop_ops.disarm_firewall = NULL;
-    rc = mw_win_service_clean_stop(&stop_ops, &tz, &failed_mask);
+    rc = mw_win_service_clean_stop(&stop_ops, &stop_ctx, &failed_mask);
     if (clean_stop && rc == MW_OK) {
         (void)mw_eventlog_write(log, MW_LOG_INFO,
                                 "service stopped cleanly");
@@ -535,6 +588,60 @@ static int cmd_install(void)
     return 0;
 }
 
+static int restore_dns_at_or_report(const char *data_dir)
+{
+    char data[1024];
+    const char *path = data_dir;
+    mw_err rc;
+
+    if (!path) {
+        rc = mw_win_paths_machine_data(data, sizeof data);
+        if (rc != MW_OK) {
+            fprintf(stderr, "%s-win-svc: cannot locate service data: %s\n",
+                    MW_PRODUCT_SLUG, mw_strerror(rc));
+            return 1;
+        }
+        path = data;
+    }
+    rc = mw_win_dns_takeover_restore(path);
+    if (rc != MW_OK) {
+        fprintf(stderr, "%s-win-svc: cannot restore system DNS: %s\n",
+                MW_PRODUCT_SLUG, mw_strerror(rc));
+        return 1;
+    }
+    return 0;
+}
+
+static int restore_dns_or_report(void)
+{
+    return restore_dns_at_or_report(NULL);
+}
+
+static int cmd_dns_restore(const char *data_dir)
+{
+    int running = 0;
+    mw_err rc;
+
+    if (!data_dir) {
+        rc = mw_win_service_query_running(&running);
+        if (rc != MW_OK) {
+            fprintf(stderr, "%s-win-svc: cannot query service state: %s\n",
+                    MW_PRODUCT_SLUG, mw_strerror(rc));
+            return 1;
+        }
+        if (running) {
+            fprintf(stderr, "%s-win-svc: service is running; stop it before"
+                    " restoring DNS\n", MW_PRODUCT_SLUG);
+            return 1;
+        }
+    }
+    if (restore_dns_at_or_report(data_dir) != 0)
+        return 1;
+    printf("%s DNS restored (no journal or originals restored)\n",
+           MW_PRODUCT_SLUG);
+    return 0;
+}
+
 static int cmd_uninstall(void)
 {
     SC_HANDLE scm = OpenSCManagerA(NULL, NULL, SC_MANAGER_CONNECT);
@@ -555,6 +662,8 @@ static int cmd_uninstall(void)
 
         CloseServiceHandle(scm);
         if (err == ERROR_SERVICE_DOES_NOT_EXIST) {
+            if (restore_dns_or_report() != 0)
+                return 1;
             if (mw_win_service_cleanup_paths() != MW_OK) {
                 fprintf(stderr, "%s-win-svc: cannot clean service data\n",
                         MW_PRODUCT_SLUG);
@@ -602,6 +711,8 @@ static int cmd_uninstall(void)
     }
     CloseServiceHandle(svc);
     CloseServiceHandle(scm);
+    if (restore_dns_or_report() != 0)
+        return 1;
     if (mw_win_service_cleanup_paths() != MW_OK) {
         fprintf(stderr, "%s-win-svc: cannot clean service data\n",
                 MW_PRODUCT_SLUG);
@@ -743,7 +854,8 @@ scm_fail:
 static void usage(void)
 {
     fprintf(stderr,
-            "%s-win-svc install | uninstall | start | stop | status\n"
+            "%s-win-svc install | uninstall | start | stop | status |"
+            " dns-restore [DATA_DIR]\n"
             "  -h, --help  show this usage and exit.\n",
             MW_PRODUCT_SLUG);
 }
@@ -781,6 +893,11 @@ int main(int argc, char **argv)
         return cmd_stop();
     if (strcmp(argv[1], "status") == 0 && argc == 2)
         return cmd_status();
+    if (strcmp(argv[1], "dns-restore") == 0 && argc == 2)
+        return cmd_dns_restore(NULL);
+    if (strcmp(argv[1], "dns-restore") == 0 && argc == 3 &&
+        argv[2][0] != '\0')
+        return cmd_dns_restore(argv[2]);
     usage();
     return 2;
 }

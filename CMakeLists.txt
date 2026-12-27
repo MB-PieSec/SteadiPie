@@ -278,6 +278,7 @@ if(WIN32)
         src/net/dns.c
         src/net/dns_wire.c
         src/net/dnsquery_win32.c
+        src/net/dns_takeover_win32.c
         src/net/netmon_win32.c
         src/net/gwmon_win32.c
         src/net/reconnect.c
@@ -398,6 +399,13 @@ if(WIN32)
         target_link_libraries(${MW_PRODUCT_SLUG}-win-test-dns PRIVATE
             mw_win_common mw_win_hardening)
 
+        add_executable(${MW_PRODUCT_SLUG}-win-test-dns-takeover
+            tests/test_win_dns_takeover.c)
+        target_include_directories(${MW_PRODUCT_SLUG}-win-test-dns-takeover
+            PRIVATE ${CMAKE_SOURCE_DIR}/tests ${CMAKE_SOURCE_DIR}/src/net)
+        target_link_libraries(${MW_PRODUCT_SLUG}-win-test-dns-takeover PRIVATE
+            mw_win_common mw_win_hardening)
+
         configure_file(
             ${CMAKE_SOURCE_DIR}/tests/fixtures/GeoLite2-City-Test.mmdb
             ${CMAKE_BINARY_DIR}/GeoLite2-City-Test.mmdb COPYONLY)
@@ -420,6 +428,11 @@ if(WIN32)
             COMMAND ${MW_PRODUCT_SLUG}-win-test-service)
         add_test(NAME win_dns
             COMMAND ${MW_PRODUCT_SLUG}-win-test-dns)
+        add_test(NAME win_dns_takeover
+            COMMAND ${MW_PRODUCT_SLUG}-win-test-dns-takeover)
+        add_test(NAME win_svc_dns_restore
+            COMMAND ${MW_PRODUCT_SLUG}-win-svc dns-restore
+                mw-dns-restore-test-missing)
         if(CMAKE_CROSSCOMPILING)
             find_program(MW_HOST_PYTHON3 NAMES python3)
             find_program(MW_HOST_OPENSSL NAMES openssl)
@@ -449,7 +462,7 @@ if(WIN32)
             endif()
             set_tests_properties(win_wfp_rules win_wfp_backend win_svc
                 win_runtime win_core win_http win_net win_ipc win_service
-                win_dns
+                win_dns win_dns_takeover win_svc_dns_restore
                 PROPERTIES ENVIRONMENT "${_mw_win_test_env}"
                 RESOURCE_LOCK wine)
         endif()

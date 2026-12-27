@@ -689,6 +689,32 @@ public IP. It does not change the IP; it aligns everything around it.
   system DNS takeover/restore and journaling are WP10b, DoT bootstrap through
   a system resolver that points at this listener can fail, and live Windows
   behavior awaits VM acceptance.
+- Windows per-interface DNS takeover (WP10b): `mw_win_dns_takeover_*` uses the
+  Windows 10 19041+ `GetInterfaceDnsSettings`/`SetInterfaceDnsSettings` APIs to
+  capture IPv4/IPv6 adapter and profile DNS settings for active non-loopback
+  interfaces, writes a bounded checksummed journal atomically under the
+  private `%ProgramData%\<slug>` directory before applying loopback resolver
+  values, flushes the Windows resolver cache, and restores originals on clean
+  stop, startup crash recovery or `steadipie-win-svc.exe dns-restore` (which
+  refuses while the service is running). Apply/reapply/restore serialize
+  through an exclusive delete-on-close `dns-takeover.lock` file inside the
+  SYSTEM/Administrators-only private data directory (not squattable by an
+  unprivileged user); journal reads/deletes validate the verified parent
+  directory and the opened file's owner/DACL/non-reparse identity, and delete
+  is flushed for durability; corrupt journals fail closed without touching DNS.
+  Reapply captures and journals newly appeared interfaces before changing them.
+  Truth reads through a read-only verified directory handle and compares live
+  static and effective adapter DNS servers to the journal, counting unmanaged/
+  mismatching interfaces as leaks; the non-elevated UI receives this result
+  through service IPC once WP11b/WP12 adds it. DLLs are loaded with System32-only search.
+  What
+  this does not cover: it does not intercept DNS-over-HTTPS on port 443 or
+  arbitrary encrypted DNS, adapters that stay hidden from Windows APIs, or a
+  local administrator/process with rights to edit interfaces or the journal;
+  a takeover applied to only one address family still exposes the other
+  family's servers to truth as a leak; live `Get/SetInterfaceDnsSettings`,
+  elevation, network-event timing and real adapter restoration await the
+  elevated Windows VM acceptance (WP11b/WP17).
 - Windows IPC, timezone and service (M12.3): the named pipe uses a protected
   DACL (System/Administrators full control, interactive users read/write),
   rejects remote clients and is first-instance only, so another process

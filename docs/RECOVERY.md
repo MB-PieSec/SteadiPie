@@ -209,12 +209,24 @@ From an **elevated** prompt:
 ```
 steadipie-win-fw.exe disarm                          # remove WFP rules
 steadipie-win-svc.exe stop                           # stop the service
+steadipie-win-svc.exe dns-restore [DATA_DIR]          # restore DNS from journal
 steadipie-win-svc.exe uninstall                      # remove the service
 ```
 
 `disarm` removes all product WFP filters (persistent fail-closed base,
 runtime policy permits and layered app rules). If the machine is offline,
 `disarm` is the recovery path — it needs no service running.
+
+If DNS stopped working after a DNS takeover or a crash, stop the service and
+run `steadipie-win-svc.exe dns-restore`. It restores every interface recorded
+in `%ProgramData%\<slug>\dns-takeover.state` to its captured static DNS
+setting (an empty original returns the interface to DHCP), clears the DNS cache
+and removes the journal. The service startup runs the same recovery
+automatically before accepting work, and clean stop restores DNS first; if
+restore partially fails the journal stays in place for a retry. A corrupt
+journal is refused without changing DNS; restore/remove it only after checking
+the interfaces manually. Uninstall also attempts this restore before deleting
+the private data directories.
 
 ## 6. Wipe everything (Linux install)
 

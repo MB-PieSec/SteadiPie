@@ -2,11 +2,11 @@
 
 Status: **CUI window, WFP firewall backend (kill switch and per-app rules)
 with the backend-neutral firewall policy layer, the local DNS resolver over
-UDP/TCP with plain/DoT/DoH upstreams, the service runtime with named-pipe IPC
-and the timezone backend, the portable HTTP/TLS/geo/reputation layer, Windows
-network monitoring plus reconnect, multiplexed named-pipe IPC with SID
-authorization helpers, and service clean-stop/helper-worker
-infrastructure.**
+UDP/TCP with plain/DoT/DoH upstreams, per-interface DNS takeover with a durable
+recovery journal, the service runtime with named-pipe IPC and the timezone
+backend, the portable HTTP/TLS/geo/reputation layer, Windows network
+monitoring plus reconnect, multiplexed named-pipe IPC with SID authorization
+helpers, and service clean-stop/helper-worker infrastructure.**
 `steadipie-win.exe` shows the service state and the timezone controls;
 `steadipie-win-fw.exe` drives the WFP backend (M12.2, app rules M12.4);
 `steadipie-win-svc.exe` is the Windows service (M12.3). The full Linux
@@ -104,11 +104,13 @@ accepts stop/shutdown/power controls, serves `service-stop` (admin-only in the
 minimal service: reply first, bounded wait for client close, then clean exit),
 and on a clean stop runs DNS restore, timezone restore and WFP disarm in that
 order; partial failure is logged and reported as a service-specific exit code,
-while fatal startup/IPC errors restore timezone but leave firewall rules
-fail-closed. `tz-set`, `tz-restore` and `service-stop` require a SYSTEM or
+while fatal startup/IPC errors restore DNS and timezone but leave firewall
+rules fail-closed. `tz-set`, `tz-restore` and `service-stop` require a SYSTEM or
 elevated-Administrators peer token until the per-user SID allowlist is wired
-in; full allowlisting remains WP11a/WP12/WP17. A missing DNS hook will be
-supplied by WP10b; the current minimal service has no DNS takeover yet.
+in; full allowlisting remains WP11a/WP12/WP17. The clean-stop DNS hook is now
+wired to the WP10b per-interface restore/recovery module, and startup restores
+a crash-left journal; the minimal service still has no forwarder, so the full
+daemon applies takeover in WP11a.
 
 `mw_win_service_clean_stop()` and `mw_win_service_prepare_paths/cleanup_paths()`
 live in `src/win/service_runtime.c`. `mw_win_proc_run()`
@@ -281,8 +283,9 @@ path) or the Windows ROOT store via CryptoAPI, and drives OpenSSL with memory
 BIOs so 64-bit SOCKET handles are never cast to int. Upstream bootstrap for
 DoT hostnames uses `src/net/dnsquery_win32.c`: TCP A/AAAA queries against the
 system adapter DNS servers (loopback/unspecified servers skipped) with a 2 s
-deadline and the shared wire parser (`src/net/dns_wire.c`); the durable Windows
-DNS takeover journal remains WP10b.
+deadline and the shared wire parser (`src/net/dns_wire.c`); the durable
+per-interface Windows DNS takeover journal and restore backend are in WP10b
+(below).
 
 The local test `steadipie-win-test-dns.exe` (`win_dns`, runs under Wine) covers
 argument validation, UDP/TCP listener handles, UDP/TCP client queries through
@@ -292,6 +295,69 @@ TCP-only and UDP-only occupants), and the explicit-server bootstrap helper.
 against the loopback TLS/HTTPS fixture. Native Windows behavior (real Windows
 system DNS servers, CryptoAPI root store, port 53 binding) still needs the real
 VM acceptance in WP11b/WP17.
+
+## System DNS takeover and recovery (WP10b)
+
+`include/mw/win_dns.h` and `src/net/dns_takeover_win32.c` implement the Windows
+system DNS takeover backend (requires the Windows 10 build 19041+
+`GetInterfaceDnsSettings`/`SetInterfaceDnsSettings` APIs; older builds report
+`MW_ERR_UNSUPPORTED`). Active non-loopback interfaces are enumerated with
+`GetAdaptersAddresses`; both IPv4 and IPv6 static adapter and profile DNS
+settings (`DNS_SETTING_NAMESERVER | DNS_SETTING_PROFILE_NAMESERVER`, with
+`DNS_SETTING_IPV6` for the IPv6 family) are captured through the dynamic
+`iphlpapi.dll` exports. `mw_win_dns_takeover_apply()` writes a bounded,
+checksummed journal (`%ProgramData%\<slug>\dns-takeover.state`) atomically
+with a private DACL **before** changing any interface, then sets the configured
+family (an IPv4/IPv6 literal, normally `127.0.0.1`/`::1`, canonicalized) and
+flushes the resolver cache through `DnsFlushResolverCache`. An existing journal
+is restored first, so a crash-left takeover is never captured as the
+"original". A failed apply flushes/restores every changed interface and removes
+the journal; if rollback itself fails the journal is retained for recovery.
+Apply, reapply and restore serialize through an exclusive delete-on-close
+lock file inside the verified private data directory (`dns-takeover.lock`,
+not squattable by an unprivileged user; stale crash files are reused and
+removed); a live-interface capture that returns not-found is an error rather
+than a silent skip.
+
+`mw_win_dns_takeover_restore()` (and `mw_win_dns_takeover_recover()` for
+startup/crash recovery) restores every recorded interface back to its original
+static value (an empty original clears static DNS back to DHCP), treats
+vanished interfaces as already removed, flushes the cache, and only then
+deletes the journal. Partial restore/flush failures keep the journal intact
+for retry. Reading and deleting the journal validate the parent directory,
+owner/DACL and non-reparse file identity against the opened handle; corrupt or
+truncated journals return `MW_ERR_PARSE` without touching DNS.
+`mw_win_dns_takeover_reapply()` preserves original entries, captures and
+journals newly appeared interfaces before changing them, re-sets live recorded
+interfaces (for example after a DHCP lease reset), and flushes the cache.
+`mw_win_dns_takeover_truth()` does not trust the journal alone: it compares
+live static settings and effective adapter DNS servers against the journal's
+takeover addresses, counting unmanaged or mismatching interfaces as leaks for
+the leak self-test (UI in WP11b/WP12). Truth opens the private data/journal
+with a read-only verified-directory handle (no write attributes required);
+callers that can read the private ProgramData directory, such as the
+service/daemon, run it, and WP11b/WP12 surface the result over service IPC to
+the non-elevated UI; `active` requires at least one live interface and no
+leaks. System DLLs are
+loaded with `LOAD_LIBRARY_SEARCH_SYSTEM32` so resolving `iphlpapi.dll`/
+`dnsapi.dll` cannot plant code in an elevated service.
+
+The service runtime (`steadipie-win-svc.exe`) restores a stale journal at
+startup, re-applies the journal after network monitor events, and restores DNS
+first during clean stop (before timezone and WFP disarm). The elevated recovery
+command is `steadipie-win-svc.exe dns-restore` (optional explicit `DATA_DIR`
+for a custom data layout); the default path refuses while the service is
+running (stop it first), and `uninstall` also attempts the restore before
+removing the private data directories. The local test
+`steadipie-win-test-dns-takeover.exe` (`win_dns_takeover`, Wine) exercises the
+journal, apply/reapply/restore/recover/truth paths, DHCP clearing, partial
+failure retry, rollback, stale lock files, vanished interfaces, capture errors,
+duplicate-GUID and corrupt-journal refusal through the injectable platform
+backend;
+`win_svc_dns_restore` runs the recovery CLI no-journal path under Wine and
+`win_service` checks the service-state query. Native Windows behavior (real adapter changes, elevation,
+network-event timing) still needs the elevated VM acceptance in WP11b/WP17;
+Wine cannot validate real `Get/SetInterfaceDnsSettings`.
 
 ## Named-pipe IPC, timezone and service (M12.3)
 
@@ -380,9 +446,10 @@ cmake --build build-win
 ctest --test-dir build-win --output-on-failure
 ```
 
-`ctest` runs the ten Windows tests under Wine (`win_wfp_rules`,
+`ctest` runs the twelve Windows tests under Wine (`win_wfp_rules`,
 `win_wfp_backend`, `win_svc`, `win_runtime`, `win_core`, `win_net`,
-`win_ipc`, `win_service`, `win_dns`, `win_http`). On the
+`win_ipc`, `win_service`, `win_dns`, `win_dns_takeover`, `win_http`,
+`win_svc_dns_restore`). On the
 Linux cross-build, `win_http` additionally needs host `python3` and `openssl`
 (used to generate the temporary CA/cert and run the loopback HTTPS server);
 if either is missing it falls back to running the executable's portable checks
@@ -399,7 +466,8 @@ and the portable/runtime Windows tests (`steadipie-win-test-svc.exe`,
 `steadipie-win-test-runtime.exe`, `steadipie-win-test-core.exe`,
 `steadipie-win-test-http.exe`, `steadipie-win-test-net.exe`,
 `steadipie-win-test-ipc.exe`, `steadipie-win-test-service.exe`,
-`steadipie-win-test-dns.exe`), all linkable and runnable under Wine. On
+`steadipie-win-test-dns.exe`, `steadipie-win-test-dns-takeover.exe`), all
+linkable and runnable under Wine. On
 Linux the same tree configures and builds exactly as before — the Windows
 guards in `CMakeLists.txt` only skip the Linux-only targets (daemon, CLI,
 launcher, hotkey helper, tests) when the target system is Windows.

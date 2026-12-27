@@ -60,6 +60,18 @@ static void test_admin_command_policy(void)
     MW_CHECK(mw_win_service_cmd_requires_admin(NULL) == 0);
 }
 
+static void test_service_running_query(void)
+{
+    int running = -1;
+    mw_err rc;
+
+    MW_CHECK(mw_win_service_query_running(NULL) == MW_ERR_INVALID);
+    rc = mw_win_service_query_running(&running);
+    MW_CHECK(rc == MW_OK);
+    if (rc == MW_OK)
+        MW_CHECK(running == 0 || running == 1);
+}
+
 static void test_clean_stop(void)
 {
     struct stop_ctx ctx;
@@ -341,6 +353,7 @@ int main(int argc, char **argv)
         return 1;
     }
     test_admin_command_policy();
+    test_service_running_query();
     test_clean_stop();
     test_paths();
     test_proc_run();

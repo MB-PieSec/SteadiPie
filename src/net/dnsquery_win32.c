@@ -347,7 +347,7 @@ mw_err mw_dns_query_save_snapshot(int dir_fd, const char *exclude_addr)
 {
     (void)dir_fd;
     (void)exclude_addr;
-    return MW_ERR_UNSUPPORTED; /* Windows durable DNS journal is WP10b */
+    return MW_ERR_UNSUPPORTED; /* Windows uses mw_win_dns_takeover_* journal */
 }
 
 void mw_dns_query_remove_snapshot(int dir_fd)

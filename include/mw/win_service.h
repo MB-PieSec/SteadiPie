@@ -45,4 +45,9 @@ mw_err mw_win_service_cleanup_paths(void);
 /* Explicit-path variant used by tests and by the default wrapper above. */
 mw_err mw_win_service_cleanup_paths_at(const char *data, const char *logs);
 
+/* Queries the installed service state (SCM). Returns MW_OK with *running=0
+ * for stopped, not-installed or absent-service cases, *running=1 for any
+ * non-stopped service state, or MW_ERR_IO when the SCM cannot be queried. */
+mw_err mw_win_service_query_running(int *running);
+
 #endif /* MW_WIN_SERVICE_H */

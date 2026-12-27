@@ -42,8 +42,9 @@ mw_err mw_dns_query(const char *host, char addrs[][MW_DNS_ADDR_MAX],
 mw_err mw_dns_query_save_snapshot(int dir_fd, const char *exclude_addr);
 
 /* Removes the snapshot file; safe when absent or dir_fd < 0.
- * Windows builds keep the durable takeover journal in WP10b and currently
- * return MW_ERR_UNSUPPORTED/no-op for these POSIX dir_fd snapshot helpers. */
+ * Windows uses the per-interface durable journal in
+ * mw_win_dns_takeover_* (include/mw/win_dns.h); these POSIX dir_fd snapshot
+ * helpers remain MW_ERR_UNSUPPORTED/no-op on Windows. */
 void mw_dns_query_remove_snapshot(int dir_fd);
 
 #endif /* MW_DNSQUERY_H */
