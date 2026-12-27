@@ -211,9 +211,13 @@ If the reverter cannot open the WFP backend or clear the rules, `apply`
 reports `COULD NOT REMOVE rules` and exits nonzero. The reverter's `clear`
 removes the persistent base too; if a snapshot/VM test leaves a blocking
 ruleset, recovery is `steadipie-win-fw.exe disarm` in an elevated prompt.
-Stop a running `steadipie-win-svc` before `disarm`: the WP11a daemon does not
-yet observe a local-disarm marker and can reapply rules on its next IP check
-or transition (marker parity is deferred to WP11b-2).
+`disarm` writes a private local-disarm marker under the product ProgramData
+directory before clearing WFP rules; a running service daemon observes it on
+its next loop pass or IPC request, clears any concurrently applied table and
+disables the kill switch instead of re-locking the host, and removes the
+marker once honored. A failed clear keeps the marker for retry; a stale marker
+is discarded at daemon startup, which then applies its normal TD4 arming
+policy.
 
 The WFP calls were cross-compiled with MinGW-w64; plan/ordering/persistence,
 text render/parse and ruleset byte/limits tests run on Linux and under Wine
@@ -428,8 +432,9 @@ for IP-changed events, and bounds client/reply lifetimes. A completed reply
 keeps its connection open until the client closes it or a 1 s close grace
 expires, so a Windows pipe server never drops unread reply data by closing
 immediately after `WriteFile`. Windows local-disarm marker/auto-reapply
-coordination is not wired yet; stop the service before running
-`steadipie-win-fw.exe disarm` (deferred to WP11b-2). `service-stop` replies
+coordination is wired in WP11b-2 (`steadipie-win-fw.exe disarm` writes the
+private marker; the daemon honors/clears/disables and removes it).
+`service-stop` replies
 first, waits up to 500 ms for the reply to flush/close, then exits through the
 clean-stop hooks. The local test `steadipie-win-test-daemon.exe`
 (`win_daemon`, Wine) drives the state module through fake IP/DNS/timezone
@@ -456,9 +461,9 @@ acceptance in WP11b/WP17.
 ## Daemon data surfaces (WP11b split)
 
 WP11b exceeded one task's safe scope, so it is split into: WP11b-1 profiles,
-rules, apps and appearance; WP11b-2 local-disarm parity, event log/export and
-unsafe moments; WP11b-3 site history and browser context/capabilities;
-WP11b-4 geo/reputation and leak self-test/diagnostics.
+rules, apps and appearance; WP11b-2 events/export, unsafe moments and
+local-disarm marker parity; WP11b-3 site history and browser context/
+capabilities; WP11b-4 geo/reputation and leak self-test/diagnostics.
 
 WP11b-1 adds `profiles`/`set-profiles`, `rules`/`set-rules`, `apps`/`set-apps`
 and `appearance-settings`/`set-appearance` over the Windows service IPC.
@@ -479,6 +484,21 @@ The `win_daemon` tests cover profile/rule/app CRUD, validation and reference
 protection, persistence across restart, appearance defaults/updates,
 resolver-policy/endpoint-exemption sync on DNS enable/rule change, and status
 truth fields.
+
+WP11b-2 adds `events`, `events-export` (paged offset/chunk/next over the
+service event log; export still requires an authorized SID) and
+`unsafe-periods` (`start|end|cause`, with `cause` 1=paused, 2=not armed and
+end=0 for an ongoing period). The daemon tracks transitions once per tick
+using wall-clock seconds to match event-log timestamps. It also implements
+local-disarm parity: `steadipie-win-fw.exe disarm` writes an empty private
+marker file in the validated product data directory (warning but still
+clearing if it cannot), and the daemon checks the verified marker on every
+request and tick, clears WFP rules, disables the kill switch, and removes the
+marker once honored; clear failures keep the marker and protection until a
+later retry, while startup discards a stale marker and applies normal TD4
+policy. Tests cover events tail/export paging, unsafe transition periods,
+marker success/clear-failure retention, firewall clear evidence through the
+mock state file, and stale-marker startup discard.
 
 ## Named-pipe IPC, timezone and service (M12.3)
 
@@ -625,12 +645,13 @@ native app build.
 
 ## What is deliberately not there yet
 
-- The WP11a/WP11b-1 daemon covers protection/state IPC (IP monitor, kill
-  switch, DNS takeover, timezone, reconnect, pause/resume/panic, service stop)
-  plus profiles, rules, apps and appearance data. Site history, browser data,
-  geo/reputation, events/export, leak self-test and diagnostics remain
-  WP11b-2..WP11b-4; the full framed UI remains WP12. The standalone `steadipie-win-fw.exe` tool is
-  still available for local WFP dry-run/recovery.
+- The WP11a/WP11b-1/WP11b-2 daemon covers protection/state IPC (IP monitor,
+  kill switch, DNS takeover, timezone, reconnect, pause/resume/panic, service
+  stop), profiles, rules, apps, appearance, event log/export, unsafe periods
+  and local-disarm marker parity. Site history, browser data, geo/reputation,
+  leak self-test and diagnostics remain WP11b-3..WP11b-4; the full framed UI
+  remains WP12. The standalone `steadipie-win-fw.exe` tool is still available
+  for local WFP dry-run/recovery.
 - No Windows UI beyond the service/timezone window; the full framed UI
   stays Linux-only until WP12.
 - WFP translation is compile-checked only on this Linux host; run it under

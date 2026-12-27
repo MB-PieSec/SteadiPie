@@ -321,8 +321,8 @@ if(WIN32)
         PRIVATE mw_win_hardening)
 
     add_executable(${MW_PRODUCT_SLUG}-win-fw src/win/fw_main.c)
-    target_link_libraries(${MW_PRODUCT_SLUG}-win-fw PRIVATE mw_win_fw
-        mw_win_hardening)
+    target_link_libraries(${MW_PRODUCT_SLUG}-win-fw PRIVATE mw_win_common
+        mw_win_fw mw_win_hardening)
 
     add_executable(${MW_PRODUCT_SLUG}-win-svc src/win/svc_main.c)
     target_link_libraries(${MW_PRODUCT_SLUG}-win-svc PRIVATE mw_win_common

@@ -214,12 +214,14 @@ steadipie-win-svc.exe uninstall                      # remove the service
 ```
 
 `disarm` removes all product WFP filters (persistent fail-closed base,
-runtime policy permits and layered app rules). If the machine is offline,
-`disarm` is the recovery path — it needs no service running. **Stop the
-service before disarming on Windows:** the WP11a daemon does not yet observe
-a local-disarm marker, so a still-running armed daemon can reapply rules on
-its next IP check or state transition. Local-disarm marker parity is deferred
-to WP11b-2.
+runtime policy permits and layered app rules) and first writes a private
+local-disarm marker under the product ProgramData directory. A running
+service daemon observes that marker on its next loop pass or IPC request,
+clears any concurrently applied table, disables the kill switch and removes
+the marker; if clearing fails the marker stays for a later retry. Startup
+discards a stale marker and applies normal arming policy. If the machine is
+offline, `disarm` is the recovery path — it needs no service running, though
+stopping the service first remains a safe option.
 
 If DNS stopped working after a DNS takeover or a crash, stop the service and
 run `steadipie-win-svc.exe dns-restore`. It restores every interface recorded

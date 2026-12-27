@@ -7,6 +7,7 @@
 
 #include "win_daemon_state.h"
 #include <mw/branding.h>
+#include <mw/eventlog.h>
 #include <mw/json.h>
 #include <mw/killswitch.h>
 #include <mw/reconnect.h>
@@ -81,6 +82,7 @@ static void reply_error(struct out *o, uint64_t id, const char *message)
 int daemon_cmd_restricted(const char *cmd)
 {
     static const char *const restricted[] = {
+        MW_IPC_CMD_EVENTS_EXPORT,
         MW_IPC_CMD_SET_SETTINGS,
         MW_IPC_CMD_SET_KILL_SWITCH,
         MW_IPC_CMD_SET_RECONNECT,
@@ -139,6 +141,9 @@ static int cmd_known(const char *cmd)
     static const char *const names[] = {
         MW_IPC_CMD_HELLO,
         MW_IPC_CMD_STATUS,
+        MW_IPC_CMD_EVENTS,
+        MW_IPC_CMD_EVENTS_EXPORT,
+        MW_IPC_CMD_UNSAFE_PERIODS,
         MW_IPC_CMD_SETTINGS,
         MW_IPC_CMD_SET_SETTINGS,
         MW_IPC_CMD_KILL_SWITCH_SETTINGS,
@@ -600,6 +605,7 @@ static void handle_kill_switch_settings(mw_win_daemon *d, struct out *o,
         int64_t retry_at;
     } old;
 
+    (void)daemon_honor_local_disarm(d);
     old.enabled = d->ks_enabled;
     old.adopted = d->ks_adopted;
     old.arm_at_startup = d->arm_at_startup;
@@ -815,6 +821,26 @@ static void handle_kill_switch_settings(mw_win_daemon *d, struct out *o,
         d->ksctl.resync_target = MW_KS_RESYNC_NONE;
         d->ks_retry_at = 0;
     }
+    if (daemon_honor_local_disarm(d)) {
+        /* The local disarm cleared the firewall and disabled the controller;
+         * roll the requested settings back so runtime and persisted config
+         * agree (enabled stays 0) and report the race to the caller. */
+        d->arm_at_startup = old.arm_at_startup;
+        d->block_on_stop = old.block_on_stop;
+        d->auto_resume = old.auto_resume;
+        d->ks_expected = old.expected;
+        (void)snprintf(d->ks_expected_text, sizeof d->ks_expected_text,
+                       "%s", old.expected_text);
+        d->fw_cfg = old.cfg;
+        d->ks_retry_at = old.retry_at;
+        d->ks_enabled = 0;
+        d->ks_adopted = 0;
+        (void)daemon_persist(d);
+        daemon_log(d, MW_LOG_WARN,
+                   "kill switch settings superseded by local disarm");
+        reply_error(o, id, "local disarm in progress");
+        return;
+    }
     daemon_log(d, MW_LOG_INFO,
                "kill switch settings changed: enabled=%llu,"
                " arm_at_startup=%llu, pins=%llu, exempt=%llu,"
@@ -863,6 +889,12 @@ static void handle_ks_command(mw_win_daemon *d, struct out *o,
             daemon_log(d, MW_LOG_WARN,
                        "panic: kill switch forced to blocked");
         (void)daemon_tz_restore_logged(d, "panic");
+    }
+    if (daemon_honor_local_disarm(d)) {
+        daemon_log(d, MW_LOG_WARN,
+                   "kill switch command %s superseded by local disarm", cmd);
+        reply_error(o, id, "local disarm in progress");
+        return;
     }
     if (rc != MW_OK) {
         daemon_log(d, MW_LOG_WARN, "kill switch command %s failed: %s", cmd,
@@ -1300,6 +1332,81 @@ static void handle_apps(mw_win_daemon *d, struct out *o,
     reply_ok(o, id);
 }
 
+static void reply_events(mw_win_daemon *d, struct out *o, uint64_t id)
+{
+    char tail[MW_JSON_STR_MAX / 2];
+    char esc[MW_JSON_STR_MAX];
+    size_t used = 0;
+
+    if (d->log && mw_eventlog_tail(d->log, tail, sizeof tail, &used) != MW_OK) {
+        reply_error(o, id, "cannot read event log");
+        return;
+    }
+    if (!d->log)
+        tail[0] = '\0';
+    daemon_json_escape(esc, sizeof esc, tail, used);
+    out_printf(o, "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK "\":1,"
+               "\"" MW_IPC_F_EVENTS "\":\"%s\"}",
+               (unsigned long long)id, esc);
+}
+
+static void reply_events_export(mw_win_daemon *d, struct out *o,
+                                const mw_json_obj *req, uint64_t id)
+{
+    char page[MW_JSON_STR_MAX / 4 + 1];
+    char esc[MW_JSON_STR_MAX];
+    uint64_t offset, next;
+    size_t used = 0;
+
+    if (!mw_json_uint(req, MW_IPC_F_OFFSET, &offset)) {
+        reply_error(o, id, "missing export offset");
+        return;
+    }
+    next = offset;
+    if (d->log &&
+        mw_eventlog_read(d->log, offset, page, MW_JSON_STR_MAX / 4, &used,
+                         &next) != MW_OK) {
+        reply_error(o, id, "cannot read event log");
+        return;
+    }
+    if (!d->log)
+        page[0] = '\0';
+    daemon_json_escape(esc, sizeof esc, page, used);
+    out_printf(o, "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK "\":1,"
+               "\"" MW_IPC_F_CHUNK "\":\"%s\",\"" MW_IPC_F_NEXT
+               "\":%llu}",
+               (unsigned long long)id, esc, (unsigned long long)next);
+}
+
+static void reply_unsafe_periods(mw_win_daemon *d, struct out *o, uint64_t id)
+{
+    char text[4096];
+    char esc[sizeof text * 2 + 8];
+    size_t used = 0, i;
+
+    for (i = 0; i < d->unsafe_count; i++) {
+        const struct win_unsafe_period *p =
+            &d->unsafe[(d->unsafe_oldest + i) % MW_WIN_D_UNSAFE_MAX];
+        int w = snprintf(text + used, sizeof text - used, "%llu|%llu|%u\n",
+                         p->start, p->end, p->cause);
+
+        if (w < 0 || (size_t)w >= sizeof text - used)
+            break;
+        used += (size_t)w;
+    }
+    if (d->unsafe_cause != 0) {
+        int k = snprintf(text + used, sizeof text - used, "%llu|0|%u\n",
+                         d->unsafe_start, d->unsafe_cause);
+
+        if (k > 0 && (size_t)k < sizeof text - used)
+            used += (size_t)k;
+    }
+    daemon_json_escape(esc, sizeof esc, text, used);
+    out_printf(o, "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK "\":1,"
+               "\"" MW_IPC_F_PERIODS "\":\"%s\"}",
+               (unsigned long long)id, esc);
+}
+
 static void reply_appearance_settings(mw_win_daemon *d, struct out *o,
                                       uint64_t id)
 {
@@ -1368,6 +1475,10 @@ static void handle_set_dns(mw_win_daemon *d, struct out *o,
         reply_error(o, id, "cannot change dns settings");
         return;
     }
+    if (daemon_honor_local_disarm(d)) {
+        reply_error(o, id, "local disarm in progress");
+        return;
+    }
     reply_ok(o, id);
 }
 
@@ -1424,6 +1535,7 @@ mw_err mw_win_daemon_request(mw_win_daemon *d, const char *peer_sid,
     out_init(&o, reply, cap);
     if (!peer_trusted || !peer_sid || !peer_sid[0])
         return MW_ERR_PERM;
+    (void)daemon_honor_local_disarm(d);
     rc = mw_json_parse(body, len, &req);
     if (rc != MW_OK) {
         reply_error_code(&o, 0, MW_IPC_CODE_BAD_REQUEST,
@@ -1451,6 +1563,12 @@ mw_err mw_win_daemon_request(mw_win_daemon *d, const char *peer_sid,
         reply_hello(d, &o, &req, id);
     else if (strcmp(cmd, MW_IPC_CMD_STATUS) == 0)
         reply_status(d, &o, id);
+    else if (strcmp(cmd, MW_IPC_CMD_EVENTS) == 0)
+        reply_events(d, &o, id);
+    else if (strcmp(cmd, MW_IPC_CMD_EVENTS_EXPORT) == 0)
+        reply_events_export(d, &o, &req, id);
+    else if (strcmp(cmd, MW_IPC_CMD_UNSAFE_PERIODS) == 0)
+        reply_unsafe_periods(d, &o, id);
     else if (strcmp(cmd, MW_IPC_CMD_SETTINGS) == 0)
         reply_settings(d, &o, id);
     else if (strcmp(cmd, MW_IPC_CMD_SET_SETTINGS) == 0)

@@ -20,6 +20,13 @@
 #define MW_WIN_D_CONFIG_MAX 1400
 #define MW_WIN_D_EVENTS 8
 #define MW_WIN_D_EVENT_MAX MW_WIN_DAEMON_EVENT_MAX
+#define MW_WIN_D_UNSAFE_MAX 32
+
+struct win_unsafe_period {
+    unsigned long long start;
+    unsigned long long end;
+    unsigned cause;
+};
 
 struct ip_job;
 
@@ -28,6 +35,7 @@ struct mw_win_daemon {
     void *ctx;
     mw_eventlog *log;
     char data_dir[MW_WIN_D_PATH_MAX];
+    char marker_path[MW_WIN_D_CONFIG_MAX];
     char config_path[MW_WIN_D_CONFIG_MAX];
     char users_path[MW_WIN_D_CONFIG_MAX];
     char profiles_path[MW_WIN_D_CONFIG_MAX];
@@ -46,6 +54,8 @@ struct mw_win_daemon {
     int config_error;
     int config_dirty;
     int64_t config_retry_at;
+    int local_disarm_warned;
+    int local_disarm_clear_warned;
 
     char endpoint_text[MW_ENDPOINT_MAX][MW_ENDPOINT_URL_MAX];
     const char *endpoints[MW_ENDPOINT_MAX];
@@ -99,6 +109,12 @@ struct mw_win_daemon {
     size_t ev_head;
     size_t ev_count;
 
+    struct win_unsafe_period unsafe[MW_WIN_D_UNSAFE_MAX];
+    size_t unsafe_count;
+    size_t unsafe_oldest;
+    unsigned long long unsafe_start;
+    unsigned unsafe_cause;
+
     size_t subscribers_total;
     struct {
         char sid[MW_IPC_SID_MAX];
@@ -115,6 +131,8 @@ int daemon_endpoint_valid(const char *url);
 mw_err daemon_persist(mw_win_daemon *d);
 void daemon_sync_dns_rules(mw_win_daemon *d);
 void daemon_apply_rules(mw_win_daemon *d);
+int daemon_honor_local_disarm(mw_win_daemon *d);
+void daemon_track_unsafe(mw_win_daemon *d);
 const char *daemon_dns_takeover_state(const mw_win_daemon *d);
 const char *daemon_dns_truth_state(const mw_win_daemon *d);
 mw_err daemon_set_dns(mw_win_daemon *d, int enable, int mode,

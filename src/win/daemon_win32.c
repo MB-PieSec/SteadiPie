@@ -6,6 +6,7 @@
 #endif
 
 #include "win_daemon_state.h"
+#include "../common/win32_internal.h"
 #include "win_daemon_internal.h"
 #include <mw/apps.h>
 #include <mw/branding.h>
@@ -1397,6 +1398,154 @@ static int64_t now_s(mw_win_daemon *d)
     return now_ms(d) / 1000;
 }
 
+static int marker_present(mw_win_daemon *d)
+{
+    unsigned char *buf = NULL;
+    size_t len = 0;
+    mw_err rc;
+
+    if (!d || !d->marker_path[0])
+        return 0;
+    rc = mw_file_read_all(d->marker_path, &buf, &len, 4096);
+    free(buf);
+    if (rc == MW_OK || rc == MW_ERR_RANGE)
+        return 1;
+    if (rc == MW_ERR_NOTFOUND)
+        return 0;
+    return -1;
+}
+
+static mw_err marker_remove(mw_win_daemon *d)
+{
+    wchar_t *wide = NULL;
+    HANDLE h;
+    FILE_DISPOSITION_INFO di;
+    DWORD err;
+    mw_err rc;
+
+    if (!d || !d->marker_path[0])
+        return MW_ERR_INVALID;
+    rc = mw_win_wide_alloc(d->marker_path, &wide);
+    if (rc != MW_OK)
+        return rc;
+    h = CreateFileW(wide, DELETE | READ_CONTROL | SYNCHRONIZE,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                    NULL, OPEN_EXISTING,
+                    FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    err = GetLastError();
+    free(wide);
+    if (h == INVALID_HANDLE_VALUE) {
+        if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND)
+            return MW_ERR_NOTFOUND;
+        return MW_ERR_IO;
+    }
+    rc = mw_win_handle_not_reparse(h);
+    if (rc == MW_OK)
+        rc = mw_win_handle_owner_trusted(h);
+    if (rc == MW_OK)
+        rc = mw_win_handle_dacl_safe(h);
+    if (rc == MW_OK) {
+        di.DeleteFile = TRUE;
+        if (!SetFileInformationByHandle(h, FileDispositionInfo, &di,
+                                        (DWORD)sizeof di))
+            rc = MW_ERR_IO;
+    }
+    CloseHandle(h);
+    return rc;
+}
+
+int daemon_honor_local_disarm(mw_win_daemon *d)
+{
+    int marker;
+    mw_err rc;
+
+    if (!d || !d->fw)
+        return 0;
+    marker = marker_present(d);
+    if (marker < 0) {
+        if (!d->local_disarm_warned) {
+            daemon_log(d, MW_LOG_WARN,
+                       "kill switch: cannot inspect local disarm marker");
+            d->local_disarm_warned = 1;
+        }
+        return 0;
+    }
+    d->local_disarm_warned = 0;
+    if (marker == 0)
+        return 0;
+    rc = mw_fw_clear(d->fw);
+    if (rc != MW_OK) {
+        if (!d->local_disarm_clear_warned) {
+            daemon_log(d, MW_LOG_ERROR,
+                       "kill switch: cannot clear firewall for local disarm: %s",
+                       mw_strerror(rc));
+            d->local_disarm_clear_warned = 1;
+        }
+        return 0;
+    }
+    d->local_disarm_clear_warned = 0;
+    if (!d->ks_enabled && !d->ksctl.applied && !d->ksctl.rules_applied &&
+        !d->ksctl.resync_pending) {
+        (void)marker_remove(d);
+        return 0;
+    }
+    d->ks_enabled = 0;
+    d->ks_adopted = 0;
+    d->ksctl.applied = 0;
+    d->ksctl.rules_applied = 0;
+    d->ksctl.resync_pending = 0;
+    d->ksctl.resync_target = MW_KS_RESYNC_NONE;
+    d->ks_retry_at = 0;
+    (void)marker_remove(d);
+    daemon_log(d, MW_LOG_WARN,
+               "kill switch: local disarm detected; firewall cleared and kill"
+               " switch disabled (re-arm in the UI to enable it again)");
+    return 1;
+}
+
+static unsigned long long wall_secs(mw_win_daemon *d)
+{
+    return d && d->ops && d->ops->wall_s ? d->ops->wall_s(d->ctx) : 0;
+}
+
+static unsigned unsafe_cause_now(const mw_win_daemon *d)
+{
+    if (!d->ks_enabled)
+        return 2;
+    if (mw_ksctl_state(&d->ksctl) == MW_KS_PAUSED_BY_USER)
+        return 1;
+    return 0;
+}
+
+void daemon_track_unsafe(mw_win_daemon *d)
+{
+    unsigned cause;
+    unsigned long long now;
+
+    if (!d)
+        return;
+    cause = unsafe_cause_now(d);
+    if (cause == d->unsafe_cause)
+        return;
+    now = wall_secs(d);
+    if (d->unsafe_cause != 0) {
+        struct win_unsafe_period *p =
+            &d->unsafe[(d->unsafe_oldest + d->unsafe_count) %
+                       MW_WIN_D_UNSAFE_MAX];
+
+        if (d->unsafe_count == MW_WIN_D_UNSAFE_MAX) {
+            d->unsafe_oldest = (d->unsafe_oldest + 1) % MW_WIN_D_UNSAFE_MAX;
+            d->unsafe_count--;
+        }
+        p->start = d->unsafe_start;
+        p->end = now;
+        p->cause = d->unsafe_cause;
+        d->unsafe_count++;
+    }
+    d->unsafe_cause = cause;
+    d->unsafe_start = cause != 0 ? now : 0;
+}
+
 void daemon_maybe_reconnect(mw_win_daemon *d)
 {
     int ok;
@@ -1451,6 +1600,7 @@ void daemon_apply_ip_result(mw_win_daemon *d, const char *reason, mw_err rc,
 
     if (!d)
         return;
+    (void)daemon_honor_local_disarm(d);
     if (rc != MW_OK) {
         daemon_ip_check_failed(d, reason, rc);
         return;
@@ -1635,6 +1785,10 @@ mw_err mw_win_daemon_open_with_ops(const char *data_dir, mw_eventlog *log,
                           sizeof d->users_path);
     if (rc != MW_OK)
         goto fail;
+    rc = mw_win_path_join(data_dir, MW_LOCAL_DISARM_MARKER, d->marker_path,
+                          sizeof d->marker_path);
+    if (rc != MW_OK)
+        goto fail;
     if (mw_win_path_join(data_dir, MW_WIN_D_PROFILES_FILE, d->profiles_path,
                          sizeof d->profiles_path) != MW_OK ||
         mw_win_path_join(data_dir, MW_WIN_D_RULES_FILE, d->rules_path,
@@ -1653,6 +1807,16 @@ mw_err mw_win_daemon_open_with_ops(const char *data_dir, mw_eventlog *log,
     if (rc != MW_OK)
         goto fail;
     load_config(d);
+    if (marker_present(d) > 0) {
+        rc = marker_remove(d);
+        if (rc != MW_OK)
+            daemon_log(d, MW_LOG_WARN,
+                       "kill switch: cannot discard stale local disarm marker");
+        else
+            daemon_log(d, MW_LOG_INFO,
+                       "kill switch: discarded stale local disarm marker");
+        rc = MW_OK;
+    }
     rc = mw_profiles_load(d->profiles_path, &d->profiles);
     if (rc != MW_OK) {
         d->profiles.count = 0;
@@ -1824,6 +1988,7 @@ void mw_win_daemon_tick(mw_win_daemon *d, int64_t now)
 
     if (!d)
         return;
+    (void)daemon_honor_local_disarm(d);
     if (d->config_dirty && now >= d->config_retry_at)
         (void)daemon_persist(d);
     finish_ip_job(d);
@@ -1943,6 +2108,7 @@ void mw_win_daemon_tick(mw_win_daemon *d, int64_t now)
             d->dns_failing = 1;
         }
     }
+    daemon_track_unsafe(d);
 }
 
 void mw_win_daemon_network_event(mw_win_daemon *d, unsigned events)

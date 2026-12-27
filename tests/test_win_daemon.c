@@ -8,8 +8,11 @@
 #include "mw_test.h"
 #include "../src/win/win_daemon_internal.h"
 #include "../src/win/win_service_loop.h"
+#include "../src/win/win_daemon_state.h"
 #include <mw/atomic_file.h>
 #include <mw/config.h>
+#include <mw/eventlog.h>
+#include <mw/file_io.h>
 #include <mw/ipc.h>
 #include <mw/ipc_auth.h>
 #include <mw/json.h>
@@ -19,6 +22,7 @@
 #include <mw/tz_map.h>
 #include <mw/version.h>
 #include <mw/win_path.h>
+#include <mw/win_service.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -63,6 +67,8 @@ struct fake_state {
     int last_rules_valid;
     char last_dns_ip[64];
     char last_dns_country[8];
+    char make_marker_path[1200];
+    int make_marker_done;
     size_t last_exempt_count;
     char last_exempt[MW_DNS_EXEMPT_MAX][MW_DNS_HOST_MAX];
     int dns_apply_fail;
@@ -282,6 +288,10 @@ static mw_err fake_dns_set_rules(void *ctx, void *dns,
     if (!s || !rules || !profiles || !ip || !country)
         return MW_ERR_INVALID;
     s->dns_set_rules_calls++;
+    if (s->make_marker_path[0] && !s->make_marker_done) {
+        if (mw_atomic_write(s->make_marker_path, "", 0) == MW_OK)
+            s->make_marker_done = 1;
+    }
     s->last_rules = *rules;
     s->last_profiles = *profiles;
     s->last_rules_valid = 1;
@@ -427,6 +437,26 @@ static int config_value_is(const char *path, const char *key,
     return ok;
 }
 
+static int verified_file_exists(const char *path)
+{
+    unsigned char *buf = NULL;
+    size_t len = 0;
+    mw_err rc = mw_file_read_all(path, &buf, &len, 4096);
+
+    free(buf);
+    return rc == MW_OK || rc == MW_ERR_RANGE;
+}
+
+static size_t verified_file_len(const char *path)
+{
+    unsigned char *buf = NULL;
+    size_t len = 0;
+    mw_err rc = mw_file_read_all(path, &buf, &len, 65536);
+
+    free(buf);
+    return rc == MW_OK ? len : 0;
+}
+
 static uint64_t real_mono_ms_cb(void *ctx)
 {
     (void)ctx;
@@ -442,6 +472,18 @@ static int exempt_has(const struct fake_state *s, const char *host)
             return 1;
     }
     return 0;
+}
+
+static int count_substr(const char *haystack, const char *needle)
+{
+    int n = 0;
+    size_t len = strlen(needle);
+
+    while ((haystack = strstr(haystack, needle)) != NULL) {
+        n++;
+        haystack += len;
+    }
+    return n;
 }
 
 static void delete_file(const char *path)
@@ -928,6 +970,7 @@ int main(int argc, char **argv)
     char users_path[1400], config_path[1400], journal_path[1400];
     char lock_path[1400];
     char profiles_file[1400], rules_file[1400], apps_file[1400];
+    char marker_path[1400], log_path[1400], fw_state_path[1400];
     uint64_t nonce = 0;
     struct fake_state fake;
     const char *sid = "S-1-5-21-1-2-3-1000";
@@ -965,12 +1008,41 @@ int main(int argc, char **argv)
                               sizeof rules_file) == MW_OK);
     MW_CHECK(mw_win_path_join(root, "apps.conf", apps_file,
                               sizeof apps_file) == MW_OK);
+    MW_CHECK(mw_win_path_join(root, "local-disarm", marker_path,
+                              sizeof marker_path) == MW_OK);
+    MW_CHECK(mw_win_path_join(root, "events.log", log_path,
+                              sizeof log_path) == MW_OK);
+    MW_CHECK(mw_win_path_join(root, "fw-state", fw_state_path,
+                              sizeof fw_state_path) == MW_OK);
     delete_file(users_path);
     delete_file(config_path);
     delete_file(journal_path);
     delete_file(lock_path);
 
     test_tz_map();
+    {
+        mw_win_daemon tmp;
+        int i;
+
+        memset(&tmp, 0, sizeof tmp);
+        fake_reset(&fake);
+        tmp.ops = &fake_ops;
+        tmp.ctx = &fake;
+        for (i = 0; i < 33; i++) {
+            fake.wall = 1700000000u + (unsigned long long)i * 2u;
+            tmp.ks_enabled = 0;
+            daemon_track_unsafe(&tmp);
+            fake.wall++;
+            tmp.ks_enabled = 1;
+            daemon_track_unsafe(&tmp);
+        }
+        MW_CHECK(tmp.unsafe_count == MW_WIN_D_UNSAFE_MAX);
+        MW_CHECK(tmp.unsafe_oldest == 1);
+        MW_CHECK(tmp.unsafe[tmp.unsafe_oldest].start == 1700000002u);
+        MW_CHECK(tmp.unsafe[(tmp.unsafe_oldest + 31) %
+                            MW_WIN_D_UNSAFE_MAX].start ==
+                 1700000064u);
+    }
 
     (void)snprintf(request_buf, sizeof request_buf, "%s\n", sid);
     MW_CHECK(mw_atomic_write(users_path, request_buf,
@@ -1006,6 +1078,10 @@ int main(int argc, char **argv)
                         other, 0, reply, sizeof reply) == 0);
     MW_CHECK(json_str_eq(reply, "code", "command_not_allowed"));
     MW_CHECK(request_ok(d, "{\"id\":5,\"cmd\":\"pause\",\"seconds\":5}",
+                        other, 0, reply, sizeof reply) == 0);
+    MW_CHECK(json_str_eq(reply, "code", "command_not_allowed"));
+    MW_CHECK(request_ok(d,
+                        "{\"id\":5,\"cmd\":\"events-export\",\"offset\":0}",
                         other, 0, reply, sizeof reply) == 0);
     MW_CHECK(json_str_eq(reply, "code", "command_not_allowed"));
     MW_CHECK(mw_win_daemon_request(d, sid, 1, 0, "{bad", 4, reply,
@@ -2175,6 +2251,187 @@ int main(int argc, char **argv)
         d = NULL;
     }
 
+    /* Event log/export, unsafe periods and local-disarm marker handling. */
+    {
+        char fail_path[1400];
+        char envbuf[1500];
+        const char *marker = "wp11b2-marker";
+        mw_eventlog *log = NULL;
+        long long next_off = 0;
+
+        fake_reset(&fake);
+        ops.ctx = &fake;
+        delete_file(marker_path);
+        delete_file(log_path);
+        delete_file(fw_state_path);
+        MW_CHECK(mw_win_path_join(root, "fw-fail-local", fail_path,
+                                  sizeof fail_path) == MW_OK);
+        (void)snprintf(envbuf, sizeof envbuf, "MW_FW_MOCK_STATE_FILE=%s",
+                       fw_state_path);
+        MW_CHECK(_putenv(envbuf) == 0);
+        MW_CHECK(mw_eventlog_open(log_path, &log) == MW_OK);
+        MW_CHECK(mw_win_daemon_open_with_ops(root, log, &ops, &d) == MW_OK);
+        if (d && log) {
+            MW_CHECK(mw_eventlog_write(log, MW_LOG_INFO, "%s", marker) ==
+                     MW_OK);
+            MW_CHECK(request_ok(d, "{\"id\":180,\"cmd\":\"events\"}", sid, 0,
+                                reply, sizeof reply));
+            MW_CHECK(strstr(reply, marker) != NULL);
+            MW_CHECK(request_ok(d,
+                                "{\"id\":181,\"cmd\":\"events-export\","
+                                "\"offset\":0}",
+                                sid, 0, reply, sizeof reply));
+            MW_CHECK(strstr(reply, marker) != NULL);
+            MW_CHECK(read_int_field(reply, "next", &next_off) && next_off > 0);
+            (void)snprintf(request_buf, sizeof request_buf,
+                           "{\"id\":182,\"cmd\":\"events-export\","
+                           "\"offset\":%lld}", next_off);
+            MW_CHECK(request_ok(d, request_buf, sid, 0, reply, sizeof reply));
+            MW_CHECK(json_str_eq(reply, "chunk", ""));
+
+            /* Disabled -> unsafe ongoing cause 2; enable/arm -> closed. */
+            fake.mono += 100;
+            mw_win_daemon_tick(d, (int64_t)fake.mono);
+            MW_CHECK(request_ok(d,
+                                "{\"id\":183,\"cmd\":\"unsafe-periods\"}",
+                                sid, 0, reply, sizeof reply));
+            MW_CHECK(strstr(reply, "1700000000|0|2") != NULL);
+            MW_CHECK(request_ok(d,
+                                "{\"id\":184,\"cmd\":\"set-settings\","
+                                "\"interval\":5,\"endpoint_count\":1,"
+                                "\"endpoint0\":\"https://example.test/ip\"}",
+                                sid, 0, reply, sizeof reply));
+            MW_CHECK(request_ok(d,
+                                "{\"id\":185,\"cmd\":\"set-kill-switch\","
+                                "\"enabled\":1,\"expected\":\"198.51.100.7\","
+                                "\"auto_resume\":0,\"allow_lan\":0,"
+                                "\"allow_ipv6_tunnel\":0,\"pin_count\":0,"
+                                "\"exempt_count\":0,\"block_on_stop\":0,"
+                                "\"arm_at_startup\":0}",
+                                sid, 0, reply, sizeof reply));
+            fake.wall += 10;
+            fake.mono += 3000;
+            MW_CHECK(wait_status_str(d, sid, &fake, "killswitch",
+                                     "armed-ok"));
+            fake.wall += 20;
+            MW_CHECK(request_ok(d,
+                                "{\"id\":186,\"cmd\":\"pause\","
+                                "\"seconds\":10}",
+                                sid, 0, reply, sizeof reply));
+            mw_win_daemon_tick(d, (int64_t)fake.mono);
+            fake.wall += 20;
+            MW_CHECK(request_ok(d, "{\"id\":187,\"cmd\":\"resume\"}",
+                                sid, 0, reply, sizeof reply));
+            mw_win_daemon_tick(d, (int64_t)fake.mono);
+            MW_CHECK(request_ok(d,
+                                "{\"id\":188,\"cmd\":\"unsafe-periods\"}",
+                                sid, 0, reply, sizeof reply));
+            MW_CHECK(strstr(reply, "1700000000|1700000010|2") != NULL);
+            MW_CHECK(strstr(reply, "1700000030|1700000050|1") != NULL);
+
+            /* A marker appearing during an enable request after firewall
+             * apply but before reply is honored, rolls back settings and the
+             * persisted config, and returns the local-disarm error. */
+            MW_CHECK(request_ok(d,
+                                "{\"id\":192,\"cmd\":\"set-kill-switch\","
+                                "\"enabled\":0,\"expected\":\"\","
+                                "\"auto_resume\":0,\"allow_lan\":0,"
+                                "\"allow_ipv6_tunnel\":0,\"pin_count\":0,"
+                                "\"exempt_count\":0,\"block_on_stop\":0,"
+                                "\"arm_at_startup\":0}",
+                                sid, 0, reply, sizeof reply));
+            MW_CHECK(request_ok(d,
+                                "{\"id\":193,\"cmd\":\"set-dns\","
+                                "\"enabled\":1,\"mode\":0,\"takeover\":0,"
+                                "\"listen\":\"127.0.0.1:53\","
+                                "\"upstream\":\"203.0.113.9:53\","
+                                "\"doh\":\"\",\"dot\":\"\"}",
+                                sid, 0, reply, sizeof reply));
+            (void)snprintf(fake.make_marker_path,
+                           sizeof fake.make_marker_path, "%s", marker_path);
+            fake.make_marker_done = 0;
+            MW_CHECK(!request_ok(d,
+                                 "{\"id\":194,\"cmd\":\"set-kill-switch\","
+                                 "\"enabled\":1,\"expected\":\"198.51.100.7\","
+                                 "\"auto_resume\":0,\"allow_lan\":0,"
+                                 "\"allow_ipv6_tunnel\":0,\"pin_count\":0,"
+                                 "\"exempt_count\":0,\"block_on_stop\":0,"
+                                 "\"arm_at_startup\":0}",
+                                 sid, 0, reply, sizeof reply));
+            MW_CHECK(json_str_eq(reply, "error", "local disarm in progress"));
+            fake.make_marker_path[0] = '\0';
+            MW_CHECK(!verified_file_exists(marker_path));
+            MW_CHECK(request_ok(d,
+                                "{\"id\":195,\"cmd\":\"kill-switch-settings\"}",
+                                sid, 0, reply, sizeof reply));
+            MW_CHECK(read_int_field(reply, "enabled", &nv) && nv == 0);
+            MW_CHECK(config_value_is(config_path, "ks_enabled", "0"));
+            MW_CHECK(request_ok(d,
+                                "{\"id\":196,\"cmd\":\"set-kill-switch\","
+                                "\"enabled\":1,\"expected\":\"198.51.100.7\","
+                                "\"auto_resume\":0,\"allow_lan\":0,"
+                                "\"allow_ipv6_tunnel\":0,\"pin_count\":0,"
+                                "\"exempt_count\":0,\"block_on_stop\":0,"
+                                "\"arm_at_startup\":0}",
+                                sid, 0, reply, sizeof reply));
+
+            /* Local disarm marker: a failed clear keeps marker+protection and
+             * logs once; a successful retry clears firewall and disables it. */
+            MW_CHECK(mw_atomic_write(fail_path, "x", 1) == MW_OK);
+            (void)snprintf(envbuf, sizeof envbuf, "MW_FW_MOCK_FAIL_FILE=%s",
+                           fail_path);
+            MW_CHECK(_putenv(envbuf) == 0);
+            MW_CHECK(verified_file_len(fw_state_path) > 0);
+            MW_CHECK(mw_err_committed(mw_win_local_disarm_mark_at(root)));
+            mw_win_daemon_tick(d, (int64_t)fake.mono);
+            mw_win_daemon_tick(d, (int64_t)fake.mono + 100);
+            MW_CHECK(verified_file_exists(marker_path));
+            MW_CHECK(request_ok(d,
+                                "{\"id\":189,\"cmd\":\"kill-switch-settings\"}",
+                                sid, 0, reply, sizeof reply));
+            MW_CHECK(read_int_field(reply, "enabled", &nv) && nv == 1);
+            MW_CHECK(request_ok(d, "{\"id\":189,\"cmd\":\"events\"}", sid,
+                                0, reply, sizeof reply));
+            MW_CHECK(count_substr(reply,
+                                  "cannot clear firewall for local disarm") ==
+                     1);
+            (void)_putenv("MW_FW_MOCK_FAIL_FILE=");
+            delete_file(fail_path);
+            mw_win_daemon_tick(d, (int64_t)fake.mono + 1000);
+            MW_CHECK(!verified_file_exists(marker_path));
+            MW_CHECK(request_ok(d,
+                                "{\"id\":190,\"cmd\":\"kill-switch-settings\"}",
+                                sid, 0, reply, sizeof reply));
+            MW_CHECK(read_int_field(reply, "enabled", &nv) && nv == 0);
+            MW_CHECK(verified_file_len(fw_state_path) == 0);
+
+            /* Stale marker is discarded on startup with normal TD4 policy. */
+            mw_win_daemon_close(d);
+            d = NULL;
+            MW_CHECK(mw_atomic_write(marker_path, "", 0) == MW_OK);
+            fake_reset(&fake);
+            ops.ctx = &fake;
+            MW_CHECK(mw_win_daemon_open_with_ops(root, log, &ops, &d) ==
+                     MW_OK);
+            MW_CHECK(!verified_file_exists(marker_path));
+            if (d) {
+                MW_CHECK(request_ok(d,
+                                    "{\"id\":191,\"cmd\":\"kill-switch-settings\"}",
+                                    sid, 0, reply, sizeof reply));
+                MW_CHECK(read_int_field(reply, "enabled", &nv) && nv == 0);
+                mw_win_daemon_close(d);
+                d = NULL;
+            }
+        }
+        mw_eventlog_close(log);
+        (void)_putenv("MW_FW_MOCK_FAIL_FILE=");
+        (void)_putenv("MW_FW_MOCK_STATE_FILE=");
+        delete_file(fail_path);
+        delete_file(marker_path);
+        delete_file(log_path);
+        delete_file(fw_state_path);
+    }
+
     /* Malformed settings.conf still starts fail-closed; malformed users.conf
      * fails startup instead of silently widening access. */
     (void)snprintf(request_buf, sizeof request_buf, "%s\n", sid);
@@ -2210,6 +2467,9 @@ int main(int argc, char **argv)
     delete_file(profiles_file);
     delete_file(rules_file);
     delete_file(apps_file);
+    delete_file(marker_path);
+    delete_file(log_path);
+    delete_file(fw_state_path);
     remove_dir(root);
     test_service_loop();
     return mw_test_failures ? 1 : 0;

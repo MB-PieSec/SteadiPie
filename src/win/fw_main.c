@@ -4,6 +4,7 @@
 #include <mw/branding.h>
 #include <mw/err.h>
 #include <mw/fw.h>
+#include <mw/win_service.h>
 #include <mw/wfp_rules.h>
 #include <errno.h>
 #include <stdio.h>
@@ -296,6 +297,13 @@ int main(int argc, char **argv)
         return 0;
     }
     if (strcmp(argv[1], "disarm") == 0 && argc == 2) {
+        mw_err mrc = mw_win_local_disarm_mark();
+
+        if (!mw_err_committed(mrc))
+            fprintf(stderr,
+                    "%s-win-fw: cannot write local-disarm marker (%s);"
+                    " stop the service if it re-applies rules\n",
+                    MW_PRODUCT_SLUG, mw_strerror(mrc));
         rc = mw_fw_open("wfp", &fw);
         if (rc != MW_OK) {
             fprintf(stderr, "%s-win-fw: cannot open wfp backend (run elevated):"

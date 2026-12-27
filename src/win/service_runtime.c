@@ -8,6 +8,8 @@
 #include "../common/win32_internal.h"
 #include <mw/branding.h>
 #include <mw/ipc_proto.h>
+#include <mw/atomic_file.h>
+#include <mw/fw.h>
 #include <mw/win_service.h>
 #include <mw/win_path.h>
 #include <windows.h>
@@ -275,4 +277,31 @@ mw_err mw_win_service_cleanup_paths(void)
     if (rc != MW_OK)
         return rc;
     return mw_win_service_cleanup_paths_at(data, logs);
+}
+
+mw_err mw_win_local_disarm_mark_at(const char *data_dir)
+{
+    char marker[1200];
+    mw_err rc;
+
+    if (!data_dir || !data_dir[0])
+        return MW_ERR_INVALID;
+    rc = mw_win_path_mkdir_private(data_dir);
+    if (rc != MW_OK)
+        return rc;
+    rc = mw_win_path_join(data_dir, MW_LOCAL_DISARM_MARKER, marker,
+                          sizeof marker);
+    if (rc != MW_OK)
+        return rc;
+    return mw_atomic_write(marker, "", 0);
+}
+
+mw_err mw_win_local_disarm_mark(void)
+{
+    char data[1024];
+    mw_err rc = mw_win_paths_machine_data(data, sizeof data);
+
+    if (rc != MW_OK)
+        return rc;
+    return mw_win_local_disarm_mark_at(data);
 }
