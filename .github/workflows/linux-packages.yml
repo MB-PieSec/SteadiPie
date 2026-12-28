@@ -138,5 +138,5 @@ jobs:
           TAG: ${{ inputs.tag || (github.ref_type == 'tag' && github.ref_name) || 'v0.4.0' }}
         run: |
           set -euo pipefail
-          gh release upload "$TAG" dist/linux/* --clobber
-          gh release view "$TAG" --json assets --jq '.assets[].name'
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" dist/linux/* --clobber
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name'
