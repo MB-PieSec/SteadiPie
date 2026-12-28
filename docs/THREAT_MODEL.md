@@ -116,7 +116,7 @@ Related: [firewall and kill switch](FIREWALL.md) · [DNS](DNS.md) ·
   unexpectedly, or appear in the wrong armed/blocked form. Only
   `PAUSED_BY_USER` and disabled states
   clear the product table while running; a clean stop also clears it unless
-  `ks_block_on_stop` (D8) is enabled, while a crash (`kill -9`) or systemd
+  `ks_block_on_stop` is enabled, while a crash (`kill -9`) or systemd
   `restart` leaves the installed baseline or blocked ruleset in place; under
   systemd an unclear job query leaves them fail-closed too.
   For a gateway-less tunnel default route (e.g.
@@ -128,7 +128,7 @@ Related: [firewall and kill switch](FIREWALL.md) · [DNS](DNS.md) ·
   stays physical, non-main policy tables route through a recognized tunnel
   interface), there is no main-table gateway or WireGuard peer list to
   compare pins against; configured pins are accepted as the explicit user
-  endpoint allowlist once such a policy route exists (BUG-158). What this does
+  endpoint allowlist once such a policy route exists. What this does
   not cover: a wrong or malicious pin cannot be detected until the VPN
   transport fails and expected-IP checks fail closed; policy-route presence
   proves only that some non-main route uses a recognized tunnel interface,
@@ -161,7 +161,7 @@ Related: [firewall and kill switch](FIREWALL.md) · [DNS](DNS.md) ·
   this does not cover: a caller who controls the daemon environment can still
   install a valid CA file and intercept these connections; the environment is
   trusted operator configuration.
-- The DNS forwarder (M4.1) answers whoever can reach its listen address over
+- The DNS forwarder answers whoever can reach its listen address over
   UDP or framed TCP (one query per connection, bounded lengths and deadlines).
   It is off unless configured, and the intended address is loopback; binding
   it to a non-loopback address makes it an open resolver. It applies
@@ -169,7 +169,7 @@ Related: [firewall and kill switch](FIREWALL.md) · [DNS](DNS.md) ·
   allowed queries verbatim over plain UDP with TCP fallback on truncation, or
   through the configured DoT/DoH upstream. Anything that can reach it can
   resolve what the upstream allows except names the configured policy refuses.
-- The resolver takeover (M4.2a/M4.2b) edits `/etc/resolv.conf`, a
+- The resolver takeover edits `/etc/resolv.conf`, a
   NetworkManager drop-in, and `resolvectl` per-link DNS through helpers that
   return errors and retain undo state. `/etc/resolv.conf` is written only when
   asked for (`--dns-takeover` or a runtime `set-dns`) and keeps the original
@@ -239,7 +239,7 @@ Related: [firewall and kill switch](FIREWALL.md) · [DNS](DNS.md) ·
   absence) and survives process exit. The next apply/restore retries the
   reload first and clears the marker only after it succeeds; the restored
   drop-in backup is not the reload retry handle.
-  The resolved takeover (M4.2b) runs `resolvectl` with an argument vector
+  The resolved takeover runs `resolvectl` with an argument vector
   (never a shell). It changes transient per-link DNS on default-route
   interfaces and universe/link-scope unicast policy-route interfaces only. A
   truncated or `NLM_F_DUMP_INTR`-interrupted rtnetlink dump fails partial
@@ -260,7 +260,7 @@ Related: [firewall and kill switch](FIREWALL.md) · [DNS](DNS.md) ·
   link/route events except while a restore retry is pending, and a failed
   restore keeps the link for retry. A vanished interface is dropped instead of
   wedging retries. It cannot stop a manager from re-applying its own DNS
-  afterwards (M4.2c). Helper invocations (`resolvectl`, `nmcli`, `timedatectl`,
+  afterwards. Helper invocations (`resolvectl`, `nmcli`, `timedatectl`,
   `nft`) are bounded by the shared exec timeout (`MW_EXEC_DEFAULT_TIMEOUT_MS`,
   5 s): a wedged helper is SIGKILLed and reaped instead of stalling the daemon
   forever.
@@ -344,7 +344,7 @@ Related: [firewall and kill switch](FIREWALL.md) · [DNS](DNS.md) ·
   retained backup) and cannot guarantee the OS accepted the change.
 
 - Windows named-pipe IPC enforces an explicit client token check before
-  reading a request (BUG-108): SYSTEM, an enabled Administrators group, or an
+  reading a request: SYSTEM, an enabled Administrators group, or an
   enabled INTERACTIVE group SID (S-1-5-4) are admitted (interactive-user
   parity); disabled or deny-only entries do not count and token query failures
   fail closed. The pipe DACL still limits local access to
@@ -453,7 +453,7 @@ Related: [firewall and kill switch](FIREWALL.md) · [DNS](DNS.md) ·
   host allow-list excludes `service-stop`. Starting from the UI runs
   `pkexec --disable-internal-agent /usr/bin/systemctl start steadipie.service`
   with a fixed argv; the UI remains unprivileged and no shell is involved.
-- The site history file (M7.1) is one XChaCha20-Poly1305 secretstream
+- The site history file is one XChaCha20-Poly1305 secretstream
   message. Its key comes from the user's passphrase with Argon2id; the salt and
   cost parameters are stored in the file, the passphrase never is. A stolen
   copy of the file is useless without the passphrase, and only hostnames and
@@ -461,17 +461,15 @@ Related: [firewall and kill switch](FIREWALL.md) · [DNS](DNS.md) ·
   no key material exists in the daemon and the resolver enforces no site
   policy. What this does not cover: the passphrase travels hex-encoded over the
   local IPC socket (the daemon authenticates the peer uid against
-  `/etc/<slug>/users.conf` / `--users` at accept, before reading or parsing,
-  TD2; runtime dir 0755 and socket mode 0666 make the allow-list the sole
-  gate; per-uid pending slots and connection rate are capped) and the daemon holds
+  `/etc/<slug>/users.conf` / `--users` at accept, before reading or parsing;
+  runtime dir 0755 and socket mode 0666 make the allow-list the sole gate; per-uid pending slots and connection rate are capped) and the daemon holds
   the derived key in memory until it locks, so a privileged attacker on the
   host, or one who can read the daemon's memory, is outside its protection. A
   forgotten passphrase means the history cannot be recovered.
 
-- Site checks (M7.3) run in the daemon's resolver, not in the browser: every
-  forwarded query is reduced to its registrable domain (Public Suffix List,
-  M7.2) and, while the history is unlocked, refused with REFUSED when that
-  domain was last answered on a different public IP. That is what keeps one
+- Site checks run in the daemon's resolver, not in the browser: every
+  forwarded query is reduced to its registrable domain (Public Suffix List) and, while the history is unlocked,
+  refused with REFUSED when that domain was last answered on a different public IP. That is what keeps one
   site from seeing two identities, which is how accounts get linked and
   fraud checks get tripped. The daemon keeps only the newest blocked name in
   memory for the dialog and logs one line per newly blocked name. What this
@@ -481,7 +479,7 @@ Related: [firewall and kill switch](FIREWALL.md) · [DNS](DNS.md) ·
   working; and a user can always switch the checks off by locking the history.
   The blocked name is a real refusal, not a page the browser can inspect.
 
-- The three dialog actions (M7.4) all require the name the daemon most
+- The three dialog actions all require the name the daemon most
   recently blocked, so a client cannot use them to edit the store or the rule
   list for an arbitrary host. "Allow once" is memory-only and dies with the
   identity or the daemon, "Remember" overwrites one record with the current
@@ -495,11 +493,11 @@ Related: [firewall and kill switch](FIREWALL.md) · [DNS](DNS.md) ·
   blocked name stays in the plaintext rules file, so the block list is readable
   by anyone who can read that file.
 
-- Timezone changes (M8.1) go through `timedatectl` with an argument vector,
+- Timezone changes go through `timedatectl` with an argument vector,
   never a shell, and only to zone ids that are well-formed and exist under
   `/usr/share/zoneinfo`. The daemon captures the original zone at startup and
   refuses to change anything it cannot read, so a change is always undoable;
-  the clock itself and NTP are never touched. The toggle's IPC (M8.2) only
+  the clock itself and NTP are never touched. The toggle's IPC only
   ever applies validated ids, persists the original/applied pair in the
   settings file, reverts automatically on shutdown unless turned off,
   reverts on panic, and retries a leftover applied zone at the next start.
@@ -507,7 +505,7 @@ Related: [firewall and kill switch](FIREWALL.md) · [DNS](DNS.md) ·
   all, and a user who manually changes
   the zone while one is applied is overwritten by the next restore.
 
-- The per-app launcher (M9.1/M9.2) runs user commands with a profile's `TZ`
+- The per-app launcher runs user commands with a profile's `TZ`
   and locale in the environment and, when the daemon prepares it, inside the
   profile's cgroup v2 group, which nftables rules can then match
   (`socket cgroupv2`). It never uses a shell: the command is exec'd with an
@@ -522,9 +520,9 @@ Related: [firewall and kill switch](FIREWALL.md) · [DNS](DNS.md) ·
   grouping is best effort (preparation or migration failure warns and
   launches environment-only), and
   Tier 2 applies only to commands launched this way. The optional `--netns`
-  mode (M9.3) isolates the child in a loopback-only network namespace; it
+  mode isolates the child in a loopback-only network namespace; it
   grants no connectivity, to the host or anywhere else. The Apps screen
-  (M9.4) launches through the same launcher with an argument array and never
+ launches through the same launcher with an argument array and never
   a shell; the daemon validates that every stored app names an existing
   profile. What this does not cover: the stored command is whatever the
   local user typed (the screen runs as that user, so it grants nothing new),
@@ -532,7 +530,7 @@ Related: [firewall and kill switch](FIREWALL.md) · [DNS](DNS.md) ·
   restarting the UI or launching from the command line leaves apps running
   untracked on screen.
 
-- WebRTC handling policy (M10.2): the extension forces
+- WebRTC handling policy: the extension forces
   `webRTCIPHandlingPolicy` to `disable_non_proxied_udp` via the browser
   privacy API (with the `privacy`, `nativeMessaging`, per-host dNR and
   `<all_urls>` permissions described in `extension/README.md`), so pages see
@@ -542,10 +540,10 @@ Related: [firewall and kill switch](FIREWALL.md) · [DNS](DNS.md) ·
   and resettable outside the extension, another extension or enterprise
   policy can own it (the script then only warns), and the setting hides
   addresses at the browser layer -- whether candidates really are clean is
-  not measured yet: the leak self-test (M11.1/M11.2) reports the browser
+  not measured yet: the leak self-test reports the browser
   fact as SKIP, it is not assumed here.
 
-- Hardened browser launch (M10.5): `steadipie-run --browser …` starts
+- Hardened browser launch: `steadipie-run --browser …` starts
   Firefox/Chromium through the Tier 2 launcher with a dedicated per-profile
   browser directory (validated without following a final symlink, tightened
   to exact mode 0700 and kept pinned by fd) and preset prefs/flags
@@ -558,7 +556,7 @@ Related: [firewall and kill switch](FIREWALL.md) · [DNS](DNS.md) ·
   second instance on the same directory can corrupt the profile (the
   browsers' single-instance locking is the user's to respect).
 
-- Extension hostname reporting (M10.4): the content script reports each
+- Extension hostname reporting: the content script reports each
   main-frame hostname to the daemon (`site-visit`), which applies the
   resolver's site-memory judgement (locked/unknown-IP/exempt/allowed-once
   pass; new sites are remembered; a site remembered on another IP is
@@ -577,14 +575,14 @@ Related: [firewall and kill switch](FIREWALL.md) · [DNS](DNS.md) ·
   the hard halt when the resolver is in the path), subframe navigations
   are not reported, and a checked mismatch needs a known current IP.
 
-- Leak self-test (M11.1): `steadipiectl selftest` compares the daemon's own
+- Leak self-test: `steadipiectl selftest` compares the daemon's own
   view of the world (public IP and pinned expectation, global IPv6 addresses,
   local resolver and takeover state, system timezone, kill-switch state and
   installed rules, extension activity) and prints PASS/FAIL/WARN/SKIP with a
   fix step. It sends no test packets and reads only state the daemon already
   owns plus `/proc/net/if_inet6`; the browser-only facts (ICE candidates and
   `Accept-Language`) are SKIP, on the CLI and on the Leak test screen
-  (M11.2), because measuring them from inside the browser is still open. The
+, because measuring them from inside the browser is still open. The
   drill runs the real state machine against a throwaway mock
   firewall backend and never touches the real table, so it is safe with a
   live VPN. What it does not cover: that the host kernel accepted a real
@@ -592,7 +590,7 @@ Related: [firewall and kill switch](FIREWALL.md) · [DNS](DNS.md) ·
   reports), routing of IPv6 through a tunnel, and any packet actually
   leaving the machine.
 
-- Browser panel/mode (M10.7): the daemon persists a browser protection
+- Browser panel/mode: the daemon persists a browser protection
   mode (`browser_mode` in the settings file) and memory-only extension
   activity counters (last-seen, contexts, visits — the native host is
   the extension's only path, so its traffic is extension activity by
@@ -611,7 +609,7 @@ Related: [firewall and kill switch](FIREWALL.md) · [DNS](DNS.md) ·
   once in both callback and promise API styles. Counters reset on daemon
   restart; they are liveness evidence, not a log.
 
-- VPN reconnect command (M11.3): the owner may store one command (up to 8
+- VPN reconnect command: the owner may store one command (up to 8
   arguments, one per line) that the daemon runs without a shell when the
   kill switch newly blocks, at most once a minute and killed after 15
   seconds. While blocked, the firewall still only allows loopback and the
@@ -622,7 +620,7 @@ Related: [firewall and kill switch](FIREWALL.md) · [DNS](DNS.md) ·
   VPN accepts them are the owner's responsibility, and a command that
   needs a terminal or interactive input will fail.
 
-- IP reputation check (M11.4): optional, off by default. The owner enables
+- IP reputation check: optional, off by default. The owner enables
   it and lists up to four `https://` URL templates containing `{ip}`
   (suggested defaults fill in IPFighter and Scamalytics lookup pages; the
   list is editable). When on, the daemon sends only the current public IP
@@ -635,7 +633,7 @@ Related: [firewall and kill switch](FIREWALL.md) · [DNS](DNS.md) ·
   does not cover: each listed service learns the IP, sources disagree and
   can be wrong, and a site redesign silently turns that source unknown.
 
-- Global panic hotkey (M11.5): an optional X11 helper (`steadipie-hotkey`,
+- Global panic hotkey: an optional X11 helper (`steadipie-hotkey`,
   off until started from Settings) grabs Super+Shift+P on the root window
   and sends the daemon the ordinary panic command over IPC — same trust as
   the UI button, no new daemon surface. It runs as the user's own session,
@@ -645,14 +643,14 @@ Related: [firewall and kill switch](FIREWALL.md) · [DNS](DNS.md) ·
   (the documented path there is a desktop shortcut bound to `steadipiectl
   panic`, see `docs/HOTKEY.md`).
 
-- Windows desktop application (M12.1, full port WP12–WP17): `steadipie-win.exe`
+- Windows desktop application: `steadipie-win.exe`
   is the shared full CUI application over the named-pipe service. It never
   runs privileged itself; it talks to the service (`-win-svc`) only and shows
   a red unreachable state when the service is down. The Windows daemon,
   firewall, DNS, history, browser host and desktop helpers behind it are
   described in the Windows entries below and in `docs/WINDOWS.md`; real-VM
   behavior still needs verification.
-- Windows WFP backend (M12.2, WP9b): `steadipie-win-fw.exe` and the
+- Windows WFP backend: `steadipie-win-fw.exe` and the
   service policy path own one persistent WFP provider/sublayer and
   deterministic filter keys. The persistent fail-closed base contains
   block-all at ALE connect/accept for v4/v6, loopback, pinned endpoints, DNS
@@ -667,15 +665,15 @@ Related: [firewall and kill switch](FIREWALL.md) · [DNS](DNS.md) ·
   puts the override above app rules and exception/LAN permits above it).
   Policy/app/clear operations are serialized with a cross-session named mutex
   and one transaction so concurrent disarm/apply cannot leave a half-applied
-  filter set. WP11b-2 wires Windows local-disarm marker parity: `steadipie-win-fw.exe
-  disarm` writes a private marker in ProgramData before clearing, and the
+  filter set. Windows local-disarm marker parity works as follows:
+  `steadipie-win-fw.exe disarm` writes a private marker in ProgramData before clearing, and the
   daemon verifies/honors it before requests and state transitions, clearing
   concurrently applied tables and disabling the kill switch, with marker
   retention on clear failure and stale-marker discard at startup. What this
   does not cover: WFP live truth and filter semantics require the real
-  elevated Windows VM acceptance (WP17/WP18) and have not been run against a
+  elevated Windows VM acceptance and have not been run against a
   live BFE here.
-- Windows per-app rules (M12.4, WP9b): `block-app`/`allow-app` match the ALE
+- Windows per-app rules: `block-app`/`allow-app` match the ALE
   app-id of one executable on the outbound connect layers. They coexist with
   the kill-switch policy in a reserved key range and weight band rather than
   replacing it: `allow-app` is runtime-only and IPv4-only (Linux `direct`
@@ -687,7 +685,7 @@ Related: [firewall and kill switch](FIREWALL.md) · [DNS](DNS.md) ·
   were taken from the Windows SDK headers (the MinGW headers omit them) and,
   like all WFP calls here, were cross-compiled only, not run against a live
   BFE.
-- Windows local DNS resolver (WP10a): the daemon forwarder binds UDP and TCP
+- Windows local DNS resolver: the daemon forwarder binds UDP and TCP
   on the configured loopback/listen address (conflicts return `MW_ERR_INUSE`),
   applies the same standard-query validation, resolver/site policy and
   bounded upstream deadlines as Linux, retries TC-bit UDP replies over TCP,
@@ -695,10 +693,10 @@ Related: [firewall and kill switch](FIREWALL.md) · [DNS](DNS.md) ·
   Its DoT hostname bootstrap queries Windows adapter DNS servers directly over
   TCP with a bounded deadline (skipping loopback/unspecified servers so it
   cannot recurse into itself). What this does not cover: native Windows
-  system DNS takeover/restore and journaling are WP10b, DoT bootstrap through
+  system DNS takeover/restore and journaling are covered by the DNS takeover layer, DoT bootstrap through
   a system resolver that points at this listener can fail, and live Windows
   behavior awaits VM acceptance.
-- Windows per-interface DNS takeover (WP10b): `mw_win_dns_takeover_*` uses the
+- Windows per-interface DNS takeover: `mw_win_dns_takeover_*` uses the
   Windows 10 19041+ `GetInterfaceDnsSettings`/`SetInterfaceDnsSettings` APIs to
   capture IPv4/IPv6 adapter and profile DNS settings for active non-loopback
   interfaces, writes a bounded checksummed journal atomically under the
@@ -715,7 +713,7 @@ Related: [firewall and kill switch](FIREWALL.md) · [DNS](DNS.md) ·
   Truth reads through a read-only verified directory handle and compares live
   static and effective adapter DNS servers to the journal, counting unmanaged/
   mismatching interfaces as leaks; the non-elevated UI receives this result
-  through service IPC once WP11b/WP12 adds it. DLLs are loaded with System32-only search.
+  through service IPC. DLLs are loaded with System32-only search.
   What
   this does not cover: it does not intercept DNS-over-HTTPS on port 443 or
   arbitrary encrypted DNS, adapters that stay hidden from Windows APIs, or a
@@ -723,19 +721,19 @@ Related: [firewall and kill switch](FIREWALL.md) · [DNS](DNS.md) ·
   a takeover applied to only one address family still exposes the other
   family's servers to truth as a leak; live `Get/SetInterfaceDnsSettings`,
   elevation, network-event timing and real adapter restoration await the
-  elevated Windows VM acceptance (WP11b/WP17).
-- Windows daemon protection/state (WP11a): the service loads its private
+  elevated Windows VM acceptance.
+- Windows daemon protection/state: the service loads its private
   ProgramData `settings.conf` atomically and an optional `users.conf` SID
   allowlist (invalid/unreadable allowlist fails startup; without the file,
   mutating commands fall back to an Administrator-group peer, while
   read-only queries and panic remain available to authenticated interactive
   users). Every connection is rate-limited per SID. IPC handlers validate all
-  JSON fields before changing state, apply the WP9b WFP policy through
+  JSON fields before changing state, apply the WFP policy through
   `mw_ksctl`, and persist settings before reporting success. Failed handlers
   restore in-memory and persisted settings and retry a failed rollback write
   from the tick loop; empty/corrupt `settings.conf` forces the kill switch
   fail-closed, while a clean startup otherwise arms only with `arm_at_startup`
-  or adopted surviving rules (TD4) and does not re-arm just because the
+  or adopted surviving rules and does not re-arm just because the
   persisted live enabled bit was on. IP lookups run
   in a bounded worker thread so a slow endpoint cannot stall status/panic;
   network monitor events schedule checks and DNS reapply. DNS listener swaps
@@ -745,25 +743,23 @@ Related: [firewall and kill switch](FIREWALL.md) · [DNS](DNS.md) ·
   module and shared IPC service loop are Wine-tested with fake backend
   operations; the `svc_main` SCM wrapper, real WFP/BFE interaction, real
   endpoint fetches, real DNS sockets and real timezone registry writes are
-  not exercised under Wine and await elevated VM acceptance in WP11b/WP17;
-  local-disarm marker/auto-reapply coordination is implemented in WP11b-2
-  (verified marker write/read, clear/disables/remove, clear-failure retry,
-  stale-marker startup discard); profiles/rules/apps/appearance IPC is
-  segmented in WP11b-1 (validated, persisted atomically in the private data
-  dir, with resolver rules synced to the forwarder; WP15 maps Windows
-  executable-path rules to WFP app-id filters and clears/replaces the app key
-  range in the same WFP transaction, with live truth reconstructed from
-  filter descriptions and checked app-id blobs; real WFP app-id behavior is
-  still VM-only); WP11b-2 also adds event log/export and unsafe-period
-  tracking; WP11b-3 adds encrypted site history, mismatch/action IPC and
-  resolver history hooks (locked until unlocked/created, passphrases hex-only
-  and wiped, hostnames only); browser context/status is implemented in
-  WP11b-4; geo/reputation is implemented in WP11b-5; leak self-test and
-  Windows diagnostics are implemented in WP11b-6; an Administrator fallback
-  while `users.conf` is absent is broader than a strict per-user allowlist,
-  though the WP17 installer now writes `users.conf` for the installing user
-  (other users need their SID added explicitly).
-- Windows CUI application (WP12): the full shared UI runs over the Windows
+  not exercised under Wine and await elevated VM acceptance;
+  local-disarm marker/auto-reapply coordination (verified marker write/read,
+  clear/disables/remove, clear-failure retry, stale-marker startup discard),
+  profiles/rules/apps/appearance IPC (validated and persisted atomically in
+  the private data dir, with resolver rules synced to the forwarder),
+  event log/export and unsafe-period tracking, encrypted site history with
+  mismatch/action IPC and resolver history hooks (locked until
+  unlocked/created, passphrases hex-only and wiped, hostnames only), browser
+  context/status, geo/reputation, leak self-test and Windows diagnostics are
+  all implemented. Windows executable-path rules map to WFP app-id filters
+  and clear/replace the app key range in the same WFP transaction, with live
+  truth reconstructed from filter descriptions and checked app-id blobs; real
+  WFP app-id behavior is still VM-only. An Administrator fallback while
+  `users.conf` is absent is broader than a strict per-user allowlist, though
+  the installer now writes `users.conf` for the installing user (other users
+  need their SID added explicitly).
+- Windows CUI application: the full shared UI runs over the Windows
   named pipe. Off-frame daemon actions use Win32 worker threads with
   thread-local error/cycle state instead of forked address-space isolation;
   replies and worker arguments are copied back through synchronized slots and
@@ -775,17 +771,17 @@ Related: [firewall and kill switch](FIREWALL.md) · [DNS](DNS.md) ·
   What this does not cover: Wine renders every demo screen headlessly and
   tests worker threads/process helpers/export paths, but real Windows UI
   behavior, UAC prompt flow, tray/single-instance/autostart interaction with
-  Explorer (WP13 implements the mechanics), real browser discovery and WFP
-  app-id enforcement (WP15 logic is Wine-tested), real Windows hotkey delivery
-  and conflict reporting (WP16 logic is Wine-tested), and installer/signing
-  (WP17) require real-VM checks (scripts/packaging are statically tested). WP13
-  adds a per-session named mutex and
+  Explorer, real browser discovery and WFP
+  app-id enforcement, real Windows hotkey delivery
+  and conflict reporting, and installer/signing
+ require real-VM checks (scripts/packaging are statically tested). The desktop
+  layer adds a per-session named mutex and
   activation event (`Local\<slug>-ui-*`), a native tray icon with
   `TaskbarCreated` recovery, HKCU Run autostart (`<slug>` value with quoted
   exe path + `--minimized`), AppUserModelID and icon/version resources; the
   service-start helper's elevated child is trusted only by its sibling path
   resolution and fixed command line.
-- Windows native messaging host (WP14): the same validating stdio relay runs
+- Windows native messaging host: the same validating stdio relay runs
   as `steadipie-win-native-host.exe` with binary `_setmode`/`_read`/`_write`
   framing and the same six-command allow-list; it still forwards only
   validated frames to the named pipe. Per-user registration writes manifests
@@ -794,9 +790,9 @@ Related: [firewall and kill switch](FIREWALL.md) · [DNS](DNS.md) ·
   only uses the current executable's path in the manifest. What this does not
   cover: real browser launch/registration was not exercised live on Windows
   here (Wine tests use a fake named-pipe daemon); registry keys are per-user
-  HKCU; the WP17 installer registers the installing user, and other users run
+  HKCU; the installer registers the installing user, and other users run
   `--register` themselves.
-- Windows Tier-2 launcher and hardened browser (WP15): `steadipie-win-run.exe`
+- Windows Tier-2 launcher and hardened browser: `steadipie-win-run.exe`
   never uses a shell; it forwards an argv array to `CreateProcessW` with
   Windows quoting, passes a UTF-16 sorted environment block, and places the
   child in a kill-on-close Job Object. Profile timezone/locale come from the
@@ -815,7 +811,7 @@ Related: [firewall and kill switch](FIREWALL.md) · [DNS](DNS.md) ·
   behavior, and UAC/Job Object interactions on the target OS were not run
   natively; Wine covers launcher exit codes/quoting/environment, fake browser
   argv/prefs/private dirs, rule parsing and the mock WFP policy path.
-- Windows packaging and installer (WP17): `packaging/windows/build_package.py`
+- Windows packaging and installer: `packaging/windows/build_package.py`
   packages only the six production executables, their resolved MSYS2 runtime
   DLLs, the generated extension bundles, docs and license files, and checks
   their SHA-256 manifest; it never runs the Windows binaries. The elevated
@@ -848,7 +844,7 @@ Related: [firewall and kill switch](FIREWALL.md) · [DNS](DNS.md) ·
   different admin account belongs to that account (other users run
   `--register`/`--unregister` themselves), and public release artifacts need
   Authenticode signing before upload.
-- Windows CI, release metadata and site (WP18, 0.4.0): `.github/workflows/ci.yml`
+- Windows CI, release metadata and site: `.github/workflows/ci.yml`
   adds a native MSYS2 MinGW-w64 Release job and a Linux MinGW cross-build/Wine
   job whose dependencies come from `scripts/fetch_windows_cross_deps.py`.
   `.github/workflows/release-windows.yml` builds the Release ZIP, runs package
@@ -861,7 +857,7 @@ Related: [firewall and kill switch](FIREWALL.md) · [DNS](DNS.md) ·
   environment, the Windows artifact is unsigned, and real elevated VM
   acceptance of WFP/DNS/service/installer/desktop paths remains required
   before publishing a release asset.
-- Windows global panic hotkey (WP16): `steadipie-win-hotkey.exe` runs as the
+- Windows global panic hotkey: `steadipie-win-hotkey.exe` runs as the
   normal user in an interactive desktop session and registers one combo via
   `RegisterHotKey(NULL, ..., MOD_NOREPEAT, ...)`; it has no window or shell,
   and on `WM_HOTKEY` sends only the fixed panic JSON request (id 38) over the
@@ -874,7 +870,7 @@ Related: [firewall and kill switch](FIREWALL.md) · [DNS](DNS.md) ·
   tests parser, message loop, conflict and fake service request); the helper
   is not autostarted and a conflict is only visible in helper stderr (start it
   manually from a terminal to see the reason).
-- Windows IPC, timezone and service (M12.3): the named pipe uses a protected
+- Windows IPC, timezone and service: the named pipe uses a protected
   DACL (System/Administrators full control, interactive users read/write),
   rejects remote clients and is first-instance only, so another process
   cannot squat the pipe name; framing, body cap and JSON validation are the
@@ -889,21 +885,20 @@ Related: [firewall and kill switch](FIREWALL.md) · [DNS](DNS.md) ·
   a real Windows machine (MinGW compile + Wine pipe/timezone tests only),
   and interactive-user access to the pipe means any local interactive
   process can ask for a timezone change; unlike the Linux daemon there is no
-  per-uid IPC allow-list on Windows yet (BUG-108), so the pipe DACL is the
+  per-uid IPC allow-list on Windows yet, so the pipe DACL is the
   current boundary, not a boundary against malware already running as the
   user.
-- Security review pass (M13.1, historical note): no forbidden functions
+- Security review pass (historical note): no forbidden functions
   (`gets`, `strcpy`, `strcat`, `sprintf`, `system`, `popen`) in `src/`;
   randomness is libsodium `randombytes_buf`; the libFuzzer harnesses ran clean
   for 60 s each (IPC framing ~1.22M executions, JSON parser ~7.06M, no
   crashes); a Clang-only `-Werror` build break in the netlink reader was found
-  and fixed by that run. The final product rename to SteadiPie followed in
-  M13.3; the only old-name references are the intentional cleanup guide and
+  and fixed by that run. The final product rename to SteadiPie followed; the only old-name references are the intentional cleanup guide and
   historical records. Every Windows-only path (WFP apply, SCM service
   lifecycle, live timezone setting, pipe DACL against real tokens) remains
   cross-compiled and Wine-tested only, not verified on a real Windows machine.
 
-- Fingerprint consistency (M10.6): the daemon derives a deterministic
+- Fingerprint consistency: the daemon derives a deterministic
   per-profile seed (profile name hash); the extension derives stable
   canvas/audio perturbation, screen properties, same-family UA version
   pinning, and a per-host `Accept-Language` header rule from it (installed
@@ -916,7 +911,7 @@ Related: [firewall and kill switch](FIREWALL.md) · [DNS](DNS.md) ·
   detectable by fingerprinting
   that looks for overrides. Stability, not stealth.
 
-- Browser overrides (M10.3): the extension fetches a per-host context
+- Browser overrides: the extension fetches a per-host context
   from the daemon (`browser-context`: rule-matched or identity-matched
   profile, resolved timezone, locale, jittered city coordinates) through
   the native host and injects overrides into the page (geolocation,
@@ -930,9 +925,9 @@ Related: [firewall and kill switch](FIREWALL.md) · [DNS](DNS.md) ·
   `Accept-Language` is aligned separately by the per-host rule above (with
   the Brave public-host caveat); advanced fingerprinting can still detect
   script-level overrides, so this aligns common signals and does not promise
-  invisibility (see F17).
+  invisibility.
 
-- The native messaging host (M10.1) is the browser extension's only bridge
+- The native messaging host is the browser extension's only bridge
   to the daemon. It validates framing and JSON shape, accepts only the
   six browser commands the extension sends (`browser-context`,
   `site-visit`, `site-action`, `browser-status`, the read-only
@@ -940,7 +935,7 @@ Related: [firewall and kill switch](FIREWALL.md) · [DNS](DNS.md) ·
   else is refused host-side),
   forwards to the daemon byte for byte, and checks the reply
   id; the daemon re-validates everything and authenticates the peer uid
-  (TD2), so the host adds no privilege beyond the IPC any authorized
+, so the host adds no privilege beyond the IPC any authorized
   local client already has. The poll returns only the same newest-mismatch
   fields the extension already receives from a blocked visit, plus how that
   mismatch was resolved, and cannot change state. `browser-status` also
@@ -950,8 +945,8 @@ Related: [firewall and kill switch](FIREWALL.md) · [DNS](DNS.md) ·
   write path. Oversized frames exit
   the host (fail closed). What this does not cover: it is
   request/response only (no daemon push events forwarded yet). The browser
-  extension (M10.2+) is its only client, and the
-  Tools -> Browser panel (M10.7) exposes extension activity, mode choice and
+  extension is its only client, and the
+  Tools -> Browser panel exposes extension activity, mode choice and
   hardened-launch controls.
 
 ## Update policy

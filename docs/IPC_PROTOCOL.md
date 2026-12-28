@@ -1,4 +1,4 @@
-# IPC protocol contract (D1)
+# IPC protocol contract
 
 `include/mw/ipc_proto.h` is the single source of truth for the daemon's
 IPC contract:
@@ -68,7 +68,7 @@ instead of showing a generic unreachable-daemon message. A daemon that predates
 mismatch. `MW_IPC_FRAME_VERSION` is separate and fixed, so peers on different
 contract versions can still exchange the `hello` reply.
 
-## Settings override visibility (D4)
+## Settings override visibility
 
 `status` includes `flag_overrides`: a comma-separated list of CLI flags
 currently overriding persisted settings at startup (for example

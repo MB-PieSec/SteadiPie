@@ -1,4 +1,4 @@
-# IP reputation check (F19, M11.4)
+# IP reputation check
 
 Off by default. When you turn it on, SteadiPie asks the reputation
 services **you list** whether your current public IP is flagged, and warns

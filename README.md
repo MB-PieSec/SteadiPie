@@ -142,7 +142,7 @@ The package's post-install hook (Debian `postinst`, RPM `%post`, Arch
 pkexec; if neither is usable it prints the exact commands) to
 `/etc/steadipie/users.conf` as a root-owned, non-group/world-writable file.
 Then it reloads systemd, enables the service and starts it. The daemon starts
-**disarmed** by default (TD4): a fresh install loads no firewall rules and does
+**disarmed** by default: a fresh install loads no firewall rules and does
 not exit for missing configuration.
 
 - The IPC socket is reachable by local users; every connection is checked
@@ -370,7 +370,7 @@ TMJs82odBN8PUcpx7NoDeMEmvRxgjH11TB
 0x185d943F4E9964038F656578412710212b8b4B29
 ```
 
-[View this address on BscScan](https://bscscan.com/address/0x185d943F4E9964038F656578412710212b8b4B29)
+[View this address on BscScan]
 
 Only send each asset on the network shown above: TRX/TRC-20 on **TRON
 Mainnet**, and BNB/BEP-20 on **BNB Smart Chain**. Do not send TRON assets to
@@ -432,7 +432,7 @@ steadipiectl tz-restore      # restore the original system timezone
 New here? Start with [What it does](#what-it-does) and the [install checklist](docs/INSTALL_TEST.md).
 Core concepts are linked where they appear: [public IP](docs/IP_ENDPOINTS.md), [kill switch](docs/FIREWALL.md),
 [DNS takeover](docs/DNS.md), [profiles and rules](docs/SETTINGS_MATRIX.md), [Tier 2 launcher](docs/LAUNCHER.md),
-[Tier 3 browser protection](docs/BROWSER.md), [site memory](docs/DNS.md#site-memory-and-mismatch-halting-m73) and the
+[Tier 3 browser protection](docs/BROWSER.md), [site memory](docs/DNS.md#site-memory-and-mismatch-halting) and the
 [leak self-test](docs/LEAKCHECK.md). External references used below: [nftables wiki](https://wiki.nftables.org/wiki-nftables/index.php/Main_Page),
 [systemd-resolved](https://www.freedesktop.org/software/systemd/man/latest/systemd-resolved.service.html),
 [MDN WebRTC](https://developer.mozilla.org/en-US/docs/Web/API/WebRTC_API),

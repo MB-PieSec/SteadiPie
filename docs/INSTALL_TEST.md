@@ -1,6 +1,6 @@
-# Install and acceptance test checklist (D7/D10)
+# Install and acceptance test checklist
 
-Prepared by D7 for the owner's clean-VM run (D10). Use a disposable VM or
+Use a disposable VM or
 snapshot; these steps install and start the service, which changes firewall,
 DNS/timezone and systemd state.
 
@@ -41,7 +41,7 @@ Check that `Depends:` includes the linked libraries plus `nftables` and
 archive scripts `postinst`/`prerm`/`postrm` are executable, and `conffiles`
 lists `/etc/steadipie/users.conf.example`, `/etc/logrotate.d/steadipie`, and
 the Chrome/Chromium native manifests. The `packaging` test also checks release
-package hygiene (E5): installed binaries are stripped, only the six production
+package hygiene: installed binaries are stripped, only the six production
 ELF binaries are packaged, and Release binaries contain no demo/debug hooks,
 developer paths, or secret patterns. The `screenshots` check verifies the
 committed UI screenshot manifest; the maintainer-script and settings/config
@@ -65,10 +65,10 @@ and rules untouched), and state kept on removal; Debian purge deletes state
 (including generated users.conf, daemon.conf and stale users.conf temp files)
 while RPM/Arch removal keeps state/logs/config.
 
-The package-build and metadata commands above were run during F1 documentation
-sync (and by the E5 packaging checks); the install/remove/purge commands below
-still require the owner-run clean VM/snapshot (D10), because they modify the
-host firewall, DNS/timezone and systemd state.
+The package-build and metadata commands above are covered by the packaging
+checks; the install/remove/purge commands below still require the owner-run
+clean VM/snapshot, because they modify the host firewall, DNS/timezone and
+systemd state.
 
 ## RPM package build (Fedora/RHEL/openSUSE)
 
@@ -182,7 +182,7 @@ steadipiectl status
 - Actual RPM and Arch package installs/removals/upgrades still need a
   disposable Fedora/RHEL and Arch VM run; they were not installed here.
 
-## Clean-VM acceptance checklist (D10)
+## Clean-VM acceptance checklist
 
 Record the exact command output and any deviation.
 
@@ -205,7 +205,7 @@ Record the exact command output and any deviation.
 4. Set Settings -> Kill switch expected IP and pins, then test Arm/Pause/
    Resume/Panic/Disarm. With the tunnel up, drop/restore the tunnel or change
    the exit IP: the Dashboard follows every step, and `nft list ruleset`
-   agrees with the UI status (D5 truth check). Confirm `steadipiectl disarm`
+   agrees with the UI status (truth check). Confirm `steadipiectl disarm`
    works locally even with the daemon stopped.
 5. Settings -> DNS: enable the local forwarder/takeover, run the leak test;
    disable it and confirm `/etc/resolv.conf` and NetworkManager state are
@@ -232,7 +232,7 @@ Record the exact command output and any deviation.
 10. Egress audit during the run: only configured endpoints (plus OS DNS as
     configured) are contacted; no telemetry/update traffic.
 
-## Hardening directive compatibility (D7)
+## Hardening directive compatibility
 
 Each effective unit directive was checked statically against the daemon's
 code paths and packaged tests (`packaging` asserts the lines and that unsafe
@@ -241,7 +241,7 @@ ones are absent). Runtime sandbox behaviour is confirmed in the VM checklist
 
 | Directive | Set? | Why safe / verification |
 |---|---|---|
-| `ProtectSystem=yes` | yes | `/usr` read-only; `/etc` stays writable for `resolv.conf`, its backup sibling and the NetworkManager drop-in. `ProtectSystem=full` also mounts `/etc` read-only on systemd and broke DNS takeover (D10 finding, supersedes BUG-074/112). |
+| `ProtectSystem=yes` | yes | `/usr` read-only; `/etc` stays writable for `resolv.conf`, its backup sibling and the NetworkManager drop-in. `ProtectSystem=full` also mounts `/etc` read-only on systemd and broke DNS takeover. |
 | `ProtectSystem=strict` | skipped | Would make `/etc` read-only and break DNS takeover/restore and timezone-adjacent config writes. |
 | `ProtectHome=yes` | yes | Daemon state lives in `/var/lib`, `/etc`, `/run`, `/var/log`; no user home access needed. |
 | `PrivateTmp=yes` | yes | nft atomic temp ruleset uses the private `/tmp`; no shared temp paths are required. |

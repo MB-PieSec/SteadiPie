@@ -1,4 +1,4 @@
-# Privilege model (E4)
+# Privilege model
 
 The daemon is the only privileged process. This file records the capability
 ledger, what is dropped, and what would need a separate helper if the daemon
@@ -57,7 +57,7 @@ service architecture.
 
 The following cannot be made safe with the narrow daemon capability set and
 would each need a small privileged helper or system D-Bus/Polkit policy. They
-are listed here for owner decision; no helper was added in E4:
+are listed here for owner decision; no helper is added:
 
 - **DNS takeover files and resolver commands:** writing/restoring
   `/etc/resolv.conf` plus its backup and the NetworkManager drop-in, and

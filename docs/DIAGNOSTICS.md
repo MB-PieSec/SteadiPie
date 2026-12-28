@@ -1,10 +1,10 @@
-# Diagnostics (D9)
+# Diagnostics
 
 `steadipiectl doctor` and the UI **Health** page run the same installation
 checks from `src/common/diagnostics.c`:
 
 1. Service active (daemon socket accepts a connection)
-2. Socket permissions (socket is a socket at mode 0666 per BUG-109; runtime dir stays 0755)
+2. Socket permissions (socket is a socket at mode 0666; runtime dir stays 0755)
 3. Allow-list (`users.conf` exists, is safe, lists the current uid or root;
    parsed with the same grammar as the daemon, including trailing comments,
    CRLF, duplicate rejection, 128-byte line cap and 256-uid cap)

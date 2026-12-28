@@ -6,11 +6,11 @@ Three ways to run a browser under a profile; they combine:
 steadipie-run [--browser firefox|chromium] [--browser-root PATH] <profile> -- [extra browser args...]
 ```
 
-| Mode | What it does | Task |
-|---|---|---|
-| Extension | [WebRTC](https://developer.mozilla.org/en-US/docs/Web/API/WebRTC_API) policy, [geolocation](https://developer.mozilla.org/en-US/docs/Web/API/Geolocation_API)/timezone/locale overrides, hostname reporting + interstitial, via the [native host](NATIVE_HOST.md) | M10.1–M10.4 |
-| Hardened profile | Dedicated per-profile browser directory with preset prefs/flags, launched through the [Tier 2 launcher](LAUNCHER.md) (profile `TZ`/`LANG`, cgroup group, optional netns) | M10.5 |
-| Both | Hardened launch with the extension loaded in that profile | your choice |
+| Mode | What it does |
+|---|---|
+| Extension | [WebRTC](https://developer.mozilla.org/en-US/docs/Web/API/WebRTC_API) policy, [geolocation](https://developer.mozilla.org/en-US/docs/Web/API/Geolocation_API)/timezone/locale overrides, hostname reporting + interstitial, via the [native host](NATIVE_HOST.md) |
+| Hardened profile | Dedicated per-profile browser directory with preset prefs/flags, launched through the [Tier 2 launcher](LAUNCHER.md) (profile `TZ`/`LANG`, cgroup group, optional netns) |
+| Both | Hardened launch with the extension loaded in that profile |
 
 The extension's toolbar popup (`popup.html`) has three read-only tabs. Main
 shows the daemon state, browser protection mode, live WebRTC policy state and
@@ -23,7 +23,7 @@ uses the extended `browser-status` reply plus the read-only `rules` command;
 the toolbar badge stays quiet while active and shows `OFF` or `!` when
 protection is off or the daemon is unreachable.
 
-## Hardened profile launch (M10.5)
+## Hardened profile launch
 
 ```
 steadipie-run --browser firefox berlin
@@ -55,7 +55,7 @@ steadipie-run --browser chromium berlin -- --new-window https://example.com
 - **`privacy.resistFingerprinting` forces UTC** in Firefox. Enabling it
   would defeat timezone alignment, so the hardened launch never sets it.
   If you enable it by hand, expect the extension's timezone override and
-  the browser's own clock to fight; the leak self-test (M11.1) will flag
+  the browser's own clock to fight; the leak self-test will flag
   the mismatch.
 - Extension overrides and hardened prefs are complementary, not
   redundant: prefs cover startup/behaviour settings, the extension
@@ -66,7 +66,7 @@ steadipie-run --browser chromium berlin -- --new-window https://example.com
   by design. Use one window per profile, or the browser's new-window
   flags.
 
-## Fingerprint consistency (M10.6)
+## Fingerprint consistency
 
 The extension derives a stable presentation from the daemon's
 per-profile seed (deterministic from the profile name): canvas/audio
@@ -77,17 +77,17 @@ These are script-level overrides — detectable by fingerprinting that
 looks for them, and the HTTP `User-Agent` header is not rewritten.
 Documented honestly in `extension/README.md`; no invisibility promised.
 
-## Known issue (open, partially re-tested C8): Brave public-host `Accept-Language`
+## Known issue: Brave public-host `Accept-Language`
 
-**Status: open for now — automated C8 retest did not reproduce it.**
-Filed 2026-12-15 during M10.6 live testing.
+**Status: open — the automated retest did not reproduce it.**
+Filed 2026-12-15 during live testing.
 
-C8 retest (2026-12-22, `tests/live/run_c8_live.sh`): headless Brave
+Automated retest (2026-12-22, `tests/live/run_c8_live.sh`): headless Brave
 159.1.101.63, extension loaded via `Extensions.loadUnpacked`, public host
 `example.com` host-resolver-mapped to the local HTTP echo server, same
 `modifyHeaders` rule/profile locale (`fr-FR`) — the request arrived with
 `Accept-Language: fr-FR,fr;q=0.9,en;q=0.8` (NOT-REPRODUCING). The owner's
-GUI Brave profile and a real HTTPS public site were not re-run in C8, so
+GUI Brave profile and a real HTTPS public site were not re-run, so
 the issue stays open until that check.
 
 Observed behaviour, all with the same extension and rule
@@ -131,8 +131,8 @@ aligned; the HTTP header on Brave public sites may carry the real
 - A dedicated profile directory accumulates its own history/cookies per
   profile — that is the point (identity separation), and also means
   "wipe this identity" = delete that directory.
-- The in-app browser-protection panel (status, mode choice, one-click
-  hardened launch) shipped in M10.7 (Tools → Browser): it shows
+- The in-app browser-protection panel (Tools → Browser) provides status, mode
+  choice and one-click hardened launch: it shows
   extension activity counters from the daemon, a persisted protection
   mode (off / extension / hardened / both — `off` also stops site
   reporting and the WebRTC policy; `hardened` suppresses extension
@@ -143,7 +143,7 @@ aligned; the HTTP header on Brave public sites may carry the real
   hardened launch controls.
 
 
-## Windows hardened launch (WP15)
+## Windows hardened launch
 
 `steadipie-win-run.exe --browser firefox|chromium <profile> [-- <args...>]`
 provides the Windows equivalent of the hardened profile launch:

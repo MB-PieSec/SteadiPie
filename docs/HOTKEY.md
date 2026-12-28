@@ -1,4 +1,4 @@
-# Global panic shortcut (F21, M11.5)
+# Global panic shortcut
 
 **Super+Shift+P** anywhere (even when SteadiPie is not focused) does the
 same thing as the Panic button: blocks all traffic immediately and reverts
@@ -60,7 +60,7 @@ It prints `panic sent: all traffic blocked until you resume` on success.
   the Panic button; otherwise the daemon refuses and the helper says so.
 
 
-## Windows helper (`steadipie-win-hotkey.exe`, WP16)
+## Windows helper (`steadipie-win-hotkey.exe`)
 
 The Windows build uses **Ctrl+Alt+P** as the default global panic shortcut
 (the Settings screen shows and starts this combo). The helper is

@@ -1,4 +1,4 @@
-# Durability (C10)
+# Durability
 
 What survives a crash, full disk, read-only state directory, corrupt/truncated
 files, a newer-format file, and a wall-clock or timezone change mid-run.
@@ -47,7 +47,7 @@ unterminated newest line.
   logs the load errors, stays responsive, and refuses to unlock the damaged
   history. With corrupt/empty `settings.conf` and no `--expect-ip`, it starts
   fail-closed in INIT with an empty expected IP and warns in the log until an
-  expected IP is supplied (BUG-152 fix). Saving settings in that state writes
+  expected IP is supplied. Saving settings in that state writes
   an empty `ks_expected`; a restart still comes up fail-closed rather than
   exiting, and Resume is refused while expected is empty.
 - **Newer-format files**: profiles/rules/apps require exactly their known
@@ -75,11 +75,11 @@ unterminated newest line.
 
 - An **existing** corrupt/unreadable/empty `settings.conf` with no
   `--expect-ip` now starts fail-closed in INIT with blocking rules and an empty
-  expected IP (BUG-152). A **missing** settings file and no `--expect-ip`
-  starts disarmed in the packaged service (TD4); the explicit CLI
+  expected IP. A **missing** settings file and no `--expect-ip`
+  starts disarmed in the packaged service; the explicit CLI
   `--kill-switch` without `--expect-ip` still exits with
   `--kill-switch needs --expect-ip`. An existing corrupt config also starts
-  fail-closed without `--kill-switch` (D7).
+  fail-closed without `--kill-switch`.
 - Stale `.tmp.<nonce>` files left by `SIGKILL` are ignored but not swept.
   Atomic temp names are random without a PID, so automatic sweeping would risk
   deleting a concurrent writer's temp file.

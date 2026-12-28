@@ -1,4 +1,4 @@
-# UI connection lifecycle (D2)
+# UI connection lifecycle
 
 The UI is a thin client of the daemon. Every IPC call opens one connection,
 sends one request and closes it; there is no long-lived connection state in
@@ -105,7 +105,7 @@ The tray menu item is **Quit desktop app**; quitting leaves the daemon running
 so the kill switch does not depend on the UI. Settings → Appearance explains
 this, and the Dashboard card is the explicit place to stop or start the service.
 
-## First-run screen (D7)
+## First-run screen
 
 Until at least one IP-check endpoint is configured, the Dashboard tab shows a
 first-run screen explaining that nothing is contacted yet and providing a
@@ -113,7 +113,7 @@ direct **Open Settings -> Network** action. The Screen is not modal and never
 blocks the sidebar: every other tab stays reachable, and the screen disappears
 as soon as a saved endpoint exists.
 
-## Event push versus polling (TD7)
+## Event push versus polling
 
 The existing one-second refresh was kept; no protocol change was made. The
 measured cost against a loopback fake daemon in `tests/test_ui_connection.c`
@@ -129,4 +129,4 @@ is:
 This is cheap compared with a push design, which would need subscriber
 management, event framing/versioning and stale-event handling in the daemon
 and UI. Recommendation: keep polling unless a future measurement shows real
-CPU/IPC cost; changing to push needs owner approval under TD7.
+CPU/IPC cost; changing to push needs owner approval.

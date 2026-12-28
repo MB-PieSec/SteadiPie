@@ -2,7 +2,7 @@
 
 The extension is the Tier 3 half of the product: policy and overrides that
 only a browser can apply. It talks to the daemon **only** through the
-native messaging host (M10.1) — never to the network directly, and never
+native messaging host — never to the network directly, and never
 through a local HTTP endpoint.
 
 Builds are generated from the `.in` templates (product name, slug and ids
@@ -63,15 +63,15 @@ browser refuses the bridge).
 
 ## What it asks for, and why
 
-| Permission | Why | Since |
-|---|---|---|
-| `privacy` | Required to read/write `privacy.network.webRTCIPHandlingPolicy`. Nothing else in the privacy API is touched. | M10.2 |
-| `nativeMessaging` | Required by `runtime.connectNative` to reach the native messaging host and daemon for browser context, site visits, interstitial actions, browser status/identity, read-only rules and mismatch state polling. | M10.1/M10.3 |
-| `declarativeNetRequestWithHostAccess` (Chromium only) | Sets the `Accept-Language` request header per host from the profile locale (M10.6). The plain `declarativeNetRequest` permission is **not** enough on Chromium: header-modifying rules silently never apply without the WithHostAccess variant (verified live in Brave). | M10.6 |
-| `declarativeNetRequest` (Firefox) | Firefox uses the regular declarativeNetRequest permission plus `<all_urls>` host permission for the same per-host `Accept-Language` header rules. | M10.6 |
-| Host access to all sites (`<all_urls>`) | The `document_start` content script must run on every site to fetch that site's browser context and inject overrides before page scripts. It reads only `location.hostname` and injects nothing when the daemon has no context for the host. Firefox also needs it for header-modifying declarativeNetRequest rules. | M10.3/M10.6 |
+| Permission | Why |
+|---|---|
+| `privacy` | Required to read/write `privacy.network.webRTCIPHandlingPolicy`. Nothing else in the privacy API is touched. |
+| `nativeMessaging` | Required by `runtime.connectNative` to reach the native messaging host and daemon for browser context, site visits, interstitial actions, browser status/identity, read-only rules and mismatch state polling. |
+| `declarativeNetRequestWithHostAccess` (Chromium only) | Sets the `Accept-Language` request header per host from the profile locale. The plain `declarativeNetRequest` permission is **not** enough on Chromium: header-modifying rules silently never apply without the WithHostAccess variant (verified live in Brave). |
+| `declarativeNetRequest` (Firefox) | Firefox uses the regular declarativeNetRequest permission plus `<all_urls>` host permission for the same per-host `Accept-Language` header rules. |
+| Host access to all sites (`<all_urls>`) | The `document_start` content script must run on every site to fetch that site's browser context and inject overrides before page scripts. It reads only `location.hostname` and injects nothing when the daemon has no context for the host. Firefox also needs it for header-modifying declarativeNetRequest rules. |
 
-M10.4 (hostname reporting + interstitial, below) needed **no new
+Hostname reporting and the interstitial needed **no new
 permission**: reporting rides on the existing host access and the
 content script's hostname, and the interstitial redirect uses
 `tabs.update` on the sender's own tab id.
@@ -80,7 +80,7 @@ content script's hostname, and the interstitial redirect uses
 it into the page; the file contains no secrets or user data, just the
 override code.
 
-## WebRTC policy (M10.2)
+## WebRTC policy
 
 On load/install/startup the background script sets
 `webRTCIPHandlingPolicy` to `disable_non_proxied_udp`: the most private
@@ -93,9 +93,9 @@ Verified against MDN's `privacy.network` page and Chromium's privacy API
 documentation (same enum and setting-object shape in both). If another
 extension or an enterprise policy controls the setting, the script logs a
 warning to the extension console and leaves it alone; the daemon's leak
-self-test (M11.1) checks the actual ICE candidates afterwards.
+self-test checks the actual ICE candidates afterwards.
 
-## Geolocation, timezone, locale overrides (M10.3)
+## Geolocation, timezone, locale overrides
 
 For each page, the content script asks the background script for the
 host's *browser context* from the daemon (via the native host,
@@ -118,11 +118,11 @@ can block. The overrides themselves:
 - `navigator.language(s)` and Intl defaults follow the profile locale
   (`de_DE.UTF-8` → `de-DE`).
 
-## Hostname reporting + interstitial (M10.4)
+## Hostname reporting + interstitial
 
 At `document_start` the content script first reports the hostname to the
 daemon (`site-visit`, via background → native host). The daemon applies
-the same judgement as its DNS resolver (site memory M7.3): locked
+the same judgement as its DNS resolver: locked
 history, unknown current IP, an exempt endpoint host, or a site allowed
 once all pass silently; a new site is remembered with the current IP; a
 site remembered on a different IP answers *blocked* with the mismatch
@@ -152,7 +152,7 @@ desktop app only closes the dialog, nothing changes and the browser
 interstitial stays valid. No new permission is used: the page already
 has the native host bridge through the background script.
 
-## Fingerprint consistency (M10.6)
+## Fingerprint consistency
 
 Everything is derived from the daemon's per-profile seed (deterministic
 from the profile name; stable beats random — the same profile presents
@@ -176,7 +176,7 @@ the same values every session):
 
 ## Limits
 
-- Live-browser coverage is partial: C8 added `tests/live/run_c8_live.sh`,
+- Live-browser coverage is partial: the live suite includes `tests/live/run_c8_live.sh`,
   an automated headless-Brave CDP suite covering extension load/id, WebRTC
   privacy policy + ICE behavior, timezone/locale overrides, Accept-Language
   (local host and host-resolver-mapped `example.com`), extension
@@ -184,7 +184,7 @@ the same values every session):
   and skipped honestly when absent; stock Chromium is not exercised on the
   test host. Geolocation coordinates and the live interstitial remain
   covered by the Node vm tests and the manual procedure in
-  `tests/orv/C8-browser-manual.md`. The C8 Brave public-host retest did not
+  `tests/orv/C8-browser-manual.md`. The Brave public-host retest did not
   reproduce the old Accept-Language issue over mapped HTTP; see
   `docs/BROWSER.md`.
 - The setting is per browser profile and resettable outside the extension.
@@ -206,7 +206,7 @@ the same values every session):
   the Chromium MAIN-world path existed).
 - The interstitial redirect is best-effort at the extension layer: the
   page load races the daemon round-trip. The hard halt remains the
-  daemon DNS resolver's REFUSED (M7.3) when system DNS points at it;
+  daemon DNS resolver's REFUSED when system DNS points at it;
   the interstitial covers setups where DNS enforcement is off or a
   name was cached. It also only sees main-frame navigations.
 - Timezone spoofing virtualizes `Date`: local getters,
@@ -214,9 +214,8 @@ the same values every session):
   in the target zone from the real instant, so no system-zone label
   (e.g. `GMT+0330 (Iran Standard Time)`) leaks. Residuals: `set*()` date
   methods keep system-zone semantics, and a subclassed `Date` is
-  detectable by fingerprinting that looks for overrides (F17 — documented,
-  not promised away). The hardened-profile launcher (M10.5) avoids the
-  JS layer entirely by running the browser with the profile's `TZ`.
+  detectable by fingerprinting that looks for overrides (documented, not
+  promised away). The hardened-profile launcher avoids the JS layer entirely by running the browser with the profile's `TZ`.
 - Headers: `Accept-Language` is aligned by declarativeNetRequest rule
   (Chromium needs the permission above; older browsers without the API
   are skipped with a warning). **Brave exception (open known issue):**
@@ -231,7 +230,7 @@ the same values every session):
   rewritten — only the JS-visible value is pinned, so a header-vs-JS
   comparison can still tell. Script-level overrides overall (canvas,
   audio, `Date`, UA) are detectable by fingerprinting that looks for
-  them; M10.6 aligns the common signals stably, it does not promise
-  undetectability (F17).
-- Coordinates require a geo source with coordinates (M2.4 settings); with
+  them; the extension aligns the common signals stably and does not promise
+  undetectability.
+- Coordinates require a geo source with coordinates; with
   none configured, nothing is spoofed rather than guessing.

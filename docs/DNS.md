@@ -1,21 +1,20 @@
 # DNS
 
-Status: the daemon has a local forwarder (M4.1), points `/etc/resolv.conf`
-at it (M4.2a), and points [systemd-resolved](https://www.freedesktop.org/software/systemd/man/latest/systemd-resolved.service.html)
-through `resolvectl` (M4.2b) and [NetworkManager](https://networkmanager.dev/docs/api/latest/)
-through a drop-in (M4.2c). Leak rules (M4.3) and encrypted upstreams
-(M4.5a/b) are present. The UI settings card is M5.7. Nothing is
-pointed at the listener unless you ask for it with `--dns-takeover` or the
-takeover switch.
+Status: the daemon has a local forwarder, points `/etc/resolv.conf` at it,
+and points [systemd-resolved](https://www.freedesktop.org/software/systemd/man/latest/systemd-resolved.service.html)
+through `resolvectl` and [NetworkManager](https://networkmanager.dev/docs/api/latest/)
+through a drop-in. Leak rules and encrypted upstreams are present. The UI
+settings card exposes the same settings. Nothing is pointed at the listener
+unless you ask for it with `--dns-takeover` or the takeover switch.
 
-## From the UI (M5.7)
+## From the UI
 
 Settings → DNS settings drives the same forwarder over
 [IPC](IPC_PROTOCOL.md) (`dns-settings` / `set-dns`): enable it, pick plain /
 [DoH](https://www.rfc-editor.org/rfc/rfc8484) /
 [DoT](https://www.rfc-editor.org/rfc/rfc7858), enter the listen address and the
 upstream, and optionally take the system over. Changes are applied immediately
-and are persisted (M5.9): the daemon rewrites its settings file, so the same
+and are persisted: the daemon rewrites its settings file, so the same
 setup comes back after a restart. The card mirrors the flags below, so the rest
 of this document applies to both. Starting with `--dns-*` seeds the same
 fields; the UI can replace them while the daemon runs.
@@ -39,7 +38,7 @@ steadipie-daemon --dns-listen 127.0.0.1:53 --dns-upstream 203.0.113.9:53
   or a kill switch block could never be resolved. Windows uses the same
   Winsock UDP/TCP implementation, with port conflicts reported as
   `MW_ERR_INUSE` and DoT trust from `SSL_CERT_FILE` or the Windows ROOT store
-  (see `docs/WINDOWS.md` WP10a).
+.
 - Port **53 needs root** (the systemd unit already has
   `CAP_NET_BIND_SERVICE`, and the daemon keeps it permitted and enables it in
   the effective set only around a low-port bind). Use a high port for development. Binding to anything
@@ -53,27 +52,27 @@ steadipie-daemon --dns-listen 127.0.0.1:53 --dns-upstream 203.0.113.9:53
 - The upstream socket carries the kill-switch mark (`MW_FW_MARK`), so forwarding
   keeps working while the firewall holds everything else. Clients talk to the
   listener over loopback, which is always allowed.
-- **M4.3 DNS leak rules:** when `--dns-takeover` is active, the kill-switch
+- **DNS leak rules:** when `--dns-takeover` is active, the kill-switch
   ruleset explicitly drops direct UDP/TCP port 53 and UDP/TCP port 853. This
   applies to both the blocked ruleset and the persistent `ARMED_OK` armed
   baseline (Fix-V2), including with no user cgroup rules and after a daemon
   crash/kill -9. DNS-takeover drops precede compiled user cgroup rules, so a
   `direct` cgroup accept cannot bypass them. The daemon's marked upstream
   sockets remain the only DNS/DoT path; loopback clients reach the local
-  forwarder. This is a v1 rule, not an arbitrary-DoH hostname block (M4.5).
+  forwarder. This is a v1 rule, not an arbitrary-DoH hostname block.
   `steadipiectl fw dry-run --dns-takeover` prints the blocked ruleset.
 - **Nothing is logged per query.** Browsing hostnames never reach the event
   log; only the startup line, upstream failures, the shutdown line, and one
   line per newly blocked site (see below) appear.
 
-## Site memory and mismatch halting (M7.3)
+## Site memory and mismatch halting
 
-When the encrypted history is unlocked (M7.1) and the current public IP is
+When the encrypted history is unlocked and the current public IP is
 known, every query that is forwarded is reduced to its registrable domain with
-the bundled [Public Suffix List](https://publicsuffix.org/) (M7.2) and
+the bundled [Public Suffix List](https://publicsuffix.org/) and
 remembered with the current IP. A
 name that is remembered with a *different* IP is answered **REFUSED** and never
-reaches the upstream: the halt F6 asks for. The daemon keeps the newest blocked
+reaches the upstream: the requested halt. The daemon keeps the newest blocked
 site (name, remembered identity, current identity) so the UI can explain it,
 logs one line for it, and skips repeats of the same name so a retrying browser
 does not reopen the dialog.
@@ -95,7 +94,7 @@ Known limits: only the first question of a packet is checked; a name that is
 itself a public suffix or longer than a history record is forwarded unchecked;
 and `steadipie-run`-style per-app intent is not distinguished.
 
-## Acting on a blocked site (M7.4)
+## Acting on a blocked site
 
 The dialog the daemon's mismatch opens offers three actions, all refused unless
 the name is the one the daemon most recently blocked:
@@ -122,7 +121,7 @@ lines), with per-site **Forget**, **Wipe history** behind a confirmation, and
 **Export** to a plaintext `host<TAB>ip` file (mode 0600, atomic rename) with a
 visible warning that the export is not encrypted.
 
-## DNS-over-HTTPS upstream (M4.5a)
+## DNS-over-HTTPS upstream
 
 ```
 steadipie-daemon --dns-listen 127.0.0.1:53 \
@@ -160,7 +159,7 @@ steadipie-daemon --dns-listen 127.0.0.1:53 \
   may fail; use an available system nameserver or avoid takeover during bootstrap.
   A literal IP only works when the resolver certificate is valid for that IP.
 
-## DNS-over-TLS upstream (M4.5b)
+## DNS-over-TLS upstream
 
 ```
 steadipie-daemon --dns-listen 127.0.0.1:53 \
@@ -189,7 +188,7 @@ steadipie-daemon --dns-listen 127.0.0.1:53 \
   presence (even empty), fail closed at startup. Peer and hostname
   verification remain enabled.
 
-## Pointing the system at it (M4.2a)
+## Pointing the system at it
 
 ```
 steadipie-daemon --dns-listen 127.0.0.1:53 --dns-upstream 203.0.113.9:53 \
@@ -273,7 +272,7 @@ steadipie-daemon --dns-listen 127.0.0.1:53 --dns-upstream 203.0.113.9:53 \
 - **Other managers:** systemd-resolved and NetworkManager are handled by the
   takeover sections below; unsupported managers can still rewrite the file.
 
-## systemd-resolved (M4.2b)
+## systemd-resolved
 
 On hosts where programs resolve through systemd-resolved (`nss-resolve`), editing
 `/etc/resolv.conf` is not enough. With `--dns-takeover` the daemon also points
@@ -321,7 +320,7 @@ resolved itself at the forwarder, through the `resolvectl` CLI:
   retry), link/route events do not re-apply the takeover; retry restores only
   the links that failed, and `mw_resolved_link_count` reports the retained
   revert-set size for status.
-- No new dependency and no D-Bus client of our own (D7): `execve` of
+- No new dependency and no D-Bus client of our own: `execve` of
   `resolvectl` (never a shell). Only the one query verb above is parsed, using
   the fixed `resolvectl dns <link>` output shape from systemd 255; set/restore
   still relies on exit status. A missing or failing `resolvectl` is one
@@ -343,7 +342,7 @@ resolved itself at the forwarder, through the `resolvectl` CLI:
   `resolvectl` CLI change would break the calls without breaking the rest of
   the daemon.
 
-## NetworkManager (M4.2c)
+## NetworkManager
 
 NetworkManager suppression writes one drop-in and runs `nmcli general reload`
 without a shell. Absent `nmcli` (exec exit 127) or a missing drop-in parent
@@ -481,8 +480,8 @@ through `GetInterfaceDnsSettings`/`SetInterfaceDnsSettings` (Windows 10 build
 19041+), with a durable private journal under `%ProgramData%\<slug>` for crash
 recovery and `steadipie-win-svc.exe dns-restore` as the elevated recovery
 command. Reapply runs on Windows network monitor events and the resolver cache
-is flushed with `DnsFlushResolverCache`. See `docs/WINDOWS.md` WP10b for the
-journal/partial-failure/truth contract and VM gaps. The WP11a Windows daemon
+is flushed with `DnsFlushResolverCache`. See `docs/WINDOWS.md` for the
+journal/partial-failure/truth contract and VM gaps. The Windows daemon
 drives the forwarder and takeover from `set-dns`/`dns-settings`, reapplies on
 network events, and reports requested/active/truth state in status replies.
 

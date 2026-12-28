@@ -1,4 +1,4 @@
-# Settings matrix (D4)
+# Settings matrix
 
 Single source of truth for every user setting: where the UI edits it, the
 IPC field, daemon runtime state, settings.conf key, CLI flag, default,
@@ -23,7 +23,7 @@ defined in `include/mw/*.h` and enforced in `src/daemon/main.c`.
   value flags. With `--kill-switch` given, persisted `ks_enabled` decides the
   startup arm state (absent key defaults to armed for fail-closed CLI use).
   Without `--kill-switch`, startup arming is controlled by the persisted
-  **Arm at startup** setting `ks_arm_at_startup` (default off, TD4): a
+  **Arm at startup** setting `ks_arm_at_startup` (default off): a
   missing/fresh config starts disarmed, `ks_arm_at_startup=1` starts armed
   (or fail-closed in INIT if it has no valid expected IP), and an existing
   corrupt/unreadable config starts fail-closed rather than silently dropping
@@ -60,7 +60,7 @@ defined in `include/mw/*.h` and enforced in `src/daemon/main.c`.
 | Reconnect enabled | Settings -> Reconnect -> Enable | `reconnect-settings` / `set-reconnect`: `enabled` | `reconnect.enabled` | `reconnect_enabled` | none | 0 off | 0/1; enabled requires >=1 arg | live; restart | `docs/FIREWALL.md` |
 | Reconnect command | Settings -> Reconnect -> Command (one arg per line) | `reconnect-settings` / `set-reconnect`: `argc`, `argN` | `reconnect.argc/argv[]` | `reconnect_argc`, `reconnect_argN` | none | empty | 0..8 args, each non-empty printable ASCII without quote/backslash, <128 | live; restart | `docs/FIREWALL.md` |
 | Kill switch enabled | Settings -> Kill switch -> Arm kill switch | `kill-switch-settings` / `set-kill-switch`: `enabled` | `ks_enabled`, `ksctl` | `ks_enabled` (read as startup state only with `--kill-switch`) | `--kill-switch` explicit startup override | 0 disarmed (fresh service/no config); with `--kill-switch` absent key defaults armed | 0/1; enabling requires valid expected IP and mock/nft backend | live reconfigure; restart | `docs/FIREWALL.md`, `docs/SHUTDOWN.md` |
-| Arm kill switch at startup | Settings -> Kill switch -> Arm the kill switch at startup | `kill-switch-settings` / `set-kill-switch`: `arm_at_startup` | `arm_at_startup` | `ks_arm_at_startup` | none (`--kill-switch` overrides startup arming) | 0 off (TD4) | 0/1 | restart (next service start; missing config starts disarmed, corrupt config fails closed) | `docs/SHUTDOWN.md`, `docs/FIREWALL.md` |
+| Arm kill switch at startup | Settings -> Kill switch -> Arm the kill switch at startup | `kill-switch-settings` / `set-kill-switch`: `arm_at_startup` | `arm_at_startup` | `ks_arm_at_startup` | none (`--kill-switch` overrides startup arming) | 0 off | 0/1 | restart (next service start; missing config starts disarmed, corrupt config fails closed) | `docs/SHUTDOWN.md`, `docs/FIREWALL.md` |
 | Kill switch expected IP | Settings -> Kill switch -> Expected IP | `kill-switch-settings` / `set-kill-switch`: `expected` | `ksctl` expected | `ks_expected` | `--expect-ip` | none (required when armed) | IPv4/IPv6 literal | live reconfigure; restart | `docs/FIREWALL.md` |
 | Kill switch auto-resume | Settings -> Kill switch -> Auto-resume seconds | `kill-switch-settings` / `set-kill-switch`: `auto_resume` | `auto_resume` | `ks_auto_resume` | `--auto-resume` | 0 (off) | 0..86400 seconds | live; restart | `docs/FIREWALL.md` |
 | Kill switch allow LAN | Settings -> Kill switch -> Allow LAN traffic | `kill-switch-settings` / `set-kill-switch`: `allow_lan` | `nft_cfg.allow_lan` | `ks_allow_lan` | `--allow-lan` | 0 off | 0/1 | live; restart | `docs/FIREWALL.md` |
@@ -103,11 +103,11 @@ in `settings.conf` and have no UI control by design.
 | `--tz-backend linux\|mock` | `linux` | timezone backend | `docs/SHUTDOWN.md` |
 | `--resolvconf PATH`, `--nm-conf PATH` | `/etc/resolv.conf`, NetworkManager drop-in | test/container takeover overrides (need `--dns-takeover` or persisted takeover) | `docs/DNS.md` |
 
-## F1 documentation sync check (2026-12-23)
+## Documentation sync check (2026-12-23)
 
 Re-checked every `mw_config_get` key read by `load_config` against this
-matrix and against the UI/IPC tests: all are listed above, including the D7
-`ks_arm_at_startup` row and the D8 shutdown-related keys. CLI and package
+matrix and against the UI/IPC tests: all are listed above, including the
+`ks_arm_at_startup` row and the shutdown-related keys. CLI and package
 commands quoted in `README.md`, `docs/RECOVERY.md` and `docs/INSTALL_TEST.md`
 were exercised where safe (help/usage, lab dry-run and no-op recovery paths,
 DESTDIR install, packaging tests and CPack); host-destructive uninstall and
@@ -132,7 +132,7 @@ real-systemd checks remain owner-run in `docs/INSTALL_TEST.md`.
   `flag_overridden()`.
 - **Defaults/validation checked:** theme default 1, interval 5 s, browser mode
   3, timezone revert default 1, follow-profile default 0, all others off/empty;
-  `ks_arm_at_startup` defaults off so a fresh service starts disarmed (TD4);
+  `ks_arm_at_startup` defaults off so a fresh service starts disarmed;
   every range matches its shared `MW_*` limit.
 - **Test:** `tests/test_settings_matrix.c` (CTest `settings_matrix`) sets every
   persisted setting through IPC (including `arm_at_startup`, timezone apply and

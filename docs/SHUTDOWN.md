@@ -1,8 +1,8 @@
-# Shutdown and crash semantics (D8 / decision TD3)
+# Shutdown and crash semantics
 
-Owner decision TD3 accepts the defaults below. The daemon implements the
-runtime rows; the package maintainer scripts and persisted "Arm at startup"
-setting are delivered by D7 (`TestPhase.md` §7 D7).
+The defaults below are intentional. The daemon implements the runtime rows;
+the package maintainer scripts and persisted "Arm at startup" setting are
+included in the package.
 
 | Event | Kill switch rules | DNS and timezone |
 |---|---|---|
@@ -52,7 +52,7 @@ setting are delivered by D7 (`TestPhase.md` §7 D7).
   systemd restarts it after `WatchdogSec=60`; installed rules persist.
 - **Boot:** the packaged unit does not pass `--kill-switch`
   (`packaging/systemd/service.in`). A fresh service start with no config opens
-  the firewall backend and starts **disarmed** (TD4). `ks_arm_at_startup`
+  the firewall backend and starts **disarmed**. `ks_arm_at_startup`
   ("Arm the kill switch at startup", default off) arms the kill switch at
   boot and installs blocking rules before `READY=1`; an explicit CLI
   `--kill-switch` still overrides it, and an existing corrupt/unreadable

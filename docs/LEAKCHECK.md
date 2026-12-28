@@ -1,4 +1,4 @@
-# Leak self-test (F13, M11.1)
+# Leak self-test
 
 `steadipiectl selftest` asks the daemon to compare what the machine claims to
 be with what it actually is (see the [firewall](FIREWALL.md), [DNS](DNS.md) and
@@ -14,7 +14,7 @@ steadipiectl selftest --drill  # also prove a simulated drop blocks
 The command exits `0` when no check failed (warnings do not fail) and `1` when
 a check failed or the daemon is unreachable, so scripts can use it.
 
-The package installs and starts the systemd service disarmed by default (D7).
+The package installs and starts the systemd service disarmed by default.
 For a throwaway check that never touches your real firewall, run the daemon from the build
 directory on a private socket with the mock firewall backend -- safe to
 copy-paste:
@@ -86,7 +86,7 @@ dns-restore` and `steadipie-win-fw.exe disarm` instead of Linux commands.
 
 ## The screen
 
-Tools -> Leak test (M11.2) runs the same checks when the page is opened, shows
+Tools -> Leak test runs the same checks when the page is opened, shows
 each one as a card with its badge, explanation and fix step, and has a switch
 that adds the drill to the next run. A run that cannot reach the daemon shows
 an explicit unreachable state instead of old results.

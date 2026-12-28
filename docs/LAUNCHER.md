@@ -1,4 +1,4 @@
-# Per-app launcher (Tier 2, M9.1)
+# Per-app launcher (Tier 2)
 
 ```
 steadipie-run [--socket PATH] [--cgroup-root PATH] [--netns] <profile> -- <command> [args...]
@@ -35,7 +35,7 @@ cannot collect the status from `waitpid`, it warns and exits 1. The command is r
 with `execvp` and an argument array — never through a shell — so arguments
 can contain spaces and metacharacters safely.
 
-## Network namespace mode (M9.3)
+## Network namespace mode
 
 `--netns` puts the child in a private user+[network namespace](https://man7.org/linux/man-pages/man7/network_namespaces.7.html)
 (created unprivileged; the child maps only its own uid/gid inside) with loopback up
@@ -45,7 +45,7 @@ not use it. If the namespace cannot be created the launcher exits 125
 instead of launching connected. Named namespaces owned by root are out of
 scope.
 
-## Apps screen (M9.4)
+## Apps screen
 
 The Apps screen (Tools section) stores up to eight launchable apps in the
 daemon (`--apps`, default `/var/lib/<slug>/apps.conf`, one
@@ -66,7 +66,7 @@ running here. Deleting a card removes its stored entry; a still-running
 child is not killed (Delete is disabled while running, so this only matters
 after a UI restart).
 
-## Hardened browser launch (M10.5)
+## Hardened browser launch
 
 `steadipie-run --browser firefox|chromium <profile> -- [args...]` launches
 that browser kind with a dedicated per-profile browser directory and preset
@@ -74,7 +74,7 @@ prefs/flags, everything else (env, cgroup, netns) unchanged. See
 [Browser modes](BROWSER.md).
 
 
-## Windows launcher (`steadipie-win-run.exe`, WP15)
+## Windows launcher (`steadipie-win-run.exe`)
 
 The Windows build ships `steadipie-win-run.exe` with the same option shape:
 
@@ -97,7 +97,7 @@ ignored for compatibility, `--netns` exits 125 before contacting the service,
 and the Apps screen disables the isolation switch and refuses stored netns
 rows with a clear notice. Per-app firewall rules use Windows executable paths
 (`cgroup|C:/Program Files/App/app.exe|block|` / `direct`) enforced as WFP
-app-id rules while the kill switch is armed; see `docs/WINDOWS.md` (WP15).
+app-id rules while the kill switch is armed; see `docs/WINDOWS.md`.
 Windows app entries require an absolute executable path (drive or UNC;
 backslashes typed in the UI are normalized to `/`). The Apps/Rules screens
 show Windows path labels and hints. Browser launch details are in

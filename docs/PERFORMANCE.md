@@ -1,6 +1,6 @@
-# Resource and performance measurements (C9)
+# Resource and performance measurements
 
-C9 measures the real Release daemon/UI binaries inside the private namespace
+Measurements use the real Release daemon/UI binaries inside the private namespace
 lab (`tests/lab/lab.sh`). The harness is `tests/lab/perf_run.py`; it writes
 `perf.json` and `summary.txt` to the chosen output directory and never
 touches the host network, firewall, DNS or timezone.

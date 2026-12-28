@@ -1,4 +1,4 @@
-# Daemon error catalog (D6)
+# Daemon error catalog
 
 Every daemon wire error code maps to plain-language UI text and a suggested fix. Handler validation failures use the `failed` code plus a detail message; the UI shows the daemon detail (or the mapped message below) together with the fix, and never shows a bare "operation failed". Daemon-side failures are also written to the event log by `log_line()` (stderr + event log), visible in the UI Event log screen.
 

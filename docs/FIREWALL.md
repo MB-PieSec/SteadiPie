@@ -4,7 +4,7 @@ Status: the backend, the manual commands, the daemon's kill switch, and a
 systemd unit ordered before the network exist. The package installs the unit
 (and the native-messaging manifests and hotkey binary), then its post-install
 hook (Debian `postinst`, RPM `%post`, Arch `post_install`) enables and starts
-the service. The daemon starts **disarmed** by default (TD4); the
+the service. The daemon starts **disarmed** by default; the
 persisted Settings -> Kill switch -> "Arm the kill switch at startup"
 setting arms it at boot when you choose.
 
@@ -49,7 +49,7 @@ table inet steadipie {
 - Loopback is always allowed: `oifname "lo"` plus destination `ip daddr
   127.0.0.0/8` / `ip6 daddr ::1`. The destination rules cover local
   transparent-proxy/redirect setups whose nft `redirect` rewrites output to a
-  loopback local port before this chain runs (BUG-160); they cannot admit
+  loopback local port before this chain runs; they cannot admit
   external egress.
 - `meta mark 0x4d570001` is the daemon's own traffic: its HTTPS sockets and its
   DNS lookups carry `SO_MARK` with that value. Without it the daemon could
@@ -59,7 +59,7 @@ table inet steadipie {
   WireGuard and OpenVPN). Hostnames are rejected: resolving DNS to find the
   kill-switch exception would defeat it.
 - `--allow-lan` allows the usual private IPv4 ranges and IPv6 ULA/link-local.
-- Interface exemptions (M5.6) add one line such as
+- Interface exemptions add one line such as
   `oifname { "wg0", "eth0.100" } accept`. An interface is only exempt when the
   user explicitly names it; a newly created adapter stays protected. Names are
   validated (`[A-Za-z0-9_.:-]`, shorter than IFNAMSIZ) before they reach nft
@@ -92,14 +92,14 @@ daemon is dead or was never started. Before clearing the table it writes a
 root-owned marker (`/run/<slug>/local-disarm`, inside the same validated
 `0755` runtime directory as `daemon.lock`). A running daemon sees the marker
 before its next state change or settings sync, clears any concurrently-applied
-table, and disables the kill switch instead of re-locking the host (BUG-161);
+table, and disables the kill switch instead of re-locking the host;
 the marker is removed once honored. If no daemon is running, the marker is
 stale and is discarded on the next daemon startup, which applies its normal
 arming policy. If the marker cannot be written (for example a read-only
 runtime directory), `disarm` still clears the table but warns; stop the daemon
 if it later re-applies rules. It is the emergency recovery command.
 
-## Kill switch in the daemon (M3.4, fail-closed in M3.5)
+## Kill switch in the daemon
 
 The daemon always opens the firewall backend so the UI can arm/disarm live.
 At startup it is armed only when `ks_arm_at_startup=1` (persisted "Arm the
@@ -150,7 +150,7 @@ pass it.)
 - A failed IP check is logged and feeds `MW_KS_EV_CONNECTION_LOST`, because an
   endpoint outage cannot be told apart from a broken tunnel: `ARMED_OK`
   transitions to `BLOCKED_NO_CONNECTION` and the blocking ruleset is applied
-  (BUG-138, fail-closed). User controls are available in the UI whenever the
+  (fail-closed). User controls are available in the UI whenever the
   daemon is running; the backend is always open and the UI can arm/disarm
   without restarting the service. An explicit local `disarm` marker disables
   the kill switch instead of letting the next failed check re-lock the host.
@@ -172,7 +172,7 @@ pass it.)
 - `--fw-backend mock` runs the same logic without touching the host. It is for
   development and the tests only.
 
-## Dashboard controls (M5.2)
+## Dashboard controls
 
 With the daemon running, the UI can request actions over IPC (arming is
 available even when the service started disarmed):
@@ -190,12 +190,12 @@ The UI does not alter the firewall itself; the daemon validates every command.
 A pause intentionally allows traffic without the kill switch, so avoid pausing
 when you need continuous protection.
 
-## Boot ordering (M3.5, D7)
+## Boot ordering
 
 `packaging/systemd/service.in` becomes `<slug>.service` in the build directory
 and is installed as `/usr/lib/systemd/system/<slug>.service` by the package.
 The post-install hook enables and starts it; the daemon starts **disarmed** unless
-`ks_arm_at_startup` is on (default off, TD4). The unit starts before the
+`ks_arm_at_startup` is on (default off). The unit starts before the
 network:
 
 - `DefaultDependencies=no`, `Before=network-pre.target`, `Wants=network-pre.target`
@@ -271,7 +271,7 @@ after `policy drop` exists, and the systemd-resolved resolver shape. It prints
 PASS/FAIL per check and exits 0 only if all pass; missing `nft` permission or
 tooling exits 77 (skipped). The host is never touched.
 
-## Per-app (cgroup) rules (M9.2)
+## Per-app (cgroup) rules
 
 A rule `cgroup|<path>|block|` (or `direct`) compiles to
 `socket cgroupv2 level <n> "<path>" drop` or `meta nfproto ipv4 socket
@@ -312,7 +312,7 @@ namespace against an existing path).
   both allowed on the pinned port).
 - Pin verification: with a main-table tunnel default route, each configured
   pin must match the resolved tunnel gateway or, for a gateway-less tunnel,
-  the kernel WireGuard peer endpoint(s) (BUG-139/145/147). For a
+  the kernel WireGuard peer endpoint(s). For a
   policy-routed tunnel (routes in non-main/non-local tables via a recognized
   tunnel interface, with the main default route left on a physical
   interface), `gwmon` reports `policy_routed` and the configured pins are
@@ -320,7 +320,7 @@ namespace against an existing path).
   observation still gates `ARMED_OK`, and a wrong pin cuts the VPN transport
   so fail-closed blocking follows. Known gateway mismatches remain blocked.
 - A failed IP check transitions `ARMED_OK` to `BLOCKED_NO_CONNECTION` and
-  installs the blocking ruleset (BUG-138), so a dead tunnel/endpoint fails
+  installs the blocking ruleset, so a dead tunnel/endpoint fails
   closed instead of being treated as a transient warning.
 - The panic latch is in memory only. A crash (`kill -9`) or a systemd
   `restart` leaves the firewall rules on daemon exit; a clean stop removes
@@ -340,5 +340,4 @@ namespace against an existing path).
   not by a run on a host; the boot unit has never been enabled on a real
   machine.
 - `ProtectHome=yes` in the unit means a geo database under `/home` will not load
-  when the daemon runs as a service. Put it elsewhere (M2.4b's option is free
-  form).
+  when the daemon runs as a service. Put it elsewhere; the option is free form.
