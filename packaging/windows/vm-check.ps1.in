@@ -1,0 +1,96 @@
+#Requires -Version 5.1
+#Requires -RunAsAdministrator
+<#
+.SYNOPSIS
+Read-only Windows VM installation smoke check for @MW_PRODUCT_NAME@.
+
+.DESCRIPTION
+Verifies installed payload/version resources, service registration/state,
+named-pipe/service status, native-host registry keys and users.conf presence.
+This script is read-only and does NOT apply firewall rules; run the explicit
+network-namespace/snapshot firewall checks in docs/WINDOWS_VM.md instead.
+#>
+[CmdletBinding()]
+param(
+    [string]$InstallDir = "",
+    [switch]$AllowServiceStopped
+)
+Set-StrictMode -Version Latest
+$ErrorActionPreference = "Stop"
+$ProductName = "@MW_PRODUCT_NAME@"
+$ProductSlug = "@MW_PRODUCT_SLUG@"
+$Version = "@PROJECT_VERSION@"
+if ([string]::IsNullOrWhiteSpace($InstallDir)) {
+    $InstallDir = Join-Path $env:ProgramFiles $ProductName
+}
+$failures = 0
+function Check {
+    param([bool]$Condition, [string]$Message)
+    if ($Condition) {
+        Write-Host ("PASS: " + $Message)
+    } else {
+        Write-Host ("FAIL: " + $Message)
+        $script:failures++
+    }
+}
+$required = @(
+    ($ProductSlug + "-win.exe"),
+    ($ProductSlug + "-win-svc.exe"),
+    ($ProductSlug + "-win-fw.exe"),
+    ($ProductSlug + "-win-run.exe"),
+    ($ProductSlug + "-win-hotkey.exe"),
+    ($ProductSlug + "-win-native-host.exe")
+)
+foreach ($name in $required) {
+    $path = Join-Path $InstallDir $name
+    Check (Test-Path -LiteralPath $path -PathType Leaf) ("payload exists: " + $name)
+    if (Test-Path -LiteralPath $path -PathType Leaf) {
+        $fileVersion = (Get-Item -LiteralPath $path).VersionInfo.FileVersion
+        Check ([string]$fileVersion -eq $Version) ("version metadata: " + $name + " = " + $fileVersion)
+    }
+}
+foreach ($browser in @("chromium", "firefox")) {
+    $manifest = Join-Path (Join-Path (Join-Path $InstallDir "extension") $browser) "manifest.json"
+    Check (Test-Path -LiteralPath $manifest -PathType Leaf) ("extension bundle: " + $browser + "/manifest.json")
+}
+$svc = Get-Service -Name $ProductSlug -ErrorAction SilentlyContinue
+Check ($null -ne $svc) "service registered"
+if ($null -ne $svc) {
+    if ($AllowServiceStopped) {
+        Write-Host ("INFO: service state = " + $svc.Status)
+    } else {
+        Check ($svc.Status -eq "Running") ("service running (state=" + $svc.Status + ")")
+    }
+}
+$svcExe = Join-Path $InstallDir ($ProductSlug + "-win-svc.exe")
+if (Test-Path -LiteralPath $svcExe -PathType Leaf) {
+    & $svcExe status
+    Check ($LASTEXITCODE -eq 0) "svc status command succeeds"
+    $fwExe = Join-Path $InstallDir ($ProductSlug + "-win-fw.exe")
+    & $fwExe status
+    Check ($LASTEXITCODE -eq 0) "fw status read-only query succeeds"
+}
+$keys = @(
+    ("HKCU:\Software\Google\Chrome\NativeMessagingHosts\" + $ProductSlug + "_native_host"),
+    ("HKCU:\Software\Chromium\NativeMessagingHosts\" + $ProductSlug + "_native_host"),
+    ("HKCU:\Software\Microsoft\Edge\NativeMessagingHosts\" + $ProductSlug + "_native_host"),
+    ("HKCU:\Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\" + $ProductSlug + "_native_host"),
+    ("HKCU:\Software\Mozilla\NativeMessagingHosts\" + $ProductSlug + "_native_host")
+)
+foreach ($key in $keys) {
+    Check (Test-Path -Path $key) ("native-host key registered: " + $key)
+}
+$dataDir = Join-Path $env:ProgramData $ProductSlug
+$users = Join-Path $dataDir "users.conf"
+Check (Test-Path -LiteralPath $users -PathType Leaf) "users.conf exists"
+$sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+if (Test-Path -LiteralPath $users -PathType Leaf) {
+    $text = Get-Content -LiteralPath $users -Raw
+    Check ($text -match [regex]::Escape($sid)) ("current SID listed in users.conf: " + $sid)
+}
+if ($failures -gt 0) {
+    Write-Host ("VM smoke check failed: " + $failures + " item(s).")
+    exit 1
+}
+Write-Host "VM smoke check passed."
+exit 0

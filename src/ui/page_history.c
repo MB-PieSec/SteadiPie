@@ -331,7 +331,8 @@ void draw_history(cui_ctx *ui, const char *socket_path,
             char default_name[128];
 
             (void)snprintf(count_line, sizeof count_line,
-                           text.history_sites_format, history->count,
+                           text.history_sites_format,
+                           (unsigned long long)history->count,
                            history->count == 1 ? "" : "s");
             paint_history_summary(ui, "history-summary",
                                   cui_color_of(ui, CUI_COLOR_SUCCESS));

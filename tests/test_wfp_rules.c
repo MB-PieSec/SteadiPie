@@ -492,7 +492,8 @@ int main(void)
             memset(&pol, 0, sizeof pol);
             for (i = 0; i < 20; i++) {
                 (void)snprintf(many[i].alias, sizeof many[i].alias,
-                               "tun-%02zu", 19 - i);
+                               "tun-%02llu",
+                               (unsigned long long)(19 - i));
                 many[i].luid = (uint64_t)(100 - i);
                 many[i].tunnel = 1;
             }

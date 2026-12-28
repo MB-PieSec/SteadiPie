@@ -233,7 +233,7 @@ void draw_rules(cui_ctx *ui, const char *socket_path,
 
                 (void)snprintf(card, sizeof card, "rule-%u", rid);
                 (void)snprintf(title, sizeof title, text.rule_title_format,
-                               i + 1);
+                               (unsigned long long)(i + 1));
                 cui_card(ui, .id = card, .pad = MW_UI_SPACE_4,
                          .gap = MW_UI_SPACE_3, .width = CUI_FILL) {
                     cui_row(ui, .width = CUI_FILL, .gap = MW_UI_SPACE_2,

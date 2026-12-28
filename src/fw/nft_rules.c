@@ -898,13 +898,15 @@ static mw_err nft_render_user_rules(const mw_fw_user_rules *rules, char *out,
 
         if (r->direct) {
             n = snprintf(out + off, cap - off,
-                         "        meta nfproto ipv4 socket cgroupv2 level %zu"
+                         "        meta nfproto ipv4 socket cgroupv2 level %llu"
                          " \"%s\" accept\n",
-                         mw_fw_cgroup_level(r->cgroup), r->cgroup);
+                         (unsigned long long)mw_fw_cgroup_level(r->cgroup),
+                         r->cgroup);
         } else {
             n = snprintf(out + off, cap - off,
-                         "        socket cgroupv2 level %zu \"%s\" drop\n",
-                         mw_fw_cgroup_level(r->cgroup), r->cgroup);
+                         "        socket cgroupv2 level %llu \"%s\" drop\n",
+                         (unsigned long long)mw_fw_cgroup_level(r->cgroup),
+                         r->cgroup);
         }
         if (n < 0 || (size_t)n >= cap - off)
             return MW_ERR_RANGE;

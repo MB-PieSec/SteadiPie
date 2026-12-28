@@ -259,8 +259,8 @@ static void fill_history_sites(dashboard_state *d)
         (void)snprintf(d->history.sites[i].host,
                        sizeof d->history.sites[i].host, "%s", hosts[i]);
         (void)snprintf(d->history.sites[i].ip,
-                       sizeof d->history.sites[i].ip, "203.0.113.%zu",
-                       i + 1);
+                       sizeof d->history.sites[i].ip, "203.0.113.%llu",
+                       (unsigned long long)(i + 1));
     }
     d->history.sites_count = sizeof hosts / sizeof hosts[0];
     d->history.sites_loaded = 1;

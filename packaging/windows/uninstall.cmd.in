@@ -1,0 +1,4 @@
+@echo off
+rem Run from an elevated prompt (right-click -> Run as administrator).
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0uninstall.ps1" %*
+exit /b %ERRORLEVEL%

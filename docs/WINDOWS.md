@@ -13,8 +13,8 @@ History, Apps, Browser, Leak test, Event log, Health, Settings);
 `steadipie-win-fw.exe` drives the WFP backend (M12.2, app rules M12.4);
 `steadipie-win-svc.exe` is the Windows service (M12.3). Windows desktop
 lifecycle (tray/single-instance/autostart), native messaging host,
-launcher/browser, hotkey helper, installer and release packaging follow in
-WP13–WP18.
+launcher/browser, hotkey helper and installer/packaging are implemented in
+WP13–WP17; release/CI/site/docs follow in WP18.
 
 ## HTTPS/TLS, geo and reputation (WP4)
 
@@ -686,7 +686,8 @@ app:
   `MB-PieSec.<slug>`. `packaging/desktop/app.ico` (16/32/48/128 PNG entries)
   and `packaging/windows/app.rc.in` compile icon resource 101 plus version
   metadata (product/file version from the CMake project version). WP17 adds
-  Start Menu shortcuts and installer metadata on top of these.
+  the same icon/version resources to every production Windows executable plus
+  Start Menu shortcuts and Add/Remove Programs metadata through the installer.
 
 Tests in `win_ui` cover single-instance/activation polling, tray create/poll/
 destroy, and HKCU Run enable/disable with original value restore.
@@ -812,12 +813,95 @@ Tests: `win_hotkey` includes the helper source for parser tests and drives the
 real helper executable under Wine against a fake named-pipe service: CLI
 errors, registration, a second helper on the same combo failing conflict,
 `PostThreadMessageW(WM_HOTKEY)` causing one panic request, and `WM_QUIT`
-graceful exit. Full Windows CTest passes 23/23 under Wine.
+graceful exit. Full Windows CTest passes 23/23 under Wine; WP17 adds the host-Python
+`win_packaging` package test (24/24 including it).
 
 Real Windows interactive hotkey delivery, cross-process conflict reporting
 and Settings Start/Stop UI behavior still need a real-VM interactive desktop
 check; Wine covers logic, message loop and fake-pipe panic only. The helper
 is not autostarted; the user starts it from Settings or manually.
+
+## Windows packaging, installer and VM checklist (WP17)
+
+- **Resources:** all six production executables (`steadipie-win.exe`,
+  `-win-svc.exe`, `-win-fw.exe`, `-win-run.exe`, `-win-hotkey.exe`,
+  `-win-native-host.exe`) compile `packaging/windows/app.rc.in` with icon
+  resources 1/101 and per-binary `FileDescription`/`OriginalFilename`/version
+  metadata from CMake (`mw_win_add_resources`). The UI keeps the GUI subsystem;
+  the helper tools are console binaries started with `CREATE_NO_WINDOW` from
+  the GUI/installer paths.
+- **Package builder:** `packaging/windows/build_package.py --build-dir DIR
+  --output-dir dist/windows` collects the six executables, resolves the
+  MinGW/MSYS2 runtime DLL closure with `objdump` (19 DLLs for the current
+  libcurl/OpenSSL/libsodium/libmaxminddb build), adds the generated Chromium/
+  Firefox extension bundles, CUI and MSYS2 license files, docs, rendered
+  PowerShell scripts and a SHA-256 manifest, then writes
+  `SteadiPie-<version>-windows-x64.zip` plus a `.sha256` sidecar. The real
+  cross-compiled Release artifact is written to `dist/windows/` (gitignored).
+- **Install layout:** `%ProgramFiles%\SteadiPie\` holds all six binaries,
+  runtime DLLs, `extension\chromium|firefox`, docs/licenses and
+  `uninstall.ps1`; `%ProgramData%\steadipie\` is the private service state
+  directory (SYSTEM/Administrators-owned with a protected SYSTEM/
+  Administrators-only DACL, `users.conf` writable only by SYSTEM/
+  Administrators); `%LOCALAPPDATA%\steadipie\` holds per-user
+  native-host/extension staging and hardened browser profiles. Start Menu
+  shortcuts and an `HKLM\...\Uninstall\steadipie` entry are created; both
+  uninstall entry points request elevation (the installer script itself
+  requires an elevated prompt).
+- **Installer choice:** WP17 ships an elevated PowerShell script installer
+  from the ZIP instead of NSIS/WiX/MSI, avoiding a new installer toolchain
+  dependency, and keeps the `<slug>-win*.exe` binary names used by
+  WP13–WP16. Fixed per-machine paths are used (`%ProgramFiles%\SteadiPie`,
+  `%ProgramData%\steadipie`); custom `-InstallDir`/`-DataDir` are not options.
+- **Install/upgrade (`install.ps1` / `install.cmd`, elevated):** verifies
+  every packaged file against `SHA256SUMS.txt` before any machine change;
+  stages the payload next to Program Files, locks its ACL and re-hashes the
+  staged copies; stops and disarms an existing service, stops all product
+  processes and swaps directories; runs `steadipie-win-svc.exe install`;
+  replaces the ProgramData tree DACL with SYSTEM/Administrators full control
+  and takes Administrators ownership; adds the installing user's SID to
+  `users.conf` (preserving existing SIDs); starts the service; registers the
+  per-user browser native host (`--register`); creates Start Menu shortcuts
+  and the Add/Remove Programs entry. Options: `-UserSid`, `-NoServiceStart`,
+  `-NoNativeHost`. On failure the previous binaries/service/users.conf are
+  restored where possible (firewall rules remain disarmed and need manual
+  re-arming).
+- **Uninstall (`uninstall.ps1` / `uninstall.cmd`, elevated):** preflights the
+  WFP/service tools and rejects reparse-point trees; unregisters the current
+  user's native host, stops the service, runs `steadipie-win-fw.exe disarm`
+  (aborting before removing binaries if the tool is missing or WFP cannot be
+  cleared), removes the disarm marker, runs `steadipie-win-svc.exe uninstall`
+  (DNS restore + service removal), removes shortcuts/registry entry and
+  Program Files payload. ProgramData state is kept unless `-Purge` is passed
+  (which also removes the current user's LocalAppData product directory);
+  recursive deletion refuses reparse points in the target trees.
+- **Signing hook:** `packaging/windows/sign.ps1.in` is rendered into
+  `tools/sign.ps1` in the package; it signs every `<slug>-win*.exe` with
+  `Set-AuthenticodeSignature` (SHA-256 + RFC 3161 timestamp, thumbprint or PFX)
+  before packaging so `SHA256SUMS.txt` covers signed binaries. The current
+  artifact is unsigned; public releases should sign before upload.
+- **VM scripts/checklist:** `docs/WINDOWS_INSTALL.md` is the package
+  `README-Windows.md`; `docs/WINDOWS_VM.md` is the full elevated VM acceptance
+  checklist (install/verify, WFP `--dev-revert-after` drills, service crash/
+  stop/DNS/timezone, UI/tray/autostart, launcher/browser/hotkey, upgrade,
+  uninstall/purge, signing); `tools/vm-check.ps1` performs a read-only
+  installation smoke check (payload/version resources, extension, service
+  state/status, WFP status read, native-host keys, `users.conf`/SID).
+
+Tests: `win_packaging` (`tests/test_windows_package.py`, host Python) builds a
+real ZIP in a temp directory and checks template branding placeholders,
+embedded PE `.rsrc`/version resources, the six executables and extension
+bundles, runtime DLL closure, license/doc/tool payload, SHA256SUMS coverage/
+hashes, deterministic `.sha256` sidecar, and required installer/uninstaller/
+signing/VM-check script actions. Full Windows CTest now passes 24/24 under
+Wine/host Python (including `win_packaging`).
+
+Real Windows VM acceptance still needed: run `install.ps1`/`uninstall.ps1`
+elevated, execute WFP/DNS/timezone/service crash/stop/recovery checks under
+the VM checklist, verify PowerShell ACL/ownership and Start Menu/registry
+behavior, test real browser/hotkey UI flows, and sign with a real certificate
+for release. These scripts are statically tested and packaged here, not run on
+a real Windows host.
 
 ## Cross-build from Linux (MinGW-w64)
 
@@ -853,8 +937,9 @@ ctest --test-dir build-win --output-on-failure
 `win_wfp_backend`, `win_daemon`, `win_svc`, `win_runtime`, `win_core`,
 `win_diagnostics`, `win_ui`, `win_native_host`, `win_launcher`, `win_hotkey`,
 `win_net`, `win_ipc`, `win_service`, `win_dns`, `win_dns_takeover`,
-`win_http`, `win_svc_dns_restore`; plus `win_ui_screens` when host Python and
-`win_extension_*` when host Node are available). On the
+`win_http`, `win_svc_dns_restore`; plus `win_packaging` when host Python is
+available and `win_ui_screens` when host Python + Wine and `win_extension_*`
+when host Node are available). On the
 Linux cross-build, `win_http` additionally needs host `python3` and `openssl`
 (used to generate the temporary CA/cert and run the loopback HTTPS server);
 if either is missing it falls back to running the executable's portable checks
@@ -922,8 +1007,13 @@ native app build.
   resources/AppUserModelID) is implemented in **WP13**. Native messaging
   host/registration is implemented in **WP14**. Windows launcher/hardened
   browser and WFP app-id rule mapping are implemented in **WP15** (below);
-  global panic hotkey helper is implemented in **WP16** (below);
-  installer/signing is **WP17**; CI/release/site/docs are **WP18**.
+  global panic hotkey helper is implemented in **WP16** (below); Windows
+  packaging/installer scripts, resources, signing hook and VM checklist are
+  implemented in **WP17** (below). CI/release/site/docs are **WP18**.
+- The Windows package produced by the cross-build is **unsigned** unless
+  signed with the WP17 signing hook. Real elevated Windows install/upgrade/
+  uninstall and the full VM acceptance checklist still need a clean Windows
+  VM run; Wine covers the binaries/tests and packaging contents/hashes only.
 - WFP translation and WFP app-id live truth are compile-checked and portable
   plan-verified only; run them under `--dev-revert-after` on real Windows
   before relying on them.

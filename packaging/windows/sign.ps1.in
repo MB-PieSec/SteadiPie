@@ -1,0 +1,61 @@
+#Requires -Version 5.1
+<#
+.SYNOPSIS
+Authenticode signing hook for @MW_PRODUCT_NAME@ Windows binaries.
+
+.DESCRIPTION
+Signs every @MW_PRODUCT_SLUG@-win*.exe in a Release build directory using
+Windows PowerShell Set-AuthenticodeSignature (SHA-256, optional RFC 3161
+timestamp). Provide either -CertificateThumbprint (CurrentUser\My store) or
+-PfxPath. Sign before running packaging/windows/build_package.py so the
+packaged hashes cover the signed binaries. An unsigned build/package is valid
+for local/VM testing; public releases should be signed.
+#>
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory = $true)]
+    [string]$Directory,
+    [string]$CertificateThumbprint = "",
+    [string]$PfxPath = "",
+    [string]$TimestampServer = "http://timestamp.digicert.com",
+    [switch]$SkipTimestamp
+)
+Set-StrictMode -Version Latest
+$ErrorActionPreference = "Stop"
+$ProductSlug = "@MW_PRODUCT_SLUG@"
+if (-not (Test-Path -LiteralPath $Directory -PathType Container)) {
+    throw "Build directory not found: $Directory"
+}
+$cert = $null
+if (-not [string]::IsNullOrWhiteSpace($PfxPath)) {
+    if (-not (Test-Path -LiteralPath $PfxPath -PathType Leaf)) {
+        throw "PFX file not found: $PfxPath"
+    }
+    $cert = Get-PfxCertificate -FilePath $PfxPath
+} elseif (-not [string]::IsNullOrWhiteSpace($CertificateThumbprint)) {
+    $cert = Get-ChildItem -Path ("Cert:\CurrentUser\My\" + $CertificateThumbprint)
+    if ($null -eq $cert) {
+        throw "Certificate thumbprint not found in CurrentUser\My: $CertificateThumbprint"
+    }
+} else {
+    throw "Provide -CertificateThumbprint or -PfxPath."
+}
+if ($cert.HasPrivateKey -ne $true) {
+    throw "The selected code-signing certificate has no private key."
+}
+$files = @(Get-ChildItem -LiteralPath $Directory -File -Filter ($ProductSlug + "-win*.exe"))
+if ($files.Count -eq 0) {
+    throw "No $ProductSlug-win*.exe files found in $Directory"
+}
+foreach ($file in $files) {
+    Write-Host ("Signing " + $file.FullName)
+    if ($SkipTimestamp) {
+        $result = Set-AuthenticodeSignature -FilePath $file.FullName -Certificate $cert -HashAlgorithm SHA256
+    } else {
+        $result = Set-AuthenticodeSignature -FilePath $file.FullName -Certificate $cert -HashAlgorithm SHA256 -TimestampServer $TimestampServer
+    }
+    if ($result.Status -ne "Valid") {
+        throw ("Signing failed for {0}: {1} {2}" -f $file.Name, $result.Status, $result.StatusMessage)
+    }
+}
+Write-Host ("Signed {0} executable(s)." -f $files.Count)

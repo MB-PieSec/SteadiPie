@@ -243,7 +243,8 @@ static void draw_leak_issue(cui_ctx *ui, size_t index,
 {
     char id[32];
 
-    (void)snprintf(id, sizeof id, "leak-issue-%zu", index);
+    (void)snprintf(id, sizeof id, "leak-issue-%llu",
+                 (unsigned long long)index);
     cui_card(ui, .id = id, .pad = MW_UI_SPACE_4, .gap = MW_UI_SPACE_2,
              .width = CUI_FILL) {
         cui_row(ui, .width = CUI_FILL, .gap = MW_UI_SPACE_2,

@@ -332,13 +332,29 @@ if(WIN32)
     target_link_libraries(mw_win_fw PUBLIC fwpuclnt iphlpapi ws2_32 advapi32
         PRIVATE mw_win_hardening)
 
+    set(MW_APP_ICON_PATH "${CMAKE_SOURCE_DIR}/packaging/desktop/app.ico")
+    function(mw_win_add_resources target original_filename description)
+        set(MW_WIN_ORIGINAL_FILENAME "${original_filename}")
+        set(MW_WIN_FILE_DESCRIPTION "${description}")
+        configure_file(
+            "${CMAKE_SOURCE_DIR}/packaging/windows/app.rc.in"
+            "${CMAKE_BINARY_DIR}/${target}.rc" @ONLY)
+        target_sources(${target} PRIVATE "${CMAKE_BINARY_DIR}/${target}.rc")
+    endfunction()
+
     add_executable(${MW_PRODUCT_SLUG}-win-fw src/win/fw_main.c)
     target_link_libraries(${MW_PRODUCT_SLUG}-win-fw PRIVATE mw_win_common
         mw_win_fw mw_win_hardening)
+    mw_win_add_resources(${MW_PRODUCT_SLUG}-win-fw
+        "${MW_PRODUCT_SLUG}-win-fw.exe"
+        "${MW_PRODUCT_NAME} Windows firewall command-line tool")
 
     add_executable(${MW_PRODUCT_SLUG}-win-svc src/win/svc_main.c)
     target_link_libraries(${MW_PRODUCT_SLUG}-win-svc PRIVATE mw_win_common
         mw_win_fw mw_win_hardening)
+    mw_win_add_resources(${MW_PRODUCT_SLUG}-win-svc
+        "${MW_PRODUCT_SLUG}-win-svc.exe"
+        "${MW_PRODUCT_NAME} Windows service")
 
     add_executable(${MW_PRODUCT_SLUG}-win-native-host
         src/native_host/main.c
@@ -352,6 +368,9 @@ if(WIN32)
         MW_FIREFOX_EXTENSION_ID="${MW_FIREFOX_EXTENSION_ID}")
     target_link_libraries(${MW_PRODUCT_SLUG}-win-native-host PRIVATE
         mw_win_common mw_win_hardening)
+    mw_win_add_resources(${MW_PRODUCT_SLUG}-win-native-host
+        "${MW_PRODUCT_SLUG}-win-native-host.exe"
+        "${MW_PRODUCT_NAME} browser native messaging host")
 
     # Windows per-app/hardened-browser launcher (WP15). No cgroups: the child
     # gets the profile environment and optional private browser profile dir.
@@ -363,6 +382,9 @@ if(WIN32)
         _WIN32_WINNT=0x0A00 WIN32_LEAN_AND_MEAN)
     target_link_libraries(${MW_PRODUCT_SLUG}-win-run PRIVATE
         mw_win_common mw_win_hardening)
+    mw_win_add_resources(${MW_PRODUCT_SLUG}-win-run
+        "${MW_PRODUCT_SLUG}-win-run.exe"
+        "${MW_PRODUCT_NAME} Windows launcher")
 
     # Windows global panic hotkey helper (WP16): RegisterHotKey + message loop.
     add_executable(${MW_PRODUCT_SLUG}-win-hotkey src/hotkey/win_main.c)
@@ -373,6 +395,9 @@ if(WIN32)
         _WIN32_WINNT=0x0A00 WIN32_LEAN_AND_MEAN)
     target_link_libraries(${MW_PRODUCT_SLUG}-win-hotkey PRIVATE
         mw_win_common mw_win_hardening user32)
+    mw_win_add_resources(${MW_PRODUCT_SLUG}-win-hotkey
+        "${MW_PRODUCT_SLUG}-win-hotkey.exe"
+        "${MW_PRODUCT_NAME} global panic hotkey helper")
 
     # Windows browser extension bundle and native-host manifests.
     foreach(_ext_dir ${CMAKE_BINARY_DIR} ${CMAKE_SOURCE_DIR})
@@ -484,13 +509,7 @@ if(WIN32)
         ${CMAKE_BINARY_DIR}/${MW_PRODUCT_SLUG}-win-native-host.firefox.json
         @ONLY)
 
-    set(MW_APP_ICON_PATH "${CMAKE_SOURCE_DIR}/packaging/desktop/app.ico")
-    configure_file(
-        packaging/windows/app.rc.in
-        ${CMAKE_BINARY_DIR}/app.rc
-        @ONLY)
     add_executable(${MW_PRODUCT_SLUG}-win
-        ${CMAKE_BINARY_DIR}/app.rc
         src/ui/main.c
         src/ui/strings.c
         src/ui/daemon_client.c
@@ -516,6 +535,9 @@ if(WIN32)
         ${CMAKE_SOURCE_DIR}/include)
     target_link_libraries(${MW_PRODUCT_SLUG}-win PRIVATE mw_win_common
         mw_win_fw mw_win_hardening cui::cui)
+    mw_win_add_resources(${MW_PRODUCT_SLUG}-win
+        "${MW_PRODUCT_SLUG}-win.exe"
+        "${MW_PRODUCT_NAME} desktop application")
     add_dependencies(${MW_PRODUCT_SLUG}-win ${MW_PRODUCT_SLUG}-win-run
         ${MW_PRODUCT_SLUG}-win-hotkey)
 
@@ -692,8 +714,14 @@ if(WIN32)
         add_test(NAME win_svc_dns_restore
             COMMAND ${MW_PRODUCT_SLUG}-win-svc dns-restore
                 mw-dns-restore-test-missing)
+        find_program(MW_HOST_PYTHON3 NAMES python3 python)
+        if(MW_HOST_PYTHON3)
+            add_test(NAME win_packaging
+                COMMAND ${MW_HOST_PYTHON3}
+                    ${CMAKE_SOURCE_DIR}/tests/test_windows_package.py
+                    --build-dir ${CMAKE_BINARY_DIR})
+        endif()
         if(CMAKE_CROSSCOMPILING)
-            find_program(MW_HOST_PYTHON3 NAMES python3)
             find_program(MW_HOST_OPENSSL NAMES openssl)
             if(MW_HOST_PYTHON3 AND MW_HOST_OPENSSL)
                 add_test(NAME win_http

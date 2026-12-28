@@ -193,7 +193,7 @@ const ui_strings text = {
     "Check the rules: site/domain patterns are hostnames, cgroup paths are relative, and the profile target must exist. App-match rules are not supported.",
 #endif
     "Could not read rules from the daemon.",
-    "Rule %zu",
+    "Rule %llu",
     "Match",
     "Site",
     "Domain",
@@ -236,7 +236,7 @@ const ui_strings text = {
     "Site history locked. Site checks are off.",
     "Site history unlocked.",
     "Site history created and unlocked.",
-    "%zu site%s remembered",
+    "%llu site%s remembered",
     "Loading from the daemon...",
     "The daemon has not reported any events in this log.",
     "Export",

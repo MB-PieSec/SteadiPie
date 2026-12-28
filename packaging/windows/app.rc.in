@@ -21,10 +21,10 @@ BEGIN
         BLOCK "040904b0"
         BEGIN
             VALUE "CompanyName", "@MW_PRODUCT_NAME@ contributors"
-            VALUE "FileDescription", "@MW_PRODUCT_NAME@"
+            VALUE "FileDescription", "@MW_WIN_FILE_DESCRIPTION@"
             VALUE "FileVersion", "@PROJECT_VERSION@"
             VALUE "InternalName", "@MW_PRODUCT_SLUG@"
-            VALUE "OriginalFilename", "@MW_PRODUCT_SLUG@-win.exe"
+            VALUE "OriginalFilename", "@MW_WIN_ORIGINAL_FILENAME@"
             VALUE "ProductName", "@MW_PRODUCT_NAME@"
             VALUE "ProductVersion", "@PROJECT_VERSION@"
         END

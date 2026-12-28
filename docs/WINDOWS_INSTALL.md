@@ -1,0 +1,140 @@
+# Windows installation and first run
+
+SteadiPie for Windows 10/11 x64 is distributed as a ZIP archive:
+`SteadiPie-<version>-windows-x64.zip` with a sibling `.sha256` sidecar (and
+`SHA256SUMS.txt` inside the archive). The package is currently **unsigned**
+unless you build and sign it with the signing hook described below; Windows
+SmartScreen may warn until a release is Authenticode-signed.
+
+## Package contents
+
+```
+SteadiPie-<version>-windows-x64/
+  install.ps1 / install.cmd       elevated installer/upgrader
+  uninstall.ps1 / uninstall.cmd   elevated uninstaller
+  README-Windows.md               this guide
+  LICENSE, SECURITY.md, CHANGELOG.md
+  docs/                           Windows, recovery, VM checklist, threat model
+  bin/                            production .exe files + bundled runtime DLLs
+  extension/chromium|firefox      unpacked browser extension bundle
+  extension/README.md             extension permissions and manual loading
+  licenses/                       project, CUI and bundled runtime licenses
+  tools/sign.ps1, vm-check.ps1    signing hook and read-only VM smoke check
+  SHA256SUMS.txt                  SHA-256 of every packaged file
+```
+
+Installed layout on Windows:
+
+| Path | Contents |
+| --- | --- |
+| `%ProgramFiles%\SteadiPie\` | six binaries + runtime DLLs, `extension\chromium`, `extension\firefox`, docs/licenses, and `uninstall.ps1` |
+| `%ProgramData%\steadipie\` | service private state (`settings.conf`, optional `users.conf`, `history.bin`, logs, DNS journal) |
+| `%LOCALAPPDATA%\steadipie\` | per-user staged extension/native-host manifests and hardened browser profiles (`browsers\<profile>\<kind>`) |
+| Start Menu (`%ProgramData%\Microsoft\Windows\Start Menu\Programs`) | SteadiPie shortcut and Uninstall shortcut |
+| Registry `HKLM\...\Uninstall\steadipie` | Add/Remove Programs metadata |
+| Registry `HKCU\Software\...\NativeMessagingHosts` | per-user browser native-host registration |
+
+The service runs as LocalSystem with automatic (delayed) startup, recovery
+restarts and protected named-pipe IPC. `ProgramData\steadipie` is created
+private; the installer takes ownership as Administrators so the LocalSystem
+service and elevated administrators can use it. `users.conf` is writable only
+by SYSTEM/Administrators and its contents list the user SIDs allowed to send
+protected IPC commands; edit it from an elevated prompt, not as a normal user.
+
+## Install or upgrade
+
+1. Snapshot your VM or choose a disposable Windows 10/11 x64 machine.
+2. Extract the ZIP (do not run from inside the ZIP preview).
+3. Open **PowerShell as Administrator** in the extracted folder and run:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+(or right-click `install.cmd` → **Run as administrator**). The script checks
+every packaged file against `SHA256SUMS.txt` before changing the machine,
+stages and re-hashes the new payload, stops/disarms an existing installation
+before replacing files, runs `steadipie-win-svc.exe install`, locks the
+private ProgramData tree to SYSTEM/Administrators, writes the installing
+user's SID to `%ProgramData%\steadipie\users.conf`, starts the service,
+registers the browser native messaging host for the current user
+(`--register`), creates Start Menu shortcuts and adds the uninstall entry.
+On failure the previous installation is restored where possible; firewall
+rules remain disarmed and must be re-armed manually.
+
+Options: `-UserSid S-1-5-...`, `-NoServiceStart`, `-NoNativeHost`. Paths are
+fixed to `%ProgramFiles%\SteadiPie` and `%ProgramData%\steadipie`. By default
+the installing (elevated) user is added to `users.conf`; to allow another
+interactive user, pass that user's SID with `-UserSid` or edit the private
+`users.conf` from an elevated prompt and restart the service.
+
+Upgrades run the same script: the old service is stopped, WFP rules are
+disarmed with `steadipie-win-fw.exe disarm`, files are swapped from the locked
+staging directory, the service is updated/started, and existing `users.conf`
+SIDs are preserved.
+
+First run: launch **SteadiPie** from the Start Menu, configure IP-check
+endpoints in Settings → Network, arm the kill switch in Settings → Kill switch,
+and use Health/Leak test. Browser extension: the installer registers the
+host for the installing user and stages the extension under
+`%LOCALAPPDATA%\steadipie\extension`; load `extension\chromium` or
+`extension\firefox` in the browser as described in `extension/README.md`.
+Other users on the same PC run
+`"%ProgramFiles%\SteadiPie\steadipie-win-native-host.exe" --register` once as
+themselves (HKCU registration is per user).
+
+## Signing hook
+
+Sign before packaging for public releases so the ZIP hashes cover the signed
+binaries. From an elevated Windows PowerShell prompt with a code-signing
+certificate:
+
+```powershell
+# optional: after a native Windows Release build, or on extracted/signed flow
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\sign.ps1 `
+  -Directory C:\path\to\build-win -CertificateThumbprint <THUMBPRINT>
+# or use -PfxPath C:\path\cert.pfx (Get-PfxCertificate prompts for password)
+```
+
+`tools\sign.ps1` signs every `<slug>-win*.exe` with SHA-256 and RFC 3161
+timestamping (`-SkipTimestamp` is available for offline builds). The signing
+hook uses `Set-AuthenticodeSignature`; the release workflow can also sign the
+produced ZIP/checksum with an external signing service. Unsigned builds are
+suitable for local/VM testing only.
+
+## Uninstall and recovery
+
+From an elevated prompt run `uninstall.ps1` (or right-click `uninstall.cmd` →
+**Run as administrator**). It unregisters the current user's native host,
+stops the service, runs `steadipie-win-fw.exe disarm` (fails before deleting
+binaries if WFP cannot be cleared), removes the service via
+`steadipie-win-svc.exe uninstall` (which restores DNS and removes empty state
+dirs), removes shortcuts and the Add/Remove Programs entry, and deletes the
+Program Files payload. `ProgramData\steadipie` state is kept; use `-Purge` to
+delete ProgramData and the current user's `%LOCALAPPDATA%\steadipie` data
+(hardened browser profiles and staged extension) as well.
+
+Manual recovery when the service will not start or uninstall succeeds only
+partially (elevated prompt):
+
+```powershell
+"%ProgramFiles%\SteadiPie\steadipie-win-fw.exe" disarm
+"%ProgramFiles%\SteadiPie\steadipie-win-svc.exe" dns-restore
+"%ProgramFiles%\SteadiPie\steadipie-win-svc.exe" uninstall
+```
+
+`disarm` removes all product WFP filters and writes a local-disarm marker so
+a running service re-checks and disables the kill switch. `dns-restore`
+restores the saved per-interface DNS settings. If DNS or WFP state is corrupt,
+stop the service first (`steadipie-win-svc.exe stop`) and inspect the event
+log under `%ProgramData%\steadipie\logs\events.log`.
+
+Build/packaging from Linux after a Release cross-build:
+
+```bash
+python3 packaging/windows/build_package.py \
+  --build-dir /path/to/build-win-release \
+  --output-dir dist/windows
+```
+
+See `docs/WINDOWS_VM.md` for the elevated real-Windows acceptance checklist.

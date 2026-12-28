@@ -215,7 +215,10 @@ steadipie-win-svc.exe uninstall                      # remove the service
 
 `disarm` removes all product WFP filters (persistent fail-closed base,
 runtime policy permits and layered app rules) and first writes a private
-local-disarm marker under the product ProgramData directory. A running
+local-disarm marker under the product ProgramData directory. The WP17
+`uninstall.ps1` runs the same sequence (stop service, `disarm`, then
+`svc uninstall`) and aborts before deleting binaries if `disarm` fails; see
+`docs/WINDOWS_INSTALL.md`. A running
 service daemon observes that marker on its next loop pass or IPC request,
 clears any concurrently applied table, disables the kill switch and removes
 the marker; if clearing fails the marker stays for a later retry. Startup

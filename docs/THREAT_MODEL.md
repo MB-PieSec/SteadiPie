@@ -755,8 +755,9 @@ public IP. It does not change the IP; it aligns everything around it.
   and wiped, hostnames only); browser context/status is implemented in
   WP11b-4; geo/reputation is implemented in WP11b-5; leak self-test and
   Windows diagnostics are implemented in WP11b-6; an Administrator fallback
-  while `users.conf` is absent is broader than a strict per-user allowlist
-  until WP17 populates it.
+  while `users.conf` is absent is broader than a strict per-user allowlist,
+  though the WP17 installer now writes `users.conf` for the installing user
+  (other users need their SID added explicitly).
 - Windows CUI application (WP12): the full shared UI runs over the Windows
   named pipe. Off-frame daemon actions use Win32 worker threads with
   thread-local error/cycle state instead of forked address-space isolation;
@@ -788,7 +789,8 @@ public IP. It does not change the IP; it aligns everything around it.
   only uses the current executable's path in the manifest. What this does not
   cover: real browser launch/registration was not exercised live on Windows
   here (Wine tests use a fake named-pipe daemon); registry keys are per-user
-  HKCU, so all-user installs need installer-side registration in WP17.
+  HKCU; the WP17 installer registers the installing user, and other users run
+  `--register` themselves.
 - Windows Tier-2 launcher and hardened browser (WP15): `steadipie-win-run.exe`
   never uses a shell; it forwards an argv array to `CreateProcessW` with
   Windows quoting, passes a UTF-16 sorted environment block, and places the
@@ -808,6 +810,39 @@ public IP. It does not change the IP; it aligns everything around it.
   behavior, and UAC/Job Object interactions on the target OS were not run
   natively; Wine covers launcher exit codes/quoting/environment, fake browser
   argv/prefs/private dirs, rule parsing and the mock WFP policy path.
+- Windows packaging and installer (WP17): `packaging/windows/build_package.py`
+  packages only the six production executables, their resolved MSYS2 runtime
+  DLLs, the generated extension bundles, docs and license files, and checks
+  their SHA-256 manifest; it never runs the Windows binaries. The elevated
+  `install.ps1` verifies every packaged file against `SHA256SUMS.txt` before
+  changing the machine, stages and ACL-locks a new install tree next to
+  Program Files, re-hashes staged copies, then stops and disarms existing WFP
+  rules, stops product processes and swaps directories; it installs/updates
+  the service, replaces the ProgramData tree DACL with SYSTEM/Administrators
+  full control and Administrators ownership so LocalSystem can use it
+  without granting the installing account's own SID direct write, writes the
+  installing user's SID to `users.conf` whose ACL is writable only by
+  SYSTEM/Administrators, creates Start Menu shortcuts and an uninstall
+  registry entry whose uninstall commands request elevation, and registers the
+  per-user browser host for the running account. On failure it restores
+  previous binaries/service/users.conf where possible; WFP rules stay disarmed
+  for manual re-arm. `uninstall.ps1` preflights missing firewall/service
+  tools and reparse-point trees before touching state, unregisters that host,
+  stops the service, requires `steadipie-win-fw.exe disarm` to succeed before
+  removing binaries, runs the service uninstaller to restore DNS, and removes
+  shortcuts/registry/Program Files (ProgramData and LocalAppData kept unless
+  `-Purge`, which also rejects reparse-point trees before recursive removal).
+  An elevated PowerShell script installer from the ZIP is used instead of
+  NSIS/WiX/MSI (no installer-toolchain dependency), and `<slug>-win*.exe`
+  names are retained.
+  `tools/sign.ps1` is an explicit Authenticode signing hook; the current
+  cross-built artifact is unsigned. What this does not cover: PowerShell
+  scripts and `icacls` ACL/ownership changes were not executed on a real
+  Windows host here (static/packaging tests only; use docs/WINDOWS_VM.md on an
+  elevated VM), per-user HKCU native-host registration by an elevated
+  different admin account belongs to that account (other users run
+  `--register`/`--unregister` themselves), and public release artifacts need
+  Authenticode signing before upload.
 - Windows global panic hotkey (WP16): `steadipie-win-hotkey.exe` runs as the
   normal user in an interactive desktop session and registers one combo via
   `RegisterHotKey(NULL, ..., MOD_NOREPEAT, ...)`; it has no window or shell,

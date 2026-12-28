@@ -1593,14 +1593,15 @@ int save_settings(const char *socket_path,
 
     n = snprintf(request, sizeof request,
                  "{\"" MW_IPC_F_ID "\":40,\"" MW_IPC_F_CMD "\":\"" MW_IPC_CMD_SET_SETTINGS "\",\"" MW_IPC_F_INTERVAL "\":%d,"
-                 "\"" MW_IPC_F_ENDPOINT_COUNT "\":%zu",
-                 (int)settings->interval, count);
+                 "\"" MW_IPC_F_ENDPOINT_COUNT "\":%llu",
+                 (int)settings->interval, (unsigned long long)count);
     if (n < 0 || (size_t)n >= sizeof request)
         return 0;
     used = (size_t)n;
     for (i = 0; i < count; i++) {
         n = snprintf(request + used, sizeof request - used,
-                     ",\"" MW_IPC_F_ENDPOINT_PREFIX "%zu\":\"%s\"", i, urls[i]);
+                     ",\"" MW_IPC_F_ENDPOINT_PREFIX "%llu\":\"%s\"",
+                     (unsigned long long)i, urls[i]);
         if (n < 0 || (size_t)n >= sizeof request - used)
             return 0;
         used += (size_t)n;
@@ -1766,26 +1767,29 @@ int write_kill_switch_settings(const char *socket_path,
                  "\"" MW_IPC_F_ARM_AT_STARTUP "\":%d,"
                  "\"" MW_IPC_F_ALLOW_LAN "\":%d,\"" MW_IPC_F_ALLOW_IPV6_TUNNEL "\":%d,"
                  "\"" MW_IPC_F_BLOCK_ON_STOP "\":%d,"
-                 "\"" MW_IPC_F_PIN_COUNT "\":%zu,\"" MW_IPC_F_EXEMPT_COUNT "\":%zu,\"" MW_IPC_F_AUTO_RESUME "\":%d",
+                 "\"" MW_IPC_F_PIN_COUNT "\":%llu,\"" MW_IPC_F_EXEMPT_COUNT "\":%llu,\"" MW_IPC_F_AUTO_RESUME "\":%d",
                  settings->enabled, settings->expected,
                  settings->arm_at_startup ? 1 : 0,
                  settings->allow_lan, settings->allow_ipv6_tunnel,
                  settings->block_on_stop ? 1 : 0,
-                 settings->pin_count, settings->exempt_count,
+                 (unsigned long long)settings->pin_count,
+                 (unsigned long long)settings->exempt_count,
                  (int)settings->auto_resume);
     if (n < 0 || (size_t)n >= sizeof request)
         return 0;
     used = (size_t)n;
     for (i = 0; i < settings->pin_count; i++) {
         n = snprintf(request + used, sizeof request - used,
-                     ",\"" MW_IPC_F_PIN_PREFIX "%zu\":\"%s\"", i, settings->pins[i]);
+                     ",\"" MW_IPC_F_PIN_PREFIX "%llu\":\"%s\"",
+                     (unsigned long long)i, settings->pins[i]);
         if (n < 0 || (size_t)n >= sizeof request - used)
             return 0;
         used += (size_t)n;
     }
     for (i = 0; i < settings->exempt_count; i++) {
         n = snprintf(request + used, sizeof request - used,
-                     ",\"" MW_IPC_F_EXEMPT_PREFIX "%zu\":\"%s\"", i, settings->exempt[i]);
+                     ",\"" MW_IPC_F_EXEMPT_PREFIX "%llu\":\"%s\"",
+                     (unsigned long long)i, settings->exempt[i]);
         if (n < 0 || (size_t)n >= sizeof request - used)
             return 0;
         used += (size_t)n;
@@ -1909,7 +1913,8 @@ int write_reconnect_settings(const char *socket_path,
     used = (size_t)n;
     for (i = 0; i < (size_t)count; i++) {
         n = snprintf(request + used, sizeof request - used,
-                     ",\"" MW_IPC_F_ARG_PREFIX "%zu\":\"%s\"", i, args[i]);
+                     ",\"" MW_IPC_F_ARG_PREFIX "%llu\":\"%s\"",
+                     (unsigned long long)i, args[i]);
         if (n < 0 || (size_t)n >= sizeof request - used)
             return 0;
         used += (size_t)n;
@@ -2195,7 +2200,8 @@ int write_reputation_settings(const char *socket_path,
     used = (size_t)n;
     for (i = 0; i < (size_t)count; i++) {
         n = snprintf(request + used, sizeof request - used,
-                     ",\"" MW_IPC_F_URL_PREFIX "%zu\":\"%s\"", i, args[i]);
+                     ",\"" MW_IPC_F_URL_PREFIX "%llu\":\"%s\"",
+                     (unsigned long long)i, args[i]);
         if (n < 0 || (size_t)n >= sizeof request - used)
             return 0;
         used += (size_t)n;

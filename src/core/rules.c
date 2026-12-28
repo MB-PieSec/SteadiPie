@@ -408,13 +408,15 @@ mw_err mw_rules_compile_nft(const mw_rule_set *set, char *out, size_t cap,
             /* Direct cgroup rules bypass the tunnel restriction for IPv4;
              * IPv6 must stay dropped outside the tunnel (F15). */
             n = snprintf(out + off, cap - off,
-                         "        meta nfproto ipv4 socket cgroupv2 level %zu "
+                         "        meta nfproto ipv4 socket cgroupv2 level %llu "
                          "\"%s\" accept\n",
-                         mw_fw_cgroup_level(r->cgroup), r->cgroup);
+                         (unsigned long long)mw_fw_cgroup_level(r->cgroup),
+                         r->cgroup);
         } else {
             n = snprintf(out + off, cap - off,
-                         "        socket cgroupv2 level %zu \"%s\" drop\n",
-                         mw_fw_cgroup_level(r->cgroup), r->cgroup);
+                         "        socket cgroupv2 level %llu \"%s\" drop\n",
+                         (unsigned long long)mw_fw_cgroup_level(r->cgroup),
+                         r->cgroup);
         }
         if (n < 0 || (size_t)n >= cap - off)
             return MW_ERR_RANGE;

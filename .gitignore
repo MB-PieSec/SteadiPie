@@ -16,6 +16,8 @@
 /build-pkg/
 /build-win/
 /build-audit/
+/dist/
+__pycache__/
 
 # Generated extension folders in the source tree (CMake configure).
 /extension/chromium/

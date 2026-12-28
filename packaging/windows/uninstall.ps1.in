@@ -1,0 +1,180 @@
+#Requires -Version 5.1
+#Requires -RunAsAdministrator
+<#
+.SYNOPSIS
+Stops and uninstalls @MW_PRODUCT_NAME@ @PROJECT_VERSION@.
+
+.DESCRIPTION
+Unregisters the current user's browser native messaging host, stops the
+Windows service, disarms WFP, restores DNS through the service uninstaller,
+removes shortcuts/Add-Remove Programs metadata and the fixed Program Files
+payload. ProgramData state is retained unless -Purge is supplied. Refuses to
+delete payloads when required firewall/service tools are missing and rejects
+reparse-point trees before recursive deletion.
+#>
+[CmdletBinding()]
+param(
+    [switch]$Purge
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = "Stop"
+$ProductName = "@MW_PRODUCT_NAME@"
+$ProductSlug = "@MW_PRODUCT_SLUG@"
+$InstallDir = Join-Path $env:ProgramFiles $ProductName
+$DataDir = Join-Path $env:ProgramData $ProductSlug
+$SvcName = $ProductSlug
+$ExeSvc = Join-Path $InstallDir ($ProductSlug + "-win-svc.exe")
+$ExeFw = Join-Path $InstallDir ($ProductSlug + "-win-fw.exe")
+$ExeHost = Join-Path $InstallDir ($ProductSlug + "-win-native-host.exe")
+$startMenu = Join-Path $env:ProgramData "Microsoft\Windows\Start Menu\Programs"
+$uninstallKey = "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\" + $ProductSlug
+
+function Invoke-Tool {
+    param([string]$Path, [string[]]$ToolArgs)
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+        throw "Missing required program: $Path"
+    }
+    Write-Host ("> " + $Path + " " + ($ToolArgs -join " "))
+    & $Path @ToolArgs
+    if ($LASTEXITCODE -ne 0) {
+        throw ("Command failed with exit code {0}: {1}" -f $LASTEXITCODE, $Path)
+    }
+}
+
+function Assert-NotReparsePath {
+    param([string]$Path)
+    $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+    if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+        throw "Refusing reparse-point path: $Path"
+    }
+}
+
+function Assert-NotReparseTree {
+    param([string]$Path)
+    if (-not (Test-Path -LiteralPath $Path)) {
+        return
+    }
+    Assert-NotReparsePath $Path
+    foreach ($item in @(Get-ChildItem -LiteralPath $Path -Recurse -Force -ErrorAction Stop)) {
+        if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw "Refusing recursive operation on a reparse-point tree: $($item.FullName)"
+        }
+    }
+}
+
+function Stop-ProductProcesses {
+    foreach ($proc in @(Get-Process -Name ($ProductSlug + "-win*") -ErrorAction SilentlyContinue)) {
+        if ($proc.ProcessName -ieq ($ProductSlug + "-win-svc")) {
+            continue
+        }
+        Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+    }
+    Start-Sleep -Milliseconds 300
+}
+
+
+# Do not hold a current directory inside the tree that is removed below.
+Set-Location -LiteralPath $env:SystemRoot
+
+$installPresent = Test-Path -LiteralPath $InstallDir
+$svc = Get-Service -Name $SvcName -ErrorAction SilentlyContinue
+$dataPresent = Test-Path -LiteralPath $DataDir
+$marker = Join-Path $DataDir "local-disarm"
+$userData = Join-Path $env:LOCALAPPDATA $ProductSlug
+
+# Preflight before touching anything: fail closed if WFP/service tools are
+# missing instead of deleting binaries while filters/service state remain.
+if ($installPresent -or $null -ne $svc) {
+    if (-not (Test-Path -LiteralPath $ExeFw -PathType Leaf)) {
+        throw ("Cannot clear WFP rules: {0} is missing. Restore the installation or run the original package's disarm before uninstalling." -f $ExeFw)
+    }
+}
+if ($null -ne $svc -and -not (Test-Path -LiteralPath $ExeSvc -PathType Leaf)) {
+    throw ("Service {0} is registered but {1} is missing; restore the service binary before uninstalling." -f $SvcName, $ExeSvc)
+}
+if ($installPresent) {
+    Assert-NotReparseTree $InstallDir
+}
+if ($dataPresent) {
+    Assert-NotReparseTree $DataDir
+}
+if ($Purge -and (Test-Path -LiteralPath $userData)) {
+    Assert-NotReparseTree $userData
+}
+
+Stop-ProductProcesses
+
+if (Test-Path -LiteralPath $ExeHost -PathType Leaf) {
+    & $ExeHost "--unregister"
+    if ($LASTEXITCODE -ne 0) {
+        Write-Warning "Native-host unregistration reported an error; check HKCU NativeMessagingHosts entries."
+    }
+}
+
+if ($null -ne $svc) {
+    if ($svc.Status -ne "Stopped") {
+        if (Test-Path -LiteralPath $ExeSvc -PathType Leaf) {
+            Invoke-Tool $ExeSvc @("stop")
+        } else {
+            Stop-Service -Name $SvcName -Force
+        }
+    }
+}
+# Always remove the kill-switch rules before deleting the binaries; fail the
+# uninstall if WFP cannot be cleared so the recovery command remains available.
+if (Test-Path -LiteralPath $ExeFw -PathType Leaf) {
+    Invoke-Tool $ExeFw @("disarm")
+} elseif ($installPresent -or $null -ne $svc) {
+    throw "Cannot disarm WFP because the firewall tool is missing; refusing to remove payload."
+}
+if (Test-Path -LiteralPath $marker) {
+    Assert-NotReparsePath $marker
+    Remove-Item -LiteralPath $marker -Force
+}
+$svcUninstalled = $false
+if (Test-Path -LiteralPath $ExeSvc -PathType Leaf) {
+    Invoke-Tool $ExeSvc @("uninstall")
+    $svcUninstalled = $true
+} elseif ($null -ne $svc) {
+    throw "Cannot uninstall service because the service binary is missing; refusing to remove payload."
+} elseif ($dataPresent) {
+    # Service is already gone and the binary is unavailable; still remove the
+    # DNS journal through the installer's stored path only if the binary exists.
+    Write-Warning "Service binary missing; DNS journal restore skipped. Run dns-restore from a restored installation if DNS settings remain changed."
+}
+
+foreach ($link in @(
+    (Join-Path $startMenu ($ProductName + ".lnk")),
+    (Join-Path $startMenu ("Uninstall " + $ProductName + ".lnk"))
+)) {
+    if (Test-Path -LiteralPath $link -PathType Leaf) {
+        Remove-Item -LiteralPath $link -Force
+    }
+}
+if (Test-Path -Path $uninstallKey) {
+    Remove-Item -Path $uninstallKey -Recurse -Force
+}
+if (Test-Path -LiteralPath $InstallDir) {
+    Assert-NotReparseTree $InstallDir
+    Stop-ProductProcesses
+    Set-Location -LiteralPath $env:SystemRoot
+    Remove-Item -LiteralPath $InstallDir -Recurse -Force
+}
+if ($Purge) {
+    if (Test-Path -LiteralPath $userData) {
+        Assert-NotReparseTree $userData
+        Remove-Item -LiteralPath $userData -Recurse -Force
+    }
+    if (Test-Path -LiteralPath $DataDir) {
+        Assert-NotReparseTree $DataDir
+        Remove-Item -LiteralPath $DataDir -Recurse -Force
+    }
+    Write-Host "Purged ProgramData and current-user data for $ProductName."
+} else {
+    Write-Host "Kept ProgramData state in $DataDir (use -Purge to remove it)."
+}
+if (-not $svcUninstalled -and $dataPresent) {
+    Write-Host "Service removal was not run; existing ProgramData state retained."
+}
+Write-Host ("Uninstalled {0}." -f $ProductName)
