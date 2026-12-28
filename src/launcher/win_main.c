@@ -21,6 +21,7 @@
 #include <mw/tz_map.h>
 #include <mw/win_path.h>
 #include <windows.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -30,6 +31,23 @@
 #define MW_BROWSER_NONE 0
 #define MW_BROWSER_FIREFOX 1
 #define MW_BROWSER_CHROMIUM 2
+
+static void trace(const char *fmt, ...)
+{
+    const char *p = getenv("MW_TEST_LAUNCHER_TRACE");
+    FILE *f;
+    va_list ap;
+
+    if (!p || !p[0])
+        return;
+    f = fopen(p, "a");
+    if (!f)
+        return;
+    va_start(ap, fmt);
+    vfprintf(f, fmt, ap);
+    va_end(ap);
+    fclose(f);
+}
 
 static int call_daemon(const char *socket_path, const char *request,
                        uint64_t expected_id, mw_json_obj *reply)
@@ -701,11 +719,14 @@ static int spawn_and_wait(char **argv, int argc, wchar_t *env, int *code_out)
                         NULL, &si, &pi)) {
         DWORD e = GetLastError();
 
+        trace("CreateProcess failed err=%lu\n", (unsigned long)e);
         fprintf(stderr, "%s-win-run: cannot start '%s' (Win32 error %lu)\n",
                 MW_PRODUCT_SLUG, argv[0], (unsigned long)e);
         goto done;
     }
+    trace("CreateProcess pid=%lu\n", (unsigned long)pi.dwProcessId);
     if (!AssignProcessToJobObject(job, pi.hProcess)) {
+        trace("AssignJob failed err=%lu\n", (unsigned long)GetLastError());
         (void)TerminateProcess(pi.hProcess, 1);
         (void)WaitForSingleObject(pi.hProcess, 5000);
         CloseHandle(pi.hThread);
@@ -713,6 +734,7 @@ static int spawn_and_wait(char **argv, int argc, wchar_t *env, int *code_out)
         goto done;
     }
     if (ResumeThread(pi.hThread) == (DWORD)-1) {
+        trace("Resume failed err=%lu\n", (unsigned long)GetLastError());
         (void)TerminateJobObject(job, 1);
         (void)WaitForSingleObject(pi.hProcess, 5000);
         CloseHandle(pi.hThread);
@@ -720,6 +742,7 @@ static int spawn_and_wait(char **argv, int argc, wchar_t *env, int *code_out)
         goto done;
     }
     wait_rc = WaitForSingleObject(pi.hProcess, INFINITE);
+    trace("Wait returned %lu\n", (unsigned long)wait_rc);
     if (wait_rc == WAIT_OBJECT_0) {
         DWORD code = 1;
 
@@ -942,10 +965,19 @@ int main(int argc, char **argv)
                 MW_PRODUCT_SLUG);
         return 1;
     }
+    trace("browser=%s kind=%d argc=%d\n", browser_path, browser_kind,
+          child_argc);
+    {
+        int i;
+        for (i = 0; i < child_argc; i++)
+            trace(" argv[%d]=%s\n", i, child_argv[i]);
+    }
     if (!spawn_and_wait(child_argv, child_argc, env, &exit_code)) {
+        trace("spawn failed\n");
         free(env);
         return 1;
     }
+    trace("spawn ok exit=%d\n", exit_code);
     free(env);
     return exit_code;
 }

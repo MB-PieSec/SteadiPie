@@ -259,7 +259,13 @@ static int run_cmd(const char *launcher, const char *const extra[],
         args[argc++] = extra[i];
     args[argc] = NULL;
     *code = -1;
-    return mw_win_proc_run(args, (size_t)argc, 20000, code) == MW_OK;
+    {
+        mw_err rc = mw_win_proc_run(args, (size_t)argc, 20000, code);
+        if (rc != MW_OK)
+            fprintf(stderr, "DBG run_cmd rc=%d code=%d arg0=%s\n",
+                    (int)rc, *code, args[0]);
+        return rc == MW_OK;
+    }
 }
 
 int main(int argc, char **argv)
@@ -415,7 +421,39 @@ int main(int argc, char **argv)
     args[8] = "--headless";
     args[9] = "https://example.com/a b";
     (void)DeleteFileA(report);
+    {
+        char trace_path[1500];
+        (void)snprintf(trace_path, sizeof trace_path, "%s.trace", report);
+        (void)DeleteFileA(trace_path);
+        set_env_var("MW_TEST_LAUNCHER_TRACE", trace_path);
+    }
+    {
+        wchar_t found[4096];
+        DWORD n = SearchPathW(NULL, L"firefox.exe", NULL,
+                              (DWORD)(sizeof found / sizeof found[0]),
+                              found, NULL);
+        fprintf(stderr, "DBG fakebin=%s wff=%ls pathlen=%zu SearchPathW=%lu "
+                "err=%lu found=%ls\n", fakebin, wff, strlen(old_path),
+                (unsigned long)n, (unsigned long)GetLastError(),
+                n > 0 && n < sizeof found / sizeof found[0] ? found : L"(none)");
+    }
     MW_CHECK(run_cmd(launcher, args, 10, &code));
+    fprintf(stderr, "DBG firefox code=%d\n", code);
+    {
+        char trace_path[1500], tbuf[2048];
+        FILE *tf;
+        size_t got;
+        (void)snprintf(trace_path, sizeof trace_path, "%s.trace", report);
+        tf = fopen(trace_path, "rb");
+        if (tf) {
+            got = fread(tbuf, 1, sizeof tbuf - 1, tf);
+            tbuf[got] = '\0';
+            fclose(tf);
+            fprintf(stderr, "DBG trace:\n%s\n", tbuf);
+        } else {
+            fprintf(stderr, "DBG no trace file\n");
+        }
+    }
     MW_CHECK(code == 0);
     MW_CHECK(read_file_plain(report, content, sizeof content));
     MW_CHECK(strstr(content, "ARG1=-profile\n") != NULL);
@@ -451,7 +489,18 @@ int main(int argc, char **argv)
     args[8] = "--headless";
     args[9] = "https://example.com/";
     (void)DeleteFileA(report);
+    {
+        wchar_t found[4096];
+        DWORD n = SearchPathW(NULL, L"firefox.exe", NULL,
+                              (DWORD)(sizeof found / sizeof found[0]),
+                              found, NULL);
+        fprintf(stderr, "DBG fakebin=%s wff=%ls pathlen=%zu SearchPathW=%lu "
+                "err=%lu found=%ls\n", fakebin, wff, strlen(old_path),
+                (unsigned long)n, (unsigned long)GetLastError(),
+                n > 0 && n < sizeof found / sizeof found[0] ? found : L"(none)");
+    }
     MW_CHECK(run_cmd(launcher, args, 10, &code));
+    fprintf(stderr, "DBG firefox code=%d\n", code);
     MW_CHECK(code == 0);
     MW_CHECK(read_file_plain(report, content, sizeof content));
     MW_CHECK(mw_win_path_join(brow_root, "work", browser_dir,

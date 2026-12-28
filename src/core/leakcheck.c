@@ -82,19 +82,19 @@ static void ipv6_check(const mw_leak_input *in, mw_leak_check *c)
     }
     if (in->ipv6_tunnel) {
         (void)snprintf(detail, sizeof detail,
-                       "Global IPv6 %s is on tunnel interface %s.",
+                       "Global IPv6 %.45s is on tunnel interface %.200s.",
                        in->ipv6_addr, in->ipv6_iface);
         check_init(c, "ipv6", "IPv6", MW_LEAK_PASS, detail, "");
         return;
     }
     (void)snprintf(detail, sizeof detail,
-                   "A global IPv6 address (%s) is present on %s. The armed "
-                   "baseline and blocked rules drop IPv6 outside tunnel "
+                   "A global IPv6 address (%.45s) is present on %.120s. The "
+                   "armed baseline and blocked rules drop IPv6 outside tunnel "
                    "interfaces; if disabled or paused this is a leak.",
                    in->ipv6_addr, in->ipv6_iface);
     (void)snprintf(fix, sizeof fix,
-                   "If your tunnel does not carry IPv6, disable IPv6 on %s or "
-                   "block it in the firewall; otherwise confirm that IPv6 is "
+                   "If your tunnel does not carry IPv6, disable IPv6 on %.170s "
+                   "or block it in the firewall; otherwise confirm that IPv6 is "
                    "routed through the tunnel.",
                    in->ipv6_iface);
     {
