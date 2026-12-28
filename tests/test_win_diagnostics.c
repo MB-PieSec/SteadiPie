@@ -125,7 +125,7 @@ int main(void)
     char users_path[1400], config_path[1400], helper_path[1400];
     char manifest_path[1400], pipe_path[256];
     char manifest[1800], escaped_helper[1400];
-    char sid[MW_IPC_SID_MAX], users_text[256];
+    char sid[MW_IPC_SID_MAX], users_text[320];
     uint64_t nonce = 0;
     mw_ipc_server *server = NULL;
     mw_diag_report r;

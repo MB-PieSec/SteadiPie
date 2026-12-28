@@ -156,7 +156,7 @@ provides the Windows equivalent of the hardened profile launch:
   from the profile locale, tracking protection, ICE host hiding). Chromium:
   `--user-data-dir=<dir>` and `--lang=<locale>`.
 - Browser discovery: Firefox or Chromium/Chrome/Edge/Brave under
-  `ProgramFiles`, `ProgramFiles(x86)`, `LOCALAPPDATA`, then `PATH`; missing
+  `LOCALAPPDATA`, `ProgramFiles`, `ProgramFiles(x86)`, then `PATH`; missing
   browser exits 127. Extra arguments after `--` pass through unchanged.
 - Profile timezone/locale environment is applied by the same Windows launcher
   path (`TZ` mapped to IANA when possible, `LANG`/`LC_ALL`). `--netns` remains

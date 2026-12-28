@@ -751,7 +751,7 @@ steadipie-win-run.exe [--socket PATH] [--cgroup-root PATH] [--netns]
   service; `--cgroup-root` is accepted for CLI compatibility and ignored
   because Windows uses WFP app-id rules, not cgroups.
 - Hardened browser launch discovers Firefox or Chromium/Chrome/Edge/Brave under
-  `ProgramFiles`, `ProgramFiles(x86)`, `LOCALAPPDATA`, then `PATH` (missing
+  `LOCALAPPDATA`, `ProgramFiles`, `ProgramFiles(x86)`, then `PATH` (missing
   browser exits 127). Per-profile data lives under
   `%LOCALAPPDATA%\<slug>\browsers\<profile>\<kind>` (override:
   `--browser-root`): the root, profile and kind directories are created with
