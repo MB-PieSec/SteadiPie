@@ -20,9 +20,10 @@ steps below: see [Windows VM acceptance checklist](WINDOWS_VM.md) and
    `tools\vm-check.ps1`, then the WFP `--dev-revert-after` drills, service
    stop/crash/DNS/timezone checks, UI/tray/launcher/browser/hotkey checks and
    upgrade/uninstall/purge tests in `WINDOWS_VM.md`.
-4. The 0.4.0 Windows package is **unsigned** and no v0.4.0 GitHub Release asset
-   is uploaded yet; sign with `tools\sign.ps1` and have the owner explicitly
-   upload after the VM run.
+4. The 0.4.0 Windows preview ZIP is published as a GitHub Release asset but is
+   **unsigned** and real elevated VM acceptance is still pending. Sign with
+   `tools\sign.ps1`, rebuild and publish a signed release only after the VM
+   run passes.
 
 ## Package build and metadata check
 

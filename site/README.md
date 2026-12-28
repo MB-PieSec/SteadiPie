@@ -32,7 +32,7 @@ assets (self-hosted Inter and Geist Mono, screenshots, logo, CSS and JS).
 
 The check covers template placeholders, local asset references, docs pages,
 internal links and anchors, the tracked Windows 0.4.0 artifact name/SHA-256,
-honest dev-preview and unsigned notes, absence of dead v0.4.0 release links,
+published Windows release/sidecar links, honest unsigned/preview notes,
 restrictive CSP, honesty copy and forbidden claims.
 
 ## Deploy

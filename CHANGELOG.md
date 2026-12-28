@@ -26,9 +26,10 @@ All notable changes to SteadiPie are recorded here. Versions follow
 - CI coverage for Windows x64 native MSYS2 builds and Linux-cross MinGW/Wine
   tests, plus a manual Windows release-package workflow and dependency fetch
   helper (`scripts/fetch_windows_cross_deps.py`).
-- Site and docs now list the Windows dev-preview artifact, install/VM guides,
-  platform status and honest limitations; landing page download rows use
-  local build instructions instead of dead 0.4.0 GitHub release links.
+- The unsigned 0.4.0 Windows preview ZIP is published as a GitHub Release
+  asset with a SHA-256 sidecar; site, README and docs link to the download and
+  list install/VM guides, platform status and honest limitations. Linux 0.4.0
+  packages are built locally from source.
 
 ### Changed
 

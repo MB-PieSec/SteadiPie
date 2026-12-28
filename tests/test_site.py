@@ -293,18 +293,27 @@ def main():
             for url in expected:
                 if f'href="{url}"' not in html_text:
                     errors.append(f"missing required link: {url}")
-            for dead in (f"releases/download/v{version}",
-                         f"releases/tag/v{version}"):
-                if dead in html_text:
-                    errors.append(f"site links to unuploaded {version} release: {dead}")
-            if windows_zip and windows_zip not in html_text:
-                errors.append(f"landing page does not list {windows_zip}")
+            if f"releases/tag/v{version}" not in html_text:
+                errors.append("site does not link the 0.4.0 release notes")
+            if windows_zip:
+                win_zip_url = (f"https://github.com/MB-PieSec/{product}/releases/download/"
+                               f"v{version}/{windows_zip}")
+                if win_zip_url not in html_text:
+                    errors.append("landing page does not link the published Windows ZIP")
+                if win_zip_url + ".sha256" not in html_text:
+                    errors.append("landing page does not link the Windows ZIP SHA-256 sidecar")
+                if windows_zip not in html_text:
+                    errors.append(f"landing page does not list {windows_zip}")
             if windows_sha and windows_sha not in html_text:
                 errors.append("landing page does not show the Windows artifact SHA-256")
-            for phrase in (f"{version} dev preview",
-                           f"no {version} GitHub release assets are uploaded yet"):
+            for phrase in (f"{version} Windows preview",
+                           "real elevated Windows VM acceptance is still pending",
+                           "unsigned"):
                 if phrase not in html_text:
                     errors.append(f"honest preview note missing: {phrase}")
+            for deadpkg in (f"releases/download/v{version}/{slug}_",):
+                if deadpkg in html_text:
+                    errors.append("site links to unuploaded Linux release package")
 
             text = re.sub(r"\s+", " ",
                           re.sub(r"<[^>]+>", " ", strip_code(html_text)))

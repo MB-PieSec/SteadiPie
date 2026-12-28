@@ -13,8 +13,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/MB-PieSec/SteadiPie/releases"><strong>Published releases on GitHub</strong></a><br>
-  <sub>0.4.0 Linux and Windows preview artifacts are built locally from this source tree; no 0.4.0 GitHub release assets are uploaded yet · <a href="#install">Install</a> · <a href="#build-from-source">Build from source</a></sub>
+  <a href="https://github.com/MB-PieSec/SteadiPie/releases/download/v0.4.0/SteadiPie-0.4.0-windows-x64.zip"><strong>Download 0.4.0 Beta Windows x64 ZIP preview (unsigned)</strong></a><br>
+  <sub>The Windows preview ZIP is published as a GitHub Release asset; it is unsigned and real elevated VM acceptance is pending. Linux 0.4.0 packages build locally · <a href="#install">Install</a> · <a href="#build-from-source">Build from source</a></sub>
 </p>
 
 <p align="center">
@@ -92,11 +92,14 @@ checklist are in [Install and acceptance test](docs/INSTALL_TEST.md).
 
 ### Windows 10/11 x64 — preview
 
-The 0.4.0 Windows artifact is `SteadiPie-0.4.0-windows-x64.zip` with a `.sha256`
-sidecar. It is currently a local/dev-preview build: no 0.4.0 GitHub release
-asset has been uploaded, the package is unsigned, and real elevated Windows VM
-acceptance is still pending. Build it from Linux with the MinGW-w64 cross
-toolchain after fetching the MSYS2 libraries:
+The 0.4.0 Windows artifact `SteadiPie-0.4.0-windows-x64.zip` is published as an
+**unsigned preview GitHub Release asset**:
+[SteadiPie-0.4.0-windows-x64.zip](https://github.com/MB-PieSec/SteadiPie/releases/download/v0.4.0/SteadiPie-0.4.0-windows-x64.zip) ·
+[SHA-256](https://github.com/MB-PieSec/SteadiPie/releases/download/v0.4.0/SteadiPie-0.4.0-windows-x64.zip.sha256).
+The package is unsigned and real elevated Windows VM acceptance is still
+pending; use a disposable VM snapshot. Verify the sidecar with
+`sha256sum -c` before extracting. To build it yourself from Linux, fetch the
+MSYS2 libraries and cross-build with the MinGW-w64 toolchain:
 
 ```bash
 python3 scripts/fetch_windows_cross_deps.py --prefix "$HOME/msys2/mingw64"
