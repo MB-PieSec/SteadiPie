@@ -1,0 +1,139 @@
+name: Linux Packages
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing GitHub release tag to upload packages to
+        required: true
+        default: v0.4.0
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: linux-packages-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  deb:
+    name: Debian/Ubuntu .deb
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake git openssl python3 nodejs \
+            libcurl4-openssl-dev libssl-dev libsodium-dev \
+            libmaxminddb-dev libx11-dev
+      - name: Configure and build
+        run: |
+          cmake -S . -B build-pkg -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
+          cmake --build build-pkg -j"$(nproc)"
+      - name: Build and verify .deb
+        run: |
+          (cd build-pkg && cpack -G DEB)
+          dpkg-deb -I build-pkg/steadipie_*_amd64.deb
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-deb
+          path: build-pkg/steadipie_*_amd64.deb
+          if-no-files-found: error
+
+  rpm:
+    name: Fedora RPM
+    runs-on: ubuntu-latest
+    container: fedora:42
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install build dependencies
+        run: |
+          dnf install -y \
+            gcc cmake make git tar diffutils \
+            openssl-devel libcurl-devel libsodium-devel \
+            libmaxminddb-devel libX11-devel rpm-build
+      - name: Configure and build
+        run: |
+          cmake -S . -B build-pkg -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
+          cmake --build build-pkg -j"$(nproc)"
+      - name: Build and verify .rpm
+        run: |
+          (cd build-pkg && cpack -G RPM)
+          rpm -qpi build-pkg/steadipie-*.rpm
+          rpm -qp --requires build-pkg/steadipie-*.rpm
+          rpm -qp --recommends build-pkg/steadipie-*.rpm || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-rpm
+          path: build-pkg/steadipie-*.rpm
+          if-no-files-found: error
+
+  arch:
+    name: Arch Linux package
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install build dependencies
+        run: |
+          pacman -Syu --noconfirm --needed \
+            base-devel cmake git tar curl openssl libsodium \
+            libmaxminddb libx11 nftables systemd gawk ca-certificates logrotate zstd
+      - name: Generate PKGBUILD and source tarball
+        run: |
+          cmake -S . -B build-pkg -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
+          PKGNAME=$(sed -n 's/^pkgname=//p' build-pkg/PKGBUILD)
+          PKGVER=$(sed -n 's/^pkgver=//p' build-pkg/PKGBUILD)
+          mkdir -p /tmp/archbuild dist/linux
+          cp build-pkg/PKGBUILD "build-pkg/$PKGNAME.install" /tmp/archbuild/
+          tar --exclude-vcs --exclude='./build*' --exclude='./dist' --exclude='*.tar.gz' \
+            --transform "s,^\./,$PKGNAME-$PKGVER/," \
+            -czf "/tmp/archbuild/$PKGNAME-$PKGVER.tar.gz" .
+          chown -R builder:builder /tmp/archbuild 2>/dev/null || true
+      - name: Build package as non-root
+        run: |
+          useradd -m builder 2>/dev/null || true
+          chown -R builder:builder /tmp/archbuild
+          su builder -c 'cd /tmp/archbuild && makepkg -f --nodeps'
+          cp /tmp/archbuild/*.pkg.tar.zst dist/linux/
+          pacman -Qip dist/linux/*.pkg.tar.zst
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-arch
+          path: dist/linux/*.pkg.tar.zst
+          if-no-files-found: error
+
+  publish:
+    name: Publish packages to release
+    needs: [deb, rpm, arch]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist/linux
+          merge-multiple: true
+      - name: Add existing Windows assets and write SHA256SUMS
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          gh release download "$TAG" --pattern 'SteadiPie-*-windows-x64.zip' --dir dist/linux --clobber
+          gh release download "$TAG" --pattern 'SteadiPie-*-windows-x64.zip.sha256' --dir dist/linux --clobber
+          cd dist/linux
+          ls -l
+          sha256sum *.deb *.rpm *.pkg.tar.zst SteadiPie-*-windows-x64.zip SteadiPie-*-windows-x64.zip.sha256 > SHA256SUMS
+          cat SHA256SUMS
+      - name: Upload packages and SHA256SUMS
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          gh release upload "$TAG" dist/linux/* --clobber
+          gh release view "$TAG" --json assets --jq '.assets[].name'
