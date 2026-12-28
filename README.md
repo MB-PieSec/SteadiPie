@@ -14,7 +14,8 @@
 
 <p align="center">
   <a href="https://github.com/MB-PieSec/SteadiPie/releases/download/v0.4.0/SteadiPie-0.4.0-windows-x64.zip"><strong>Download 0.4.0 Beta Windows x64 ZIP preview (unsigned)</strong></a><br>
-  <sub>The Windows preview ZIP is published as a GitHub Release asset; it is unsigned and real elevated VM acceptance is pending. Linux 0.4.0 packages build locally · <a href="#install">Install</a> · <a href="#build-from-source">Build from source</a></sub>
+  <a href="https://github.com/MB-PieSec/SteadiPie/releases/download/v0.4.0/steadipie_0.4.0_amd64.deb"><strong>Download 0.4.0 Beta Linux .deb (Debian/Ubuntu amd64)</strong></a><br>
+  <sub>Windows ZIP and Debian package are published as GitHub Release assets; Windows is unsigned/VM-pending. RPM/Arch 0.4.0 packages build locally · <a href="#install">Install</a> · <a href="#build-from-source">Build from source</a></sub>
 </p>
 
 <p align="center">
@@ -60,11 +61,12 @@ SteadiPie works **with** the connection you already use — a VPN tunnel or your
 
 ## Install
 
-### Linux packages — build 0.4.0 locally
+### Linux packages — 0.4.0
 
-0.4.0 Linux packages are not uploaded to GitHub Releases yet. Build them from
-this source tree; the latest published beta packages remain available on the
-[GitHub Releases page](https://github.com/MB-PieSec/SteadiPie/releases).
+The Debian/Ubuntu amd64 package is published on the [0.4.0 release](https://github.com/MB-PieSec/SteadiPie/releases/tag/v0.4.0):
+[steadipie_0.4.0_amd64.deb](https://github.com/MB-PieSec/SteadiPie/releases/download/v0.4.0/steadipie_0.4.0_amd64.deb)
+([SHA256SUMS](https://github.com/MB-PieSec/SteadiPie/releases/download/v0.4.0/SHA256SUMS)).
+RPM and Arch 0.4.0 packages are built locally from this source tree.
 
 Build a Release tree configured for `/usr` and create a package:
 

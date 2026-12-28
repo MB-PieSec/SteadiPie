@@ -311,9 +311,17 @@ def main():
                            "unsigned"):
                 if phrase not in html_text:
                     errors.append(f"honest preview note missing: {phrase}")
-            for deadpkg in (f"releases/download/v{version}/{slug}_",):
+            deb_url = (f"https://github.com/MB-PieSec/{product}/releases/download/"
+                       f"v{version}/{slug}_{version}_amd64.deb")
+            if deb_url not in html_text:
+                errors.append("landing page does not link the published Debian package")
+            if (f"https://github.com/MB-PieSec/{product}/releases/download/"
+                    f"v{version}/SHA256SUMS") not in html_text:
+                errors.append("landing page does not link release SHA256SUMS")
+            for deadpkg in (f"releases/download/v{version}/{slug}-{version}-1",
+                            f"releases/download/v{version}/{slug}_{version}_arm"):
                 if deadpkg in html_text:
-                    errors.append("site links to unuploaded Linux release package")
+                    errors.append("site links to unuploaded RPM/Arch release package")
 
             text = re.sub(r"\s+", " ",
                           re.sub(r"<[^>]+>", " ", strip_code(html_text)))

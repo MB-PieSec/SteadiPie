@@ -200,6 +200,7 @@
           </div>
           <div class="download-links">
             <a href="https://github.com/MB-PieSec/@MW_PRODUCT_NAME@/releases/tag/v@PROJECT_VERSION@">@PROJECT_VERSION@ release</a>
+            <a href="https://github.com/MB-PieSec/@MW_PRODUCT_NAME@/releases/download/v@PROJECT_VERSION@/SHA256SUMS">SHA256SUMS</a>
             <a href="https://github.com/MB-PieSec/@MW_PRODUCT_NAME@/releases">All releases</a>
             <a href="docs/install-test.html">Build and install</a>
           </div>
@@ -212,7 +213,7 @@
               <p>amd64 · .deb</p>
             </div>
             <code>sudo apt install ./@MW_PRODUCT_SLUG@_@PROJECT_VERSION@_amd64.deb</code>
-            <a class="button button-secondary button-small" href="docs/install-test.html">Build guide</a>
+            <a class="button button-secondary button-small" href="https://github.com/MB-PieSec/@MW_PRODUCT_NAME@/releases/download/v@PROJECT_VERSION@/@MW_PRODUCT_SLUG@_@PROJECT_VERSION@_amd64.deb">Download .deb</a>
           </article>
           <article class="package-row">
             <div class="package-name">
@@ -241,7 +242,7 @@
         </div>
 
         <div class="install-notes">
-          <p><strong>@PROJECT_VERSION@ Windows preview:</strong> The unsigned Windows 10/11 x64 ZIP <code>@WINDOWS_ZIP_FILE@</code>, SHA-256 <code>@WINDOWS_ZIP_SHA256@</code>, is published on the <a href="https://github.com/MB-PieSec/@MW_PRODUCT_NAME@/releases/tag/v@PROJECT_VERSION@">@PROJECT_VERSION@ GitHub Release</a> with a <a href="https://github.com/MB-PieSec/@MW_PRODUCT_NAME@/releases/download/v@PROJECT_VERSION@/@WINDOWS_ZIP_FILE@.sha256">SHA-256 sidecar</a>. Verify the checksum before extracting; real elevated Windows VM acceptance is still pending, so use a disposable VM snapshot. See the <a href="docs/windows-install.html">Windows installation guide</a> and <a href="docs/windows-vm.html">VM acceptance checklist</a>. Linux @PROJECT_VERSION@ packages are built locally from source.</p>
+          <p><strong>@PROJECT_VERSION@ Windows preview:</strong> The unsigned Windows 10/11 x64 ZIP <code>@WINDOWS_ZIP_FILE@</code>, SHA-256 <code>@WINDOWS_ZIP_SHA256@</code>, is published on the <a href="https://github.com/MB-PieSec/@MW_PRODUCT_NAME@/releases/tag/v@PROJECT_VERSION@">@PROJECT_VERSION@ GitHub Release</a> with a <a href="https://github.com/MB-PieSec/@MW_PRODUCT_NAME@/releases/download/v@PROJECT_VERSION@/@WINDOWS_ZIP_FILE@.sha256">SHA-256 sidecar</a>. Verify the checksum before extracting; real elevated Windows VM acceptance is still pending, so use a disposable VM snapshot. See the <a href="docs/windows-install.html">Windows installation guide</a> and <a href="docs/windows-vm.html">VM acceptance checklist</a>. The Debian/Ubuntu @PROJECT_VERSION@ package is on the same release; RPM and Arch @PROJECT_VERSION@ packages are built locally from source.</p>
           <p>Packages are unsigned. Verify downloads against the published SHA256SUMS or sidecar before installing. The service starts disarmed and contacts no endpoint until you choose one in Settings.</p>
           <p>@MW_PRODUCT_NAME@ can change firewall, DNS and timezone state. Read the <a href="docs/recovery.html">recovery guide</a> and the <a href="docs/install-test.html">install checklist</a> first.</p>
         </div>
