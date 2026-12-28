@@ -59,6 +59,16 @@ DOC_PAGES = [
 ]
 
 
+def docs_version():
+    digest = hashlib.sha256()
+    for rel, *_ in DOC_PAGES:
+        digest.update(rel.encode())
+        digest.update((ROOT / rel).read_bytes())
+    for rel in ("site/docs_page.html.in", "site/docs.css"):
+        digest.update((ROOT / rel).read_bytes())
+    return digest.hexdigest()[:12]
+
+
 def cmake_value(text, pattern, label):
     match = re.search(pattern, text, re.M)
     if not match:
@@ -66,7 +76,7 @@ def cmake_value(text, pattern, label):
     return match.group(1)
 
 
-def make_resolver(entry_path, out, product):
+def make_resolver(entry_path, out, product, doc_ver):
     """Return a link/image resolver and asset copier for one docs page."""
     entry_dir = posixpath.dirname(entry_path)
     docs_by_path = {p: (slug, label) for p, slug, label, _, _ in DOC_PAGES}
@@ -115,7 +125,7 @@ def make_resolver(entry_path, out, product):
                 if is_image:
                     return None
                 slug, _ = docs_by_path[rel]
-                return f"{slug}.html" + (f"#{frag}" if frag else "")
+                return f"{slug}.html?v={doc_ver}" + (f"#{frag}" if frag else "")
             full = ROOT / rel
             if full.is_file():
                 if rel.lower().endswith(image_suffixes):
@@ -134,7 +144,7 @@ def make_resolver(entry_path, out, product):
     return resolve
 
 
-def sidebar_html(active_slug):
+def sidebar_html(active_slug, doc_ver):
     groups = {}
     for _, slug, label, group, subgroup in DOC_PAGES:
         subs = groups.setdefault(group, {})
@@ -146,7 +156,9 @@ def sidebar_html(active_slug):
             links = []
             for slug, label in pages:
                 current = ' aria-current="page"' if slug == active_slug else ""
-                links.append(f'<a href="{slug}.html"{current}>{html.escape(label)}</a>')
+                links.append(
+                    f'<a href="{slug}.html?v={doc_ver}"{current}>{html.escape(label)}</a>'
+                )
             blocks.append(
                 '<div class="docs-subgroup">'
                 f'<p class="docs-subgroup-title">{html.escape(subgroup)}</p>'
@@ -162,29 +174,29 @@ def sidebar_html(active_slug):
     return "".join(parts)
 
 
-def breadcrumb_html(entry):
+def breadcrumb_html(entry, doc_ver):
     _, slug, label, _, _ = entry
     sep = '<span aria-hidden="true">/</span>'
     if slug == "index":
         return f'<a href="../index.html">Home</a>{sep}<span aria-current="page">Docs</span>'
     return (
-        f'<a href="../index.html">Home</a>{sep}<a href="index.html">Docs</a>{sep}'
+        f'<a href="../index.html">Home</a>{sep}<a href="index.html?v={doc_ver}">Docs</a>{sep}'
         f'<span aria-current="page">{html.escape(label)}</span>'
     )
 
 
-def pager_html(index):
+def pager_html(index, doc_ver):
     prev_entry = DOC_PAGES[index - 1] if index > 0 else None
     next_entry = DOC_PAGES[index + 1] if index + 1 < len(DOC_PAGES) else None
     parts = []
     if prev_entry:
         parts.append(
-            f'<a class="prev" href="{prev_entry[1]}.html"><span>Previous</span>'
+            f'<a class="prev" href="{prev_entry[1]}.html?v={doc_ver}"><span>Previous</span>'
             f"<strong>{html.escape(prev_entry[2])}</strong></a>"
         )
     if next_entry:
         parts.append(
-            f'<a class="next" href="{next_entry[1]}.html"><span>Next</span>'
+            f'<a class="next" href="{next_entry[1]}.html?v={doc_ver}"><span>Next</span>'
             f"<strong>{html.escape(next_entry[2])}</strong></a>"
         )
     if not parts:
@@ -204,7 +216,7 @@ def first_paragraph(body):
     return re.sub(r"\s+", " ", text).strip()
 
 
-def build_docs(out, product, version, license_id, replacements):
+def build_docs(out, product, version, license_id, replacements, doc_ver):
     template = (ROOT / "site" / "docs_page.html.in").read_text()
     docs_out = out / "docs"
     shutil.rmtree(docs_out, ignore_errors=True)
@@ -217,7 +229,7 @@ def build_docs(out, product, version, license_id, replacements):
         source = ROOT / rel_path
         if not source.is_file():
             raise SystemExit(f"build_site: missing docs source {rel_path}")
-        renderer = MarkdownRenderer(make_resolver(rel_path, out, product))
+        renderer = MarkdownRenderer(make_resolver(rel_path, out, product, doc_ver))
         body, headings = renderer.render(source.read_text())
         title = (
             f"{product} documentation"
@@ -232,14 +244,15 @@ def build_docs(out, product, version, license_id, replacements):
             **replacements,
             "@DOC_TITLE@": html.escape(title, quote=True),
             "@DOC_DESCRIPTION@": html.escape(desc, quote=True),
-            "@DOC_SIDEBAR@": sidebar_html(slug),
-            "@DOC_BREADCRUMB@": breadcrumb_html(entry),
-            "@DOC_PAGER@": pager_html(index),
+            "@DOC_SIDEBAR@": sidebar_html(slug, doc_ver),
+            "@DOC_BREADCRUMB@": breadcrumb_html(entry, doc_ver),
+            "@DOC_PAGER@": pager_html(index, doc_ver),
             "@DOC_CONTENT@": body,
         }
         page = template
         for key, value in fields.items():
             page = page.replace(key, value)
+        page = page.replace('href="index.html"', f'href="index.html?v={doc_ver}"')
         page = page.replace(
             'href="../styles.css"',
             f'href="../styles.css?v={asset_version(ROOT / "site" / "styles.css")}"')
@@ -289,6 +302,7 @@ def main():
         "@WINDOWS_ZIP_SHA256@": release_match.group(1),
     }
 
+    doc_ver = docs_version()
     html_text = (ROOT / "site" / "index.html.in").read_text()
     for key, value in replacements.items():
         html_text = html_text.replace(key, value)
@@ -301,6 +315,10 @@ def main():
     html_text = html_text.replace(
         'src="site.js"',
         f'src="site.js?v={asset_version(ROOT / "site" / "site.js")}"')
+    html_text = re.sub(
+        r'href="(docs/[a-z0-9-]+\.html)(#[^"]*)?"',
+        lambda m: f'href="{m.group(1)}?v={doc_ver}{m.group(2) or ""}"',
+        html_text)
     (out / "index.html").write_text(html_text)
 
     logo = (ROOT / "packaging" / "desktop" / "logo-mark-light.svg.in").read_text()
@@ -319,7 +337,7 @@ def main():
     shutil.copytree(ROOT / "site" / "fonts", out / "fonts",
                     dirs_exist_ok=True)
     (out / ".nojekyll").write_text("")
-    build_docs(out, product, version, license_id, replacements)
+    build_docs(out, product, version, license_id, replacements, doc_ver)
     print(out)
 
 

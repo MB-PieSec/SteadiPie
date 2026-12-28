@@ -273,7 +273,10 @@ def main():
                 actions = hero_actions.group(1)
                 if f'href="#download">Download {version}</a>' not in actions:
                     errors.append("hero primary CTA is not a neutral download anchor")
-                if 'href="docs/index.html">Read the docs</a>' not in actions:
+                if not re.search(
+                    r'href="docs/index\.html\?v=[0-9a-f]{12}">Read the docs</a>',
+                    actions,
+                ):
                     errors.append("hero docs CTA missing")
                 if ".deb" in actions or "releases/download" in actions:
                     errors.append("hero CTA still assumes the .deb package")
@@ -291,7 +294,15 @@ def main():
                 "docs/security.html", "docs/changelog.html",
             )
             for url in expected:
-                if f'href="{url}"' not in html_text:
+                if ".html" in url:
+                    base, _, frag = url.partition("#")
+                    pattern = re.escape(base) + r'(?:\?[^"#]+)?'
+                    if frag:
+                        pattern += "#" + re.escape(frag)
+                    found = re.search(rf'href="{pattern}"', html_text)
+                else:
+                    found = f'href="{url}"' in html_text
+                if not found:
                     errors.append(f"missing required link: {url}")
             if f"releases/tag/v{version}" not in html_text:
                 errors.append("site does not link the 0.4.0 release notes")
@@ -375,7 +386,10 @@ def main():
                     errors.append(f"{page.name}: restrictive CSP missing")
                 if page_html.count("<h1 ") != 1:
                     errors.append(f"{page.name}: expected exactly one h1")
-                if f'href="{page.name}" aria-current="page"' not in page_html:
+                if not re.search(
+                    rf'href="{re.escape(page.name)}\?v=[0-9a-f]{{12}}" aria-current="page"',
+                    page_html,
+                ):
                     errors.append(f"{page.name}: missing active sidebar link")
                 clean = strip_code(page_html)
                 for pattern in (
@@ -397,8 +411,8 @@ def main():
 
             index_doc = (docs_dir / "index.html").read_text()
             for needle in (
-                "What it does", "CLI quick reference", 'href="recovery.html"',
-                'href="windows-install.html"',
+                "What it does", "CLI quick reference", 'href="recovery.html?v=',
+                'href="windows-install.html?v=',
                 'docs-group-title">Protection</p>',
                 'docs-subgroup-title">Network</p>',
                 'src="../assets/icon.svg"', 'src="../assets/screenshots/rules-dark.png"',
