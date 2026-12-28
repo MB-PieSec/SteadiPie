@@ -15,7 +15,7 @@
 <p align="center">
   <a href="https://github.com/MB-PieSec/SteadiPie/releases/download/v0.4.0/SteadiPie-0.4.0-windows-x64.zip"><strong>Download 0.4.0 Beta Windows x64 ZIP preview (unsigned)</strong></a><br>
   <a href="https://github.com/MB-PieSec/SteadiPie/releases/download/v0.4.0/steadipie_0.4.0_amd64.deb"><strong>Download 0.4.0 Beta Linux .deb (Debian/Ubuntu amd64)</strong></a><br>
-  <sub>Windows ZIP and Debian package are published as GitHub Release assets; Windows is unsigned/VM-pending. RPM/Arch 0.4.0 packages build locally · <a href="#install">Install</a> · <a href="#build-from-source">Build from source</a></sub>
+  <sub>Windows ZIP and Debian/RPM/Arch packages are published as GitHub Release assets; Windows is unsigned/VM-pending · <a href="#install">Install</a> · <a href="#build-from-source">Build from source</a></sub>
 </p>
 
 <p align="center">
@@ -63,10 +63,10 @@ SteadiPie works **with** the connection you already use — a VPN tunnel or your
 
 ### Linux packages — 0.4.0
 
-The Debian/Ubuntu amd64 package is published on the [0.4.0 release](https://github.com/MB-PieSec/SteadiPie/releases/tag/v0.4.0):
-[steadipie_0.4.0_amd64.deb](https://github.com/MB-PieSec/SteadiPie/releases/download/v0.4.0/steadipie_0.4.0_amd64.deb)
-([SHA256SUMS](https://github.com/MB-PieSec/SteadiPie/releases/download/v0.4.0/SHA256SUMS)).
-RPM and Arch 0.4.0 packages are built locally from this source tree.
+All three Linux packages are published on the [0.4.0 release](https://github.com/MB-PieSec/SteadiPie/releases/tag/v0.4.0) with [SHA256SUMS](https://github.com/MB-PieSec/SteadiPie/releases/download/v0.4.0/SHA256SUMS):
+[steadipie_0.4.0_amd64.deb](https://github.com/MB-PieSec/SteadiPie/releases/download/v0.4.0/steadipie_0.4.0_amd64.deb),
+[steadipie-0.4.0-1.x86_64.rpm](https://github.com/MB-PieSec/SteadiPie/releases/download/v0.4.0/steadipie-0.4.0-1.x86_64.rpm) and
+[steadipie-0.4.0-1-x86_64.pkg.tar.zst](https://github.com/MB-PieSec/SteadiPie/releases/download/v0.4.0/steadipie-0.4.0-1-x86_64.pkg.tar.zst).
 
 Build a Release tree configured for `/usr` and create a package:
 
@@ -85,10 +85,10 @@ sudo apt install ./build-pkg/steadipie_0.4.0_amd64.deb
 # See docs/INSTALL_TEST.md for the source tarball + makepkg flow.
 ```
 
-RPM and Arch package generation was last verified on Fedora 42 and current
-Arch Linux at 0.3.3; the same packaging rules apply to 0.4.0. Actual `.rpm`
-and Arch install/remove/upgrade runs still need a disposable VM. RPM output is
-`steadipie-0.4.0-1.x86_64.rpm`; Arch output is
+0.4.0 RPM and Arch packages were built by the GitHub Actions
+`Linux Packages` workflow on Fedora 42 and Arch Linux containers; actual
+`.rpm`/Arch install/remove/upgrade runs still need disposable VMs. RPM output
+is `steadipie-0.4.0-1.x86_64.rpm`; Arch output is
 `steadipie-0.4.0-1-x86_64.pkg.tar.zst`. Full commands and the clean-VM
 checklist are in [Install and acceptance test](docs/INSTALL_TEST.md).
 

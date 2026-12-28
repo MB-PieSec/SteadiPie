@@ -26,11 +26,12 @@ All notable changes to SteadiPie are recorded here. Versions follow
 - CI coverage for Windows x64 native MSYS2 builds and Linux-cross MinGW/Wine
   tests, plus a manual Windows release-package workflow and dependency fetch
   helper (`scripts/fetch_windows_cross_deps.py`).
-- The unsigned 0.4.0 Windows preview ZIP and Debian/Ubuntu amd64 package are
-  published as GitHub Release assets with SHA256SUMS (plus the Windows ZIP
-  `.sha256` sidecar); site, README and docs link to the downloads and list
-  install/VM guides, platform status and honest limitations. RPM/Arch 0.4.0
-  packages are built locally from source.
+- The unsigned 0.4.0 Windows preview ZIP and all three Linux packages
+  (Debian/Ubuntu `.deb`, Fedora/RHEL `.rpm`, Arch `.pkg.tar.zst`) are published
+  as GitHub Release assets with SHA256SUMS (plus the Windows ZIP `.sha256`
+  sidecar). The Linux packages are built by the new GitHub Actions
+  `Linux Packages` workflow; site, README and docs link to all downloads and
+  list install/VM guides, platform status and honest limitations.
 
 ### Changed
 

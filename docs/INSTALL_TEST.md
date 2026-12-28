@@ -114,8 +114,10 @@ sudo dnf remove steadipie
   Chrome/Chromium native messaging manifests) are marked
   `%config(noreplace)` via `CPACK_RPM_USER_FILELIST` /
   `CPACK_RPM_RUNTIME_USER_FILELIST`.
-- Verified package generation (last at 0.3.3): the tree was built in a clean
-  Fedora 42 x86_64 container with `rpm-build` (`steadipie-0.3.3-1.x86_64.rpm`),
+- 0.4.0 package generation is automated by the GitHub Actions `Linux Packages`
+  workflow in clean Fedora 42/Arch containers and Ubuntu runners. Previously
+  verified at 0.3.3: the tree was built in a clean Fedora 42 x86_64 container
+  with `rpm-build` (`steadipie-0.3.3-1.x86_64.rpm`),
   and
   `rpm -qpi`, `--requires`, `--recommends`, `--scripts` and `--configfiles`
   matched the metadata above. The package is non-relocatable (fixed `/usr`).
@@ -166,7 +168,8 @@ steadipiectl status
   `package()` runs `DESTDIR="$pkgdir" cmake --install build --prefix /usr
   --component Runtime` so CUI's build-only install rules stay out of the
   package.
-- Verified package generation (last at 0.3.3) on current Arch Linux x86_64
+- 0.4.0 package generation runs in the GitHub Actions `Linux Packages`
+  workflow on current Arch Linux; previously verified at 0.3.3 on Arch x86_64
   (`makepkg` 7.1.0): it produced `steadipie-0.3.3-1-x86_64.pkg.tar.zst`;
   `pacman -Qip`, `.PKGINFO`
   and the archive listing matched the dependencies, backup files, install

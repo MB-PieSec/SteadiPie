@@ -318,10 +318,14 @@ def main():
             if (f"https://github.com/MB-PieSec/{product}/releases/download/"
                     f"v{version}/SHA256SUMS") not in html_text:
                 errors.append("landing page does not link release SHA256SUMS")
-            for deadpkg in (f"releases/download/v{version}/{slug}-{version}-1",
-                            f"releases/download/v{version}/{slug}_{version}_arm"):
-                if deadpkg in html_text:
-                    errors.append("site links to unuploaded RPM/Arch release package")
+            for pkg_url in (
+                f"https://github.com/MB-PieSec/{product}/releases/download/"
+                f"v{version}/{slug}-{version}-1.x86_64.rpm",
+                f"https://github.com/MB-PieSec/{product}/releases/download/"
+                f"v{version}/{slug}-{version}-1-x86_64.pkg.tar.zst",
+            ):
+                if pkg_url not in html_text:
+                    errors.append(f"landing page does not link published Linux package: {pkg_url}")
 
             text = re.sub(r"\s+", " ",
                           re.sub(r"<[^>]+>", " ", strip_code(html_text)))
