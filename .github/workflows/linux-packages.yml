@@ -126,8 +126,8 @@ jobs:
           TAG: ${{ inputs.tag || (github.ref_type == 'tag' && github.ref_name) || 'v0.4.0' }}
         run: |
           set -euo pipefail
-          gh release download "$TAG" --pattern 'SteadiPie-*-windows-x64.zip' --dir dist/linux --clobber
-          gh release download "$TAG" --pattern 'SteadiPie-*-windows-x64.zip.sha256' --dir dist/linux --clobber
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern 'SteadiPie-*-windows-x64.zip' --dir dist/linux --clobber
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern 'SteadiPie-*-windows-x64.zip.sha256' --dir dist/linux --clobber
           cd dist/linux
           ls -l
           sha256sum *.deb *.rpm *.pkg.tar.zst SteadiPie-*-windows-x64.zip SteadiPie-*-windows-x64.zip.sha256 > SHA256SUMS
