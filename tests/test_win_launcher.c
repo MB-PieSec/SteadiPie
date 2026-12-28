@@ -265,8 +265,8 @@ static int run_cmd(const char *launcher, const char *const extra[],
 int main(int argc, char **argv)
 {
     char temp[900], root[1200], pipe_path[900], report[1400], launcher[1400];
-    char self[1400], old_path[4096], old_pf[1400], old_pfx86[1400];
-    char old_local[1400], fakebin[1300], brow_root[1300], path_env[2400];
+    char self[1400], old_path[8192], old_pf[1400], old_pfx86[1400];
+    char old_local[1400], fakebin[1300], brow_root[1300], path_env[9600];
     char browser_dir[1400], userjs[1400], content[4096], expected[1500];
     wchar_t wself[1400], wff[1400], wchrome[1400];
     mw_ipc_server *server = NULL;

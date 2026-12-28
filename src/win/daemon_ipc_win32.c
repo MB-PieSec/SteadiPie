@@ -594,7 +594,7 @@ static void handle_settings(mw_win_daemon *d, struct out *o,
         return;
     }
     for (i = 0; i < count; i++) {
-        char key[24];
+        char key[48];
 
         (void)snprintf(key, sizeof key, MW_IPC_F_ENDPOINT_PREFIX "%u",
                        (unsigned)i);
@@ -760,7 +760,7 @@ static void handle_kill_switch_settings(mw_win_daemon *d, struct out *o,
     }
     cfg.pin_count = 0;
     for (i = 0; i < count; i++) {
-        char key[24];
+        char key[48];
 
         (void)snprintf(key, sizeof key, MW_IPC_F_PIN_PREFIX "%u",
                        (unsigned)i);
@@ -780,7 +780,7 @@ static void handle_kill_switch_settings(mw_win_daemon *d, struct out *o,
     }
     cfg.exempt_count = 0;
     for (i = 0; i < count; i++) {
-        char key[24];
+        char key[48];
 
         (void)snprintf(key, sizeof key, MW_IPC_F_EXEMPT_PREFIX "%u",
                        (unsigned)i);
@@ -1018,7 +1018,7 @@ static void handle_reconnect_settings(mw_win_daemon *d, struct out *o,
         return;
     }
     for (i = 0; i < count; i++) {
-        char key[24];
+        char key[48];
 
         (void)snprintf(key, sizeof key, MW_IPC_F_ARG_PREFIX "%u",
                        (unsigned)i);
@@ -2457,7 +2457,7 @@ static void handle_set_reputation(mw_win_daemon *d, struct out *o,
         return;
     }
     for (i = 0; i < count; i++) {
-        char key[24];
+        char key[48];
         const char *url;
 
         (void)snprintf(key, sizeof key, MW_IPC_F_URL_PREFIX "%llu",

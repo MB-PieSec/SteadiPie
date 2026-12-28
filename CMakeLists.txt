@@ -17,6 +17,11 @@ set(MW_CHROMIUM_EXTENSION_KEY "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEApmFFp
 
 if(WIN32)
     enable_language(RC)
+    if(MINGW)
+        # The JSON DOM is ~0.5 MB on stack in large handlers; Windows default
+        # 1 MB thread stacks overflow in Release builds. Match Linux's 8 MB.
+        add_link_options(-Wl,--stack,8388608)
+    endif()
 endif()
 
 set(CMAKE_C_STANDARD 99)

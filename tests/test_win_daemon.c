@@ -1010,7 +1010,7 @@ static void test_service_loop(void)
     l.d = d;
     l.ipc = ipc;
     l.stop = stop;
-    thread = CreateThread(NULL, 0, loop_thread_fn, &l, 0, NULL);
+    thread = CreateThread(NULL, 8u * 1024u * 1024u, loop_thread_fn, &l, 0, NULL);
     MW_CHECK(thread != NULL);
     if (!thread)
         return;
@@ -1141,7 +1141,7 @@ static void test_service_loop(void)
         l.d = d;
         l.ipc = ipc;
         l.stop = stop;
-        thread = CreateThread(NULL, 0, loop_thread_fn, &l, 0, NULL);
+        thread = CreateThread(NULL, 8u * 1024u * 1024u, loop_thread_fn, &l, 0, NULL);
         MW_CHECK(thread != NULL);
         if (thread) {
             MW_CHECK(loop_call(path, 41, "status", &reply));

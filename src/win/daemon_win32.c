@@ -418,7 +418,7 @@ mw_err daemon_persist(mw_win_daemon *d)
                    (unsigned long long)d->endpoint_count);
     set_cfg_str(cfg, "endpoint_count", nbuf);
     for (i = 0; i < d->endpoint_count; i++) {
-        char key[24];
+        char key[48];
 
         (void)snprintf(key, sizeof key, "endpoint%llu",
                            (unsigned long long)i);
@@ -445,7 +445,7 @@ mw_err daemon_persist(mw_win_daemon *d)
                    (unsigned long long)d->fw_cfg.pin_count);
     set_cfg_str(cfg, "ks_pin_count", nbuf);
     for (i = 0; i < d->fw_cfg.pin_count; i++) {
-        char key[24];
+        char key[48];
 
         (void)snprintf(key, sizeof key, "ks_pin%llu",
                        (unsigned long long)i);
@@ -457,7 +457,7 @@ mw_err daemon_persist(mw_win_daemon *d)
                    (unsigned long long)d->fw_cfg.exempt_count);
     set_cfg_str(cfg, "ks_exempt_count", nbuf);
     for (i = 0; i < d->fw_cfg.exempt_count; i++) {
-        char key[24];
+        char key[48];
 
         (void)snprintf(key, sizeof key, "ks_exempt%llu",
                            (unsigned long long)i);
@@ -470,7 +470,7 @@ mw_err daemon_persist(mw_win_daemon *d)
                    (unsigned long long)d->reconnect.argc);
     set_cfg_str(cfg, "reconnect_argc", nbuf);
     for (i = 0; i < d->reconnect.argc; i++) {
-        char key[24];
+        char key[48];
 
         (void)snprintf(key, sizeof key, "reconnect_arg%llu",
                            (unsigned long long)i);
@@ -496,7 +496,7 @@ mw_err daemon_persist(mw_win_daemon *d)
                    (unsigned long long)d->reputation_count);
     set_cfg_str(cfg, "reputation_count", nbuf);
     for (i = 0; i < d->reputation_count; i++) {
-        char key[24];
+        char key[48];
 
         (void)snprintf(key, sizeof key, "reputation_url%llu",
                        (unsigned long long)i);
@@ -575,7 +575,7 @@ static void load_config(mw_win_daemon *d)
         int ok = 1;
 
         for (i = 0; i < (size_t)n; i++) {
-            char key[24];
+            char key[48];
 
             (void)snprintf(key, sizeof key, "endpoint%llu",
                            (unsigned long long)i);
@@ -629,7 +629,7 @@ static void load_config(mw_win_daemon *d)
         int ok = 1;
 
         for (i = 0; i < (size_t)n; i++) {
-            char key[24];
+            char key[48];
 
             (void)snprintf(key, sizeof key, "reputation_url%llu",
                            (unsigned long long)i);
@@ -678,7 +678,7 @@ static void load_config(mw_win_daemon *d)
         size_t count = 0;
 
         for (i = 0; i < (size_t)n; i++) {
-            char key[24];
+            char key[48];
 
             (void)snprintf(key, sizeof key, "ks_pin%llu",
                        (unsigned long long)i);
@@ -694,7 +694,7 @@ static void load_config(mw_win_daemon *d)
         size_t count = 0;
 
         for (i = 0; i < (size_t)n; i++) {
-            char key[24];
+            char key[48];
 
             (void)snprintf(key, sizeof key, "ks_exempt%llu",
                            (unsigned long long)i);
@@ -714,7 +714,7 @@ static void load_config(mw_win_daemon *d)
         long enabled = 0;
 
         for (i = 0; i < (size_t)n; i++) {
-            char key[24];
+            char key[48];
 
             (void)snprintf(key, sizeof key, "reconnect_arg%llu",
                            (unsigned long long)i);
