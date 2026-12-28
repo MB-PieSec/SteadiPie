@@ -322,6 +322,7 @@ static int find_in_env_dir(const wchar_t *env_name, const wchar_t *rel,
                            char *out, size_t cap)
 {
     wchar_t base[2048], full[4096];
+    char dbg[1400];
     DWORD attr;
 
     if (!env_get_wide(env_name, base, sizeof base / sizeof base[0]))
@@ -330,6 +331,9 @@ static int find_in_env_dir(const wchar_t *env_name, const wchar_t *rel,
                  rel) < 0)
         return 0;
     attr = GetFileAttributesW(full);
+    if (mw_win_wide_to_utf8(full, dbg, sizeof dbg) != MW_OK)
+        dbg[0] = '\0';
+    trace("envtry %s attr=%lu\n", dbg, (unsigned long)attr);
     if (attr == INVALID_FILE_ATTRIBUTES ||
         (attr & FILE_ATTRIBUTE_DIRECTORY) != 0 ||
         (attr & FILE_ATTRIBUTE_REPARSE_POINT) != 0)
@@ -340,9 +344,14 @@ static int find_in_env_dir(const wchar_t *env_name, const wchar_t *rel,
 static int search_path_exe(const wchar_t *exe, char *out, size_t cap)
 {
     wchar_t found[4096];
+    char dbg[1400] = "";
     DWORD n = SearchPathW(NULL, exe, NULL, (DWORD)(sizeof found / sizeof found[0]),
                           found, NULL);
 
+    if (n > 0 && n < sizeof found / sizeof found[0])
+        (void)mw_win_wide_to_utf8(found, dbg, sizeof dbg);
+    trace("pathtry n=%lu err=%lu found=%s\n", (unsigned long)n,
+          (unsigned long)GetLastError(), dbg);
     if (n == 0 || n >= sizeof found / sizeof found[0])
         return 0;
     return mw_win_wide_to_utf8(found, out, cap) == MW_OK;
@@ -350,6 +359,14 @@ static int search_path_exe(const wchar_t *exe, char *out, size_t cap)
 
 static const char *find_browser(int kind, char *out, size_t cap)
 {
+    char pf[256] = "", pfx[256] = "", lad[256] = "", pth[512] = "";
+
+    (void)GetEnvironmentVariableA("ProgramFiles", pf, sizeof pf);
+    (void)GetEnvironmentVariableA("ProgramFiles(x86)", pfx, sizeof pfx);
+    (void)GetEnvironmentVariableA("LOCALAPPDATA", lad, sizeof lad);
+    if (GetEnvironmentVariableA("PATH", pth, sizeof pth) >= sizeof pth)
+        pth[sizeof pth - 1] = '\0';
+    trace("env PF=%s PF86=%s LAD=%s PATH=%.240s\n", pf, pfx, lad, pth);
     out[0] = '\0';
     if (kind == MW_BROWSER_FIREFOX) {
         if (find_in_env_dir(L"ProgramFiles",

@@ -67,7 +67,7 @@ struct fake_state {
     int last_rules_valid;
     char last_dns_ip[64];
     char last_dns_country[8];
-    char make_marker_path[1200];
+    char make_marker_path[1400];
     int make_marker_done;
     int dns_set_history_calls;
     int dns_history_unlocked;

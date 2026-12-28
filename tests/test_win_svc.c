@@ -176,8 +176,9 @@ int main(void)
 {
     test_group_attributes();
 
-    char path[256];
-    char missing[256];
+    char base[256];
+    char path[320];
+    char missing[320];
     mw_ipc_server *server = NULL;
     mw_ipc_conn *conn = NULL;
     server_job job;
@@ -191,13 +192,13 @@ int main(void)
     test_token_trust();
 
     /* Pipe defaults and a missing pipe are distinguishable. */
-    MW_CHECK(mw_ipc_default_path(path, sizeof path) == MW_OK);
-    MW_CHECK(strncmp(path, MW_IPC_PREFIX, strlen(MW_IPC_PREFIX)) == 0);
-    (void)snprintf(missing, sizeof missing, "%s-missing-%lu", path,
+    MW_CHECK(mw_ipc_default_path(base, sizeof base) == MW_OK);
+    MW_CHECK(strncmp(base, MW_IPC_PREFIX, strlen(MW_IPC_PREFIX)) == 0);
+    (void)snprintf(missing, sizeof missing, "%s-missing-%lu", base,
                    (unsigned long)GetCurrentProcessId());
     MW_CHECK(mw_ipc_client_connect(missing, &conn) == MW_ERR_NOTFOUND);
     MW_CHECK(conn == NULL);
-    (void)snprintf(path, sizeof path, "%s-test-%lu", path,
+    (void)snprintf(path, sizeof path, "%s-test-%lu", base,
                    (unsigned long)GetCurrentProcessId());
 
     MW_CHECK(mw_ipc_server_open(path, &server) == MW_OK);
@@ -245,10 +246,10 @@ int main(void)
     /* BUG-085: repeated start/stop cycles with a pending connect exercise
      * cancel-and-wait before the server/OVERLAPPED is freed. */
     {
-        char idle_path[256];
+        char idle_path[320];
         int i;
 
-        (void)snprintf(idle_path, sizeof idle_path, "%s-idle-%lu", path,
+        (void)snprintf(idle_path, sizeof idle_path, "%s-idle-%lu", base,
                        (unsigned long)GetCurrentProcessId());
         for (i = 0; i < 20; i++) {
             mw_ipc_server *idle = NULL;
@@ -267,7 +268,7 @@ int main(void)
     /* BUG-083: a client trickling bytes every 500 ms must hit one
      * whole-message deadline instead of resetting it per read chunk. */
     {
-        char trickle_path[256];
+        char trickle_path[320];
         mw_ipc_server *tserver = NULL;
         trickle_job tjob;
         HANDLE tthread;
@@ -278,7 +279,7 @@ int main(void)
         size_t i;
 
         (void)snprintf(trickle_path, sizeof trickle_path, "%s-trickle-%lu",
-                       path, (unsigned long)GetCurrentProcessId());
+                       base, (unsigned long)GetCurrentProcessId());
         MW_CHECK(mw_ipc_server_open(trickle_path, &tserver) == MW_OK);
         memset(&tjob, 0, sizeof tjob);
         tjob.server = tserver;

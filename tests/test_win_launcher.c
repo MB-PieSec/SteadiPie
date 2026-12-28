@@ -432,10 +432,16 @@ int main(int argc, char **argv)
         DWORD n = SearchPathW(NULL, L"firefox.exe", NULL,
                               (DWORD)(sizeof found / sizeof found[0]),
                               found, NULL);
+        char e_pf[512] = "", e_pfx[512] = "", e_lad[512] = "";
+        (void)GetEnvironmentVariableA("ProgramFiles", e_pf, sizeof e_pf);
+        (void)GetEnvironmentVariableA("ProgramFiles(x86)", e_pfx, sizeof e_pfx);
+        (void)GetEnvironmentVariableA("LOCALAPPDATA", e_lad, sizeof e_lad);
         fprintf(stderr, "DBG fakebin=%s wff=%ls pathlen=%zu SearchPathW=%lu "
-                "err=%lu found=%ls\n", fakebin, wff, strlen(old_path),
-                (unsigned long)n, (unsigned long)GetLastError(),
-                n > 0 && n < sizeof found / sizeof found[0] ? found : L"(none)");
+                "err=%lu found=%ls PF=[%s] PF86=[%s] LAD=[%s]\n", fakebin, wff,
+                strlen(old_path), (unsigned long)n,
+                (unsigned long)GetLastError(),
+                n > 0 && n < sizeof found / sizeof found[0] ? found : L"(none)",
+                e_pf, e_pfx, e_lad);
     }
     MW_CHECK(run_cmd(launcher, args, 10, &code));
     fprintf(stderr, "DBG firefox code=%d\n", code);

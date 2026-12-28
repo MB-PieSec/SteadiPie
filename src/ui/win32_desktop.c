@@ -55,9 +55,11 @@ static int run_value_name(wchar_t *name, size_t cap)
 int ui_autostart_available(void)
 {
     HKEY key = NULL;
+    LONG rc;
 
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, MW_UI_RUN_KEY, 0, KEY_QUERY_VALUE,
-                      &key) != ERROR_SUCCESS)
+    rc = RegCreateKeyExW(HKEY_CURRENT_USER, MW_UI_RUN_KEY, 0, NULL, 0,
+                         KEY_QUERY_VALUE | KEY_SET_VALUE, NULL, &key, NULL);
+    if (rc != ERROR_SUCCESS)
         return 0;
     RegCloseKey(key);
     return 1;
