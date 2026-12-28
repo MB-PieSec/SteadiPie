@@ -249,13 +249,13 @@ static void allow_list_check(mw_diag_report *r)
             return;
         }
         if (mw_ipc_auth_sid_allowed(&auth, sid)) {
-            char detail[192];
+            char detail[384];
 
             (void)snprintf(detail, sizeof detail,
                            "current SID %s is listed", sid);
             set_check(r, "Allow-list", MW_DIAG_PASS, detail, "");
         } else {
-            char detail[256];
+            char detail[384];
 
             (void)snprintf(detail, sizeof detail,
                            "current SID %s is not listed", sid);
@@ -532,11 +532,22 @@ static void config_readable_check(mw_diag_report *r)
         slash = strrchr(dir, '/');
     if (slash)
         dir[(size_t)(slash - dir)] = '\0';
-    else
-        (void)snprintf(dir, sizeof dir, ".");
+    else {
+        dir[0] = '.';
+        dir[1] = '\0';
+    }
     (void)snprintf(paths[0], sizeof paths[0], "%s", base_path);
-    for (i = 1; i < 4; i++)
-        (void)snprintf(paths[i], sizeof paths[i], "%s\\%s", dir, names[i]);
+    for (i = 1; i < 4; i++) {
+        size_t dlen = strlen(dir), nlen = strlen(names[i]);
+
+        if (dlen + 1 + nlen < sizeof paths[i]) {
+            memcpy(paths[i], dir, dlen);
+            paths[i][dlen] = '\\';
+            memcpy(paths[i] + dlen + 1, names[i], nlen + 1);
+        } else {
+            paths[i][0] = '\0';
+        }
+    }
     for (i = 0; i < 4; i++) {
         char buf[4096];
         int denied = 0;
@@ -579,7 +590,7 @@ void mw_diag_run(mw_diag_report *r)
 void mw_diag_run_for(mw_diag_report *r, const char *socket_path)
 {
     char sock[512];
-    char detail[256];
+    char detail[512];
     const char *env;
     mw_ipc_conn *conn = NULL;
     mw_err rc;

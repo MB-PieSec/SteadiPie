@@ -81,8 +81,14 @@ jobs:
             mingw-w64-x86_64-python
             mingw-w64-x86_64-curl
             mingw-w64-x86_64-openssl
-            mingw-w64-x86_64-libsodium
-            mingw-w64-x86_64-libmaxminddb
+            curl
+      - name: Install mingw packages missing from pacman database
+        run: |
+          for pkg in mingw-w64-x86_64-libsodium mingw-w64-x86_64-libmaxminddb; do
+            file=$(curl -fsSL https://repo.msys2.org/mingw/mingw64/ | grep -oE "${pkg}-[^\"<]+\.pkg\.tar\.zst" | sort -V | tail -n1)
+            test -n "$file"
+            pacman -U --noconfirm "https://repo.msys2.org/mingw/mingw64/$file"
+          done
       - name: Configure
         run: cmake -S . -B build-win -G Ninja -DCMAKE_BUILD_TYPE=Release
       - name: Build
