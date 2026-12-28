@@ -712,7 +712,7 @@ h3 {
 
 .package-row {
   display: grid;
-  grid-template-columns: minmax(180px, 2fr) minmax(0, 5fr) auto;
+  grid-template-columns: minmax(180px, 2fr) minmax(0, 5fr) 200px;
   gap: 24px;
   align-items: center;
   padding-block: 24px;
@@ -742,7 +742,8 @@ h3 {
 }
 
 .package-row .button {
-  justify-self: end;
+  justify-self: stretch;
+  width: 100%;
 }
 
 .install-notes {
@@ -847,7 +848,7 @@ h3 {
   }
 
   .package-row {
-    grid-template-columns: minmax(160px, 2fr) minmax(0, 4fr) auto;
+    grid-template-columns: minmax(160px, 2fr) minmax(0, 4fr) 200px;
   }
 }
 
