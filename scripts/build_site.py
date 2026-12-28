@@ -6,6 +6,7 @@ contains no hardcoded product literals. No third-party build tools needed.
 
 Usage: scripts/build_site.py [output-dir]   (default: build/site)
 """
+import hashlib
 import html
 import pathlib
 import posixpath
@@ -15,6 +16,10 @@ import sys
 import urllib.parse
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
+
+
+def asset_version(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()[:12]
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(ROOT / "scripts"))
 from site_markdown import MarkdownRenderer  # noqa: E402
@@ -226,6 +231,15 @@ def build_docs(out, product, version, license_id, replacements):
         page = template
         for key, value in fields.items():
             page = page.replace(key, value)
+        page = page.replace(
+            'href="../styles.css"',
+            f'href="../styles.css?v={asset_version(ROOT / "site" / "styles.css")}"')
+        page = page.replace(
+            'href="docs.css"',
+            f'href="docs.css?v={asset_version(ROOT / "site" / "docs.css")}"')
+        page = page.replace(
+            'src="../site.js"',
+            f'src="../site.js?v={asset_version(ROOT / "site" / "site.js")}"')
         leftover = re.search(r"@[A-Z][A-Z0-9_]+@", page)
         if leftover:
             raise SystemExit(f"build_site: unresolved docs placeholder {leftover.group(0)} in {rel_path}")
@@ -272,6 +286,12 @@ def main():
     leftover = re.search(r"@[A-Z][A-Z0-9_]+@", html_text)
     if leftover:
         raise SystemExit(f"build_site: unresolved placeholder {leftover.group(0)}")
+    html_text = html_text.replace(
+        'href="styles.css"',
+        f'href="styles.css?v={asset_version(ROOT / "site" / "styles.css")}"')
+    html_text = html_text.replace(
+        'src="site.js"',
+        f'src="site.js?v={asset_version(ROOT / "site" / "site.js")}"')
     (out / "index.html").write_text(html_text)
 
     logo = (ROOT / "packaging" / "desktop" / "logo-mark-light.svg.in").read_text()
