@@ -8,6 +8,9 @@ on:
         required: true
         default: v0.4.0
   push:
+    branches: [main]
+    paths:
+      - ".github/workflows/linux-packages.yml"
     tags:
       - "v*"
 
@@ -15,7 +18,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: linux-packages-${{ inputs.tag || github.ref_name }}
+  group: linux-packages-${{ inputs.tag || github.ref_name || 'main' }}
   cancel-in-progress: false
 
 jobs:
@@ -120,7 +123,7 @@ jobs:
       - name: Add existing Windows assets and write SHA256SUMS
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.tag || github.ref_name }}
+          TAG: ${{ inputs.tag || (github.ref_type == 'tag' && github.ref_name) || 'v0.4.0' }}
         run: |
           set -euo pipefail
           gh release download "$TAG" --pattern 'SteadiPie-*-windows-x64.zip' --dir dist/linux --clobber
@@ -132,7 +135,7 @@ jobs:
       - name: Upload packages and SHA256SUMS
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.tag || github.ref_name }}
+          TAG: ${{ inputs.tag || (github.ref_type == 'tag' && github.ref_name) || 'v0.4.0' }}
         run: |
           set -euo pipefail
           gh release upload "$TAG" dist/linux/* --clobber
