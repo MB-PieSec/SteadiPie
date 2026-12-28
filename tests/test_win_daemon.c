@@ -1112,9 +1112,21 @@ static void test_service_loop(void)
             mw_ipc_conn_close(subs[i]);
     }
 
-    /* service-stop replies and ends the loop cleanly. */
-    MW_CHECK(loop_call(path, 40, "service-stop", &reply));
-    MW_CHECK(mw_json_uint(&reply, MW_IPC_F_OK, &ok) && ok == 1);
+    /* service-stop replies and ends the loop cleanly when the peer token is
+     * admin; non-admin (e.g. an unelevated Wine test process) is refused and
+     * the test stops the loop through the stop event instead. */
+    {
+        uint64_t ok2 = 0;
+        const char *code = NULL;
+
+        MW_CHECK(loop_call(path, 40, "service-stop", &reply));
+        if (!(mw_json_uint(&reply, MW_IPC_F_OK, &ok2) && ok2 == 1)) {
+            code = mw_json_str(&reply, MW_IPC_F_CODE);
+            MW_CHECK(code && strcmp(code, "command_not_allowed") == 0);
+            mw_win_daemon_request_stop(d);
+            SetEvent(stop);
+        }
+    }
     MW_CHECK(WaitForSingleObject(thread, 5000) == WAIT_OBJECT_0);
     CloseHandle(thread);
     MW_CHECK(l.rc == MW_OK);
@@ -1285,6 +1297,20 @@ int main(int argc, char **argv)
     MW_CHECK(request_ok(d,
                         "{\"id\":5,\"cmd\":\"events-export\",\"offset\":0}",
                         other, 0, reply, sizeof reply) == 0);
+    MW_CHECK(json_str_eq(reply, "code", "command_not_allowed"));
+    /* Allowlisted non-admin tokens cannot configure/run privileged helpers. */
+    MW_CHECK(request_ok(d,
+                        "{\"id\":5,\"cmd\":\"set-reconnect\","
+                        "\"enabled\":0,\"argc\":0}",
+                        sid, 0, reply, sizeof reply) == 0);
+    MW_CHECK(json_str_eq(reply, "code", "command_not_allowed"));
+    MW_CHECK(request_ok(d, "{\"id\":5,\"cmd\":\"reconnect-run\"}",
+                        sid, 0, reply, sizeof reply) == 0);
+    MW_CHECK(json_str_eq(reply, "code", "command_not_allowed"));
+    MW_CHECK(request_ok(d,
+                        "{\"id\":5,\"cmd\":\"tz-settings\","
+                        "\"revert_on_exit\":0,\"follow_profile\":0}",
+                        sid, 0, reply, sizeof reply) == 0);
     MW_CHECK(json_str_eq(reply, "code", "command_not_allowed"));
     MW_CHECK(mw_win_daemon_request(d, sid, 1, 0, "{bad", 4, reply,
                                    sizeof reply, &rlen, NULL) == MW_OK);
@@ -1595,7 +1621,7 @@ int main(int argc, char **argv)
     MW_CHECK(request_ok(d,
                         "{\"id\":25,\"cmd\":\"tz-set\",\"zone\":"
                         "\"central standard time\"}",
-                        sid, 0, reply, sizeof reply));
+                        sid, 1, reply, sizeof reply));
     MW_CHECK(request_ok(d, "{\"id\":26,\"cmd\":\"tz-status\"}", sid, 0,
                         reply, sizeof reply));
     MW_CHECK(json_str_eq(reply, "original", "UTC"));
@@ -1685,15 +1711,15 @@ int main(int argc, char **argv)
                        "\"enabled\":1,\"argc\":2,\"arg0\":\"%s\","
                        "\"arg1\":\"--child-ok\"}",
                        self_json);
-        MW_CHECK(request_ok(d, request_buf, sid, 0, reply, sizeof reply));
+        MW_CHECK(request_ok(d, request_buf, sid, 1, reply, sizeof reply));
         MW_CHECK(request_ok(d, "{\"id\":32,\"cmd\":\"reconnect-run\"}", sid,
-                            0, reply, sizeof reply));
+                            1, reply, sizeof reply));
         MW_CHECK(read_int_field(reply, "exit_ok", &nv) && nv == 1);
         MW_CHECK(!request_ok(d,
                              "{\"id\":33,\"cmd\":\"set-reconnect\","
                              "\"enabled\":1,\"argc\":1,\"arg0\":"
                              "\"bad\\\"arg\"}",
-                             sid, 0, reply, sizeof reply));
+                             sid, 1, reply, sizeof reply));
     }
 
     /* DNS settings/takeover transaction, failure rollback, disable. */
@@ -1708,7 +1734,7 @@ int main(int argc, char **argv)
                          "\"listen\":\"127.0.0.1:53\","
                          "\"upstream\":\"203.0.113.9:53\","
                          "\"doh\":\"\",\"dot\":\"\"}",
-                         sid, 0, reply, sizeof reply));
+                         sid, 1, reply, sizeof reply));
     MW_CHECK(fake.dns_open_calls == fake.dns_close_calls);
     MW_CHECK(request_ok(d, "{\"id\":42,\"cmd\":\"dns-settings\"}", sid, 0,
                         reply, sizeof reply));
@@ -1720,7 +1746,7 @@ int main(int argc, char **argv)
                         "\"listen\":\"127.0.0.1:53\","
                         "\"upstream\":\"203.0.113.9:53\","
                         "\"doh\":\"\",\"dot\":\"\"}",
-                        sid, 0, reply, sizeof reply));
+                        sid, 1, reply, sizeof reply));
     MW_CHECK(fake.dns_apply_calls >= 1);
     MW_CHECK(strcmp(fake.last_v4, "127.0.0.1") == 0);
     MW_CHECK(fake.last_v6[0] == '\0');
@@ -1784,7 +1810,7 @@ int main(int argc, char **argv)
                          "\"listen\":\"127.0.0.1:53\","
                          "\"upstream\":\"203.0.113.11:53\","
                          "\"doh\":\"\",\"dot\":\"\"}",
-                         sid, 0, reply, sizeof reply));
+                         sid, 1, reply, sizeof reply));
     fake.dns_restore_fail = 0;
     MW_CHECK(request_ok(d, "{\"id\":46,\"cmd\":\"dns-settings\"}", sid, 0,
                         reply, sizeof reply));
@@ -1803,7 +1829,7 @@ int main(int argc, char **argv)
                              "\"listen\":\"127.0.0.1:53\","
                              "\"upstream\":\"203.0.113.12:53\","
                              "\"doh\":\"\",\"dot\":\"\"}",
-                             sid, 0, reply, sizeof reply));
+                             sid, 1, reply, sizeof reply));
         MW_CHECK(fake.dns_active == 1);
         MW_CHECK(fake.dns_set_rules_calls > calls_before);
         MW_CHECK(fake.last_dns_rule_count == 2);
@@ -1833,7 +1859,7 @@ int main(int argc, char **argv)
                              "\"listen\":\"127.0.0.1:53\","
                              "\"upstream\":\"203.0.113.13:53\","
                              "\"doh\":\"\",\"dot\":\"\"}",
-                             sid, 0, reply, sizeof reply));
+                             sid, 1, reply, sizeof reply));
         (void)_putenv("MW_FW_MOCK_FAIL_FILE=");
         delete_file(fail_path);
         MW_CHECK(request_ok(d, "{\"id\":46,\"cmd\":\"dns-settings\"}",
@@ -1855,7 +1881,7 @@ int main(int argc, char **argv)
                              "\"enabled\":0,\"mode\":0,\"takeover\":0,"
                              "\"listen\":\"\",\"upstream\":\"\","
                              "\"doh\":\"\",\"dot\":\"\"}",
-                             sid, 0, reply, sizeof reply));
+                             sid, 1, reply, sizeof reply));
         fake.dns_restore_fail = 0;
         MW_CHECK(request_ok(d, "{\"id\":46,\"cmd\":\"dns-settings\"}", sid, 0,
                             reply, sizeof reply));
@@ -1870,14 +1896,14 @@ int main(int argc, char **argv)
                          "\"listen\":\"127.0.0.1:53\","
                          "\"upstream\":\"\",\"doh\":\"http://bad\","
                          "\"dot\":\"\"}",
-                         sid, 0, reply, sizeof reply));
+                         sid, 1, reply, sizeof reply));
     MW_CHECK(request_ok(d,
                         "{\"id\":47,\"cmd\":\"set-dns\",\"enabled\":1,"
                         "\"mode\":0,\"takeover\":0,"
                         "\"listen\":\"127.0.0.1:53\","
                         "\"upstream\":\"203.0.113.10:53\","
                         "\"doh\":\"\",\"dot\":\"\"}",
-                        sid, 0, reply, sizeof reply));
+                        sid, 1, reply, sizeof reply));
     MW_CHECK(request_ok(d, "{\"id\":48,\"cmd\":\"dns-settings\"}", sid, 0,
                         reply, sizeof reply));
     MW_CHECK(read_int_field(reply, "takeover_active", &nv) && nv == 0);
@@ -1886,7 +1912,7 @@ int main(int argc, char **argv)
                         "{\"id\":49,\"cmd\":\"set-dns\",\"enabled\":0,"
                         "\"mode\":0,\"takeover\":0,\"listen\":\"\","
                         "\"upstream\":\"\",\"doh\":\"\",\"dot\":\"\"}",
-                        sid, 0, reply, sizeof reply));
+                        sid, 1, reply, sizeof reply));
     MW_CHECK(request_ok(d, "{\"id\":50,\"cmd\":\"dns-settings\"}", sid, 0,
                         reply, sizeof reply));
     MW_CHECK(read_int_field(reply, "enabled", &nv) && nv == 0);
@@ -1902,7 +1928,7 @@ int main(int argc, char **argv)
                         "\"listen\":\"127.0.0.1:53\","
                         "\"upstream\":\"203.0.113.9:53\","
                         "\"doh\":\"\",\"dot\":\"\"}",
-                        sid, 0, reply, sizeof reply));
+                        sid, 1, reply, sizeof reply));
     fake.dns_open_fail = 2;
     MW_CHECK(!request_ok(d,
                          "{\"id\":52,\"cmd\":\"set-dns\",\"enabled\":1,"
@@ -1910,7 +1936,7 @@ int main(int argc, char **argv)
                          "\"listen\":\"127.0.0.1:53\","
                          "\"upstream\":\"203.0.113.14:53\","
                          "\"doh\":\"\",\"dot\":\"\"}",
-                         sid, 0, reply, sizeof reply));
+                         sid, 1, reply, sizeof reply));
     MW_CHECK(request_ok(d, "{\"id\":53,\"cmd\":\"dns-settings\"}", sid, 0,
                         reply, sizeof reply));
     MW_CHECK(read_int_field(reply, "listening", &nv) && nv == 0);
@@ -1926,7 +1952,7 @@ int main(int argc, char **argv)
                         "\"listen\":\"127.0.0.1:53\","
                         "\"upstream\":\"203.0.113.9:53\","
                         "\"doh\":\"\",\"dot\":\"\"}",
-                        sid, 0, reply, sizeof reply));
+                        sid, 1, reply, sizeof reply));
     MW_CHECK(request_ok(d, "{\"id\":55,\"cmd\":\"dns-settings\"}", sid, 0,
                         reply, sizeof reply));
     MW_CHECK(read_int_field(reply, "listening", &nv) && nv == 1);
@@ -1936,14 +1962,14 @@ int main(int argc, char **argv)
                         "{\"id\":56,\"cmd\":\"set-dns\",\"enabled\":0,"
                         "\"mode\":0,\"takeover\":0,\"listen\":\"\","
                         "\"upstream\":\"\",\"doh\":\"\",\"dot\":\"\"}",
-                        sid, 0, reply, sizeof reply));
+                        sid, 1, reply, sizeof reply));
 
     /* Timezone settings, restore, and persisted original/applied state. */
     fake.tz.fail_set = 1;
     MW_CHECK(!request_ok(d,
                          "{\"id\":59,\"cmd\":\"tz-set\",\"zone\":"
                          "\"America/Chicago\"}",
-                         sid, 0, reply, sizeof reply));
+                         sid, 1, reply, sizeof reply));
     fake.tz.fail_set = 0;
     MW_CHECK(request_ok(d, "{\"id\":59,\"cmd\":\"tz-status\"}", sid, 0,
                         reply, sizeof reply));
@@ -1954,7 +1980,7 @@ int main(int argc, char **argv)
     MW_CHECK(request_ok(d,
                         "{\"id\":60,\"cmd\":\"tz-set\",\"zone\":"
                         "\"America/Chicago\"}",
-                        sid, 0, reply, sizeof reply));
+                        sid, 1, reply, sizeof reply));
     MW_CHECK(request_ok(d, "{\"id\":61,\"cmd\":\"tz-status\"}", sid, 0,
                         reply, sizeof reply));
     MW_CHECK(read_int_field(reply, "changed", &nv) && nv == 1);
@@ -1963,11 +1989,11 @@ int main(int argc, char **argv)
     MW_CHECK(request_ok(d,
                         "{\"id\":62,\"cmd\":\"tz-settings\","
                         "\"revert_on_exit\":1,\"follow_profile\":1}",
-                        sid, 0, reply, sizeof reply));
+                        sid, 1, reply, sizeof reply));
     MW_CHECK(!request_ok(d, "{\"id\":63,\"cmd\":\"tz-set\",\"zone\":\"Nope/Nope\"}",
-                         sid, 0, reply, sizeof reply));
+                         sid, 1, reply, sizeof reply));
     fake.tz.fail_set = 1;
-    MW_CHECK(!request_ok(d, "{\"id\":63,\"cmd\":\"tz-restore\"}", sid, 0,
+    MW_CHECK(!request_ok(d, "{\"id\":63,\"cmd\":\"tz-restore\"}", sid, 1,
                          reply, sizeof reply));
     fake.tz.fail_set = 0;
     MW_CHECK(request_ok(d, "{\"id\":63,\"cmd\":\"tz-status\"}", sid, 0,
@@ -1975,7 +2001,7 @@ int main(int argc, char **argv)
     MW_CHECK(read_int_field(reply, "changed", &nv) && nv == 1);
     MW_CHECK(json_str_eq(reply, "applied", "Central Standard Time"));
     MW_CHECK(json_str_eq(reply, "current", "Central Standard Time"));
-    MW_CHECK(request_ok(d, "{\"id\":64,\"cmd\":\"tz-restore\"}", sid, 0,
+    MW_CHECK(request_ok(d, "{\"id\":64,\"cmd\":\"tz-restore\"}", sid, 1,
                         reply, sizeof reply));
     MW_CHECK(request_ok(d, "{\"id\":65,\"cmd\":\"tz-status\"}", sid, 0,
                         reply, sizeof reply));
@@ -1990,7 +2016,7 @@ int main(int argc, char **argv)
                         "\"listen\":\"127.0.0.1:53\","
                         "\"upstream\":\"203.0.113.9:53\","
                         "\"doh\":\"\",\"dot\":\"\"}",
-                        sid, 0, reply, sizeof reply));
+                        sid, 1, reply, sizeof reply));
     {
         int before = fake.dns_reapply_calls;
         int fetches = fetch_count(&fake);
@@ -2029,23 +2055,23 @@ int main(int argc, char **argv)
         MW_CHECK(!request_ok(d,
                              "{\"id\":202,\"cmd\":\"set-geo\",\"mode\":1,"
                              "\"url\":\"http://geo.test/{ip}\",\"path\":\"\"}",
-                             sid, 0, reply, sizeof reply));
+                             sid, 1, reply, sizeof reply));
         MW_CHECK(json_str_eq(reply, "error",
                              "cannot change geo source"));
         MW_CHECK(!request_ok(d,
                              "{\"id\":203,\"cmd\":\"set-geo\",\"mode\":1,"
                              "\"url\":\"https://geo.test/no-ip\",\"path\":\"\"}",
-                             sid, 0, reply, sizeof reply));
+                             sid, 1, reply, sizeof reply));
         MW_CHECK(!request_ok(d,
                              "{\"id\":204,\"cmd\":\"set-geo\",\"mode\":2,"
                              "\"url\":\"\",\"path\":\"missing.mmdb\"}",
-                             sid, 0, reply, sizeof reply));
+                             sid, 1, reply, sizeof reply));
         MW_CHECK(json_str_eq(reply, "error",
                              "cannot change geo source"));
         MW_CHECK(!request_ok(d,
                              "{\"id\":205,\"cmd\":\"set-geo\",\"mode\":3,"
                              "\"url\":\"\",\"path\":\"\"}",
-                             sid, 0, reply, sizeof reply));
+                             sid, 1, reply, sizeof reply));
         MW_CHECK(json_str_eq(reply, "error", "invalid geo settings"));
         MW_CHECK(!request_ok(d,
                              "{\"id\":206,\"cmd\":\"set-geo\",\"mode\":0,"
@@ -2060,7 +2086,7 @@ int main(int argc, char **argv)
                             "\"listen\":\"127.0.0.1:5353\","
                             "\"upstream\":\"203.0.113.9:53\","
                             "\"doh\":\"\",\"dot\":\"\"}",
-                            sid, 0, reply, sizeof reply));
+                            sid, 1, reply, sizeof reply));
 
         geo_before = fake.geo_calls;
         {
@@ -2069,7 +2095,7 @@ int main(int argc, char **argv)
             (void)snprintf(req, sizeof req,
                            "{\"id\":208,\"cmd\":\"set-geo\",\"mode\":1,"
                            "\"url\":\"%s\",\"path\":\"\"}", geo_url);
-            MW_CHECK(request_ok(d, req, sid, 0, reply, sizeof reply));
+            MW_CHECK(request_ok(d, req, sid, 1, reply, sizeof reply));
         }
         MW_CHECK(wait_status_str(d, sid, &fake, "country", "NL"));
         MW_CHECK(fake.geo_calls > geo_before);
@@ -2107,7 +2133,7 @@ int main(int argc, char **argv)
         MW_CHECK(request_ok(d,
                             "{\"id\":213,\"cmd\":\"set-geo\",\"mode\":2,"
                             "\"url\":\"\",\"path\":\"fake.mmdb\"}",
-                            sid, 0, reply, sizeof reply));
+                            sid, 1, reply, sizeof reply));
         MW_CHECK(request_ok(d, "{\"id\":214,\"cmd\":\"status\"}", sid, 0,
                             reply, sizeof reply));
         MW_CHECK(json_str_eq(reply, "country", "DE"));
@@ -2123,7 +2149,7 @@ int main(int argc, char **argv)
         MW_CHECK(request_ok(d,
                             "{\"id\":2160,\"cmd\":\"set-geo\",\"mode\":2,"
                             "\"url\":\"\",\"path\":\"fake.mmdb\"}",
-                            sid, 0, reply, sizeof reply));
+                            sid, 1, reply, sizeof reply));
         MW_CHECK(request_ok(d, "{\"id\":2161,\"cmd\":\"status\"}", sid, 0,
                             reply, sizeof reply));
         MW_CHECK(!json_str_eq(reply, "country", "DE"));
@@ -2137,7 +2163,7 @@ int main(int argc, char **argv)
                             "{\"id\":2162,\"cmd\":\"set-geo\",\"mode\":1,"
                             "\"url\":\"https://geo-a.test/{ip}\","
                             "\"path\":\"\"}",
-                            sid, 0, reply, sizeof reply));
+                            sid, 1, reply, sizeof reply));
         for (i = 0; i < 100 && fake.geo_calls == geo_before; i++)
             Sleep(5);
         MW_CHECK(fake.geo_calls > geo_before);
@@ -2145,7 +2171,7 @@ int main(int argc, char **argv)
                             "{\"id\":2163,\"cmd\":\"set-geo\",\"mode\":1,"
                             "\"url\":\"https://geo-b.test/{ip}\","
                             "\"path\":\"\"}",
-                            sid, 0, reply, sizeof reply));
+                            sid, 1, reply, sizeof reply));
         fake.geo_delay_ms = 0;
         MW_CHECK(wait_status_str(d, sid, &fake, "country", "NL"));
         for (i = 0; i < 100 && fake.geo_cancelled == 0; i++) {
@@ -2161,7 +2187,7 @@ int main(int argc, char **argv)
                             "{\"id\":216,\"cmd\":\"set-geo\",\"mode\":1,"
                             "\"url\":\"https://geo.test/lookup/{ip}\","
                             "\"path\":\"\"}",
-                            sid, 0, reply, sizeof reply));
+                            sid, 1, reply, sizeof reply));
         for (i = 0; i < 100 && fake.geo_calls == geo_before; i++) {
             mw_win_daemon_tick(d, (int64_t)fake.mono);
             Sleep(5);
@@ -2180,7 +2206,7 @@ int main(int argc, char **argv)
         MW_CHECK(request_ok(d,
                             "{\"id\":218,\"cmd\":\"set-geo\",\"mode\":0,"
                             "\"url\":\"\",\"path\":\"\"}",
-                            sid, 0, reply, sizeof reply));
+                            sid, 1, reply, sizeof reply));
         MW_CHECK(request_ok(d, "{\"id\":219,\"cmd\":\"geo-settings\"}",
                             sid, 0, reply, sizeof reply));
         MW_CHECK(read_int_field(reply, "mode", &nv) && nv == 0);
@@ -2358,13 +2384,14 @@ int main(int argc, char **argv)
         MW_CHECK(config_value_is(config_path, "reputation_count", "2"));
         MW_CHECK(config_value_is(config_path, "reputation_url1",
                                  "https://rep2.test/check/{ip}"));
+        MW_CHECK(config_value_is(config_path, "reconnect_authorized", "1"));
 
         MW_CHECK(request_ok(d,
                             "{\"id\":234,\"cmd\":\"set-dns\",\"enabled\":0,"
                             "\"mode\":0,\"takeover\":0,"
                             "\"listen\":\"\",\"upstream\":\"\","
                             "\"doh\":\"\",\"dot\":\"\"}",
-                            sid, 0, reply, sizeof reply));
+                            sid, 1, reply, sizeof reply));
     }
 
     /* Self-test pages, drill, public access and Windows-unavailable cgroup
@@ -2413,7 +2440,7 @@ int main(int argc, char **argv)
     MW_CHECK(json_str_eq(reply, "code", "command_not_allowed"));
 
     /* Service stop lifecycle and clean-stop hooks. */
-    MW_CHECK(request_ok(d, "{\"id\":80,\"cmd\":\"service-stop\"}", sid, 0,
+    MW_CHECK(request_ok(d, "{\"id\":80,\"cmd\":\"service-stop\"}", sid, 1,
                         reply, sizeof reply));
     MW_CHECK(mw_win_daemon_service_stop_due(d, (int64_t)fake.mono, 1) == 0);
     MW_CHECK(mw_win_daemon_service_stop_due(d, (int64_t)fake.mono + 600,
@@ -2436,7 +2463,7 @@ int main(int argc, char **argv)
     MW_CHECK(request_ok(d,
                         "{\"id\":90,\"cmd\":\"tz-set\",\"zone\":"
                         "\"America/Chicago\"}",
-                        sid, 0, reply, sizeof reply));
+                        sid, 1, reply, sizeof reply));
     MW_CHECK(request_ok(d,
                         "{\"id\":91,\"cmd\":\"set-kill-switch\",\"enabled\":1,"
                         "\"expected\":\"198.51.100.7\",\"auto_resume\":9,"
@@ -2515,6 +2542,33 @@ int main(int argc, char **argv)
     MW_CHECK(mw_win_daemon_block_on_stop(d) == 0);
     mw_win_daemon_close(d);
     d = NULL;
+
+    /* VF-001 upgrade migration: legacy persisted reconnect command without
+     * the authorization marker is ignored until an administrator re-authorizes. */
+    delete_file(config_path);
+    {
+        static const char legacy[] =
+            "reconnect_enabled = 1\n"
+            "reconnect_argc = 2\n"
+            "reconnect_arg0 = legacy.exe\n"
+            "reconnect_arg1 = --x\n";
+
+        MW_CHECK(mw_atomic_write(config_path, legacy, strlen(legacy)) ==
+                 MW_OK);
+        fake_reset(&fake);
+        ops.ctx = &fake;
+        MW_CHECK(mw_win_daemon_open_with_ops(root, NULL, &ops, &d) ==
+                 MW_OK);
+        if (d) {
+            MW_CHECK(request_ok(d,
+                                "{\"id\":96,\"cmd\":\"reconnect-settings\"}",
+                                sid, 0, reply, sizeof reply));
+            MW_CHECK(read_int_field(reply, "enabled", &nv) && nv == 0);
+            MW_CHECK(read_int_field(reply, "argc", &nv) && nv == 0);
+            mw_win_daemon_close(d);
+            d = NULL;
+        }
+    }
 
     /* No users.conf: admin fallback allows mutating commands, non-admin
      * cannot mutate, public queries still work. */
@@ -2603,7 +2657,7 @@ int main(int argc, char **argv)
         MW_CHECK(request_ok(d,
                             "{\"id\":120,\"cmd\":\"tz-set\",\"zone\":"
                             "\"America/Chicago\"}",
-                            sid, 0, reply, sizeof reply));
+                            sid, 1, reply, sizeof reply));
         mw_win_daemon_close(d);
         d = NULL;
         fake.tz.fail_set = 1;
@@ -2615,17 +2669,17 @@ int main(int argc, char **argv)
             MW_CHECK(!request_ok(d,
                                  "{\"id\":121,\"cmd\":\"tz-set\","
                                  "\"zone\":\"UTC\"}",
-                                 sid, 0, reply, sizeof reply));
+                                 sid, 1, reply, sizeof reply));
             fake.tz.fail_set = 0;
             MW_CHECK(request_ok(d, "{\"id\":122,\"cmd\":\"tz-restore\"}",
-                                sid, 0, reply, sizeof reply));
+                                sid, 1, reply, sizeof reply));
             MW_CHECK(strcmp(fake.tz.current, "UTC") == 0);
             MW_CHECK(request_ok(d,
                                 "{\"id\":123,\"cmd\":\"tz-set\","
                                 "\"zone\":\"America/Chicago\"}",
-                                sid, 0, reply, sizeof reply));
+                                sid, 1, reply, sizeof reply));
             MW_CHECK(request_ok(d, "{\"id\":124,\"cmd\":\"tz-restore\"}",
-                                sid, 0, reply, sizeof reply));
+                                sid, 1, reply, sizeof reply));
             mw_win_daemon_close(d);
             d = NULL;
         }
@@ -2643,7 +2697,7 @@ int main(int argc, char **argv)
                             "\"listen\":\"127.0.0.1:53\","
                             "\"upstream\":\"203.0.113.9:53\","
                             "\"doh\":\"\",\"dot\":\"\"}",
-                            sid, 0, reply, sizeof reply));
+                            sid, 1, reply, sizeof reply));
         mw_win_daemon_close(d);
         d = NULL;
         fake.dns_apply_fail = 1;
@@ -2670,7 +2724,7 @@ int main(int argc, char **argv)
                                 "\"enabled\":0,\"mode\":0,\"takeover\":0,"
                                 "\"listen\":\"\",\"upstream\":\"\","
                                 "\"doh\":\"\",\"dot\":\"\"}",
-                                sid, 0, reply, sizeof reply));
+                                sid, 1, reply, sizeof reply));
             mw_win_daemon_close(d);
             d = NULL;
         }
@@ -2687,7 +2741,7 @@ int main(int argc, char **argv)
                             "\"listen\":\"127.0.0.1:53\","
                             "\"upstream\":\"203.0.113.9:53\","
                             "\"doh\":\"\",\"dot\":\"\"}",
-                            sid, 0, reply, sizeof reply));
+                            sid, 1, reply, sizeof reply));
         mw_win_daemon_close(d);
         d = NULL;
         fake.dns_apply_fail = 1;
@@ -2718,7 +2772,7 @@ int main(int argc, char **argv)
                                 "\"enabled\":0,\"mode\":0,\"takeover\":0,"
                                 "\"listen\":\"\",\"upstream\":\"\","
                                 "\"doh\":\"\",\"dot\":\"\"}",
-                                sid, 0, reply, sizeof reply));
+                                sid, 1, reply, sizeof reply));
             mw_win_daemon_close(d);
             d = NULL;
         }
@@ -2884,7 +2938,7 @@ int main(int argc, char **argv)
                              "{\"id\":1620,\"cmd\":\"set-geo\",\"mode\":1,"
                              "\"url\":\"https://geo.test/{ip}\","
                              "\"path\":\"\"}",
-                             sid, 0, reply, sizeof reply));
+                             sid, 1, reply, sizeof reply));
         MW_CHECK(json_str_eq(reply, "error", "cannot save settings"));
         MW_CHECK(request_ok(d, "{\"id\":1621,\"cmd\":\"geo-settings\"}",
                             sid, 0, reply, sizeof reply));
@@ -2955,7 +3009,7 @@ int main(int argc, char **argv)
                             "\"listen\":\"127.0.0.1:53\","
                             "\"upstream\":\"203.0.113.9:53\","
                             "\"doh\":\"\",\"dot\":\"\"}",
-                            sid, 0, reply, sizeof reply));
+                            sid, 1, reply, sizeof reply));
         MW_CHECK(fake.dns_set_rules_calls >= 1);
         MW_CHECK(fake.last_dns_rule_count == 1);
         MW_CHECK(fake.last_dns_profile_count == 0);
@@ -3068,7 +3122,7 @@ int main(int argc, char **argv)
                             "\"upstream\":\"\","
                             "\"doh\":\"https://doh.example.test/dns\","
                             "\"dot\":\"\"}",
-                            sid, 0, reply, sizeof reply));
+                            sid, 1, reply, sizeof reply));
         MW_CHECK(exempt_has(&fake, "alt.example.test"));
         MW_CHECK(exempt_has(&fake, "doh.example.test"));
         MW_CHECK(request_ok(d,
@@ -3133,7 +3187,7 @@ int main(int argc, char **argv)
             (void)snprintf(request_buf, sizeof request_buf,
                            "{\"id\":182,\"cmd\":\"events-export\","
                            "\"offset\":%lld}", next_off);
-            MW_CHECK(request_ok(d, request_buf, sid, 0, reply, sizeof reply));
+            MW_CHECK(request_ok(d, request_buf, sid, 1, reply, sizeof reply));
             MW_CHECK(json_str_eq(reply, "chunk", ""));
 
             /* Disabled -> unsafe ongoing cause 2; enable/arm -> closed. */
@@ -3193,7 +3247,7 @@ int main(int argc, char **argv)
                                 "\"listen\":\"127.0.0.1:53\","
                                 "\"upstream\":\"203.0.113.9:53\","
                                 "\"doh\":\"\",\"dot\":\"\"}",
-                                sid, 0, reply, sizeof reply));
+                                sid, 1, reply, sizeof reply));
             (void)snprintf(fake.make_marker_path,
                            sizeof fake.make_marker_path, "%s", marker_path);
             fake.make_marker_done = 0;

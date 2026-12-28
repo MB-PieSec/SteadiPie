@@ -175,8 +175,9 @@ static void usage(void)
             "  daemon; Chromium's origin argument is accepted and ignored.\n"
 #ifdef _WIN32
             "  Windows: --register writes per-user browser registry entries and\n"
-            "  manifests; --unregister removes them; --copy-extension DEST\n"
-            "  copies the sibling extension bundle.\n"
+            "  manifests; --unregister removes them; --purge-user-data safely\n"
+            "  deletes this user's staged extension data; --copy-extension\n"
+            "  DEST copies the sibling extension bundle.\n"
 #endif
             "  -h, --help  show this usage and exit.\n",
             MW_PRODUCT_SLUG);
@@ -200,6 +201,8 @@ int main(int argc, char **argv)
             return mw_native_host_win_register(0);
         if (strcmp(argv[i], "--unregister") == 0)
             return mw_native_host_win_register(1);
+        if (strcmp(argv[i], "--purge-user-data") == 0)
+            return mw_native_host_win_purge_user_data();
         if (strcmp(argv[i], "--copy-extension") == 0) {
             if (i + 1 >= argc) {
                 usage();

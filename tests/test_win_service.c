@@ -55,6 +55,7 @@ static void test_admin_command_policy(void)
     MW_CHECK(mw_win_service_cmd_requires_admin("service-stop") == 1);
     MW_CHECK(mw_win_service_cmd_requires_admin("tz-set") == 1);
     MW_CHECK(mw_win_service_cmd_requires_admin("tz-restore") == 1);
+    MW_CHECK(mw_win_service_cmd_requires_admin("tz-settings") == 1);
     MW_CHECK(mw_win_service_cmd_requires_admin("status") == 0);
     MW_CHECK(mw_win_service_cmd_requires_admin("tz-status") == 0);
     MW_CHECK(mw_win_service_cmd_requires_admin(NULL) == 0);

@@ -50,7 +50,8 @@ int mw_win_service_cmd_requires_admin(const char *cmd)
         return 0;
     return strcmp(cmd, MW_IPC_CMD_SERVICE_STOP) == 0 ||
            strcmp(cmd, MW_IPC_CMD_TZ_SET) == 0 ||
-           strcmp(cmd, MW_IPC_CMD_TZ_RESTORE) == 0;
+           strcmp(cmd, MW_IPC_CMD_TZ_RESTORE) == 0 ||
+           strcmp(cmd, MW_IPC_CMD_TZ_SETTINGS) == 0;
 }
 
 mw_err mw_win_service_prepare_paths_at(const char *data, const char *logs)
@@ -279,6 +280,27 @@ mw_err mw_win_service_cleanup_paths(void)
     return mw_win_service_cleanup_paths_at(data, logs);
 }
 
+static mw_err set_marker_admin_acl(const char *path)
+{
+    wchar_t *wide = NULL;
+    HANDLE h;
+    mw_err rc = mw_win_wide_alloc(path, &wide);
+
+    if (rc != MW_OK)
+        return rc;
+    h = CreateFileW(wide, READ_CONTROL | WRITE_DAC | WRITE_OWNER,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                    NULL, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    free(wide);
+    if (h == INVALID_HANDLE_VALUE)
+        return MW_ERR_IO;
+    rc = mw_win_handle_not_reparse(h);
+    if (rc == MW_OK)
+        rc = mw_win_set_admin_dacl(h, 0);
+    CloseHandle(h);
+    return rc;
+}
+
 mw_err mw_win_local_disarm_mark_at(const char *data_dir)
 {
     char marker[1200];
@@ -293,7 +315,13 @@ mw_err mw_win_local_disarm_mark_at(const char *data_dir)
                           sizeof marker);
     if (rc != MW_OK)
         return rc;
-    return mw_atomic_write(marker, "", 0);
+    rc = mw_atomic_write(marker, "", 0);
+    if (rc != MW_OK)
+        return rc;
+    /* The file was created by an elevated admin user, but the LocalSystem
+     * service's verified-open check rejects a caller-user SID ACE and
+     * non-SYSTEM/Administrators owner. Give the marker the fixed service ACL. */
+    return set_marker_admin_acl(marker);
 }
 
 mw_err mw_win_local_disarm_mark(void)

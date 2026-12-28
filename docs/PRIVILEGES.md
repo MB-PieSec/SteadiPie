@@ -31,7 +31,11 @@ At startup the daemon calls `mw_priv_drop()` before any system side effect:
   (`src/net/resolvconf.c` `fchown`) and to reclaim legacy caller-owned
   per-profile cgroup leaves to root:root 0755 during `launch-prep`. New
   groups are created root-owned; the root daemon migrates the caller's PID
-  itself and the launcher no longer chowns groups.
+  itself and the launcher no longer chowns groups. Resolver file mode is set
+  while root still owns the inode and ownership is changed afterward, so the
+  daemon does not need `CAP_FOWNER`; a foreign-owned regular file that cannot
+  be opened without `CAP_DAC_OVERRIDE` is replaced by temp+rename where the
+  filesystem allows it.
 - `CAP_SYS_TIME` is **not** kept: timezone changes go through
   `timedatectl` (root/Polkit) and the daemon never sets the clock.
 - `CAP_DAC_OVERRIDE` is not kept. Root-owned `/etc`, `/run`, `/var` paths work
@@ -74,8 +78,15 @@ are listed here for owner decision; no helper is added:
   under the user slice (`Delegate=yes`) or a small privileged helper.
 - **Reconnect command:** the owner-configured reconnect argv currently runs
   as UID 0 from the daemon (with the reduced capability set and
-  `no_new_privs`). Moving it to an unprivileged helper with an explicit
-  privilege boundary needs owner approval.
+  `no_new_privs`). When the daemon runs as root, IPC `set-reconnect` and
+  `reconnect-run` now accept only a root peer (`uid 0`); an allowlisted
+  desktop user in `/etc/steadipie/users.conf` cannot configure or trigger it.
+  Root configuration remains possible through a root-owned config file or a
+  root client (add `reconnect_authorized = 1` when editing the file by hand).
+  Persisted reconnect commands without that root-set marker are ignored on
+  load, so a pre-fix allowlisted-user command does not survive an upgrade as
+  root code execution. Moving auto-reconnect itself to an unprivileged helper
+  with an explicit privilege boundary still needs owner approval.
 
 ## Verification
 

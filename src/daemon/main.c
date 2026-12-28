@@ -259,6 +259,7 @@ struct daemon {
     /* VPN reconnect command (M11.3): owner-supplied argv, run when the kill
      * switch blocks and auto-reconnect is on. Never a shell string. */
     mw_reconnect reconnect;
+    int reconnect_authorized; /* persisted marker for post-VF-001 config */
     /* IP reputation (M11.4): off by default, no built-in service. The result
      * is memory-only: a restart starts from unknown, with the setting kept. */
     int reputation_enabled;
@@ -897,7 +898,7 @@ static mw_err save_config(struct daemon *d);
 static int persist_config_reply(struct daemon *d, mw_ipc_conn *conn,
                                 uint64_t id);
 static mw_err tz_restore_logged(struct daemon *d, const char *why);
-static void tz_follow_profile(struct daemon *d, const char *why);
+static int tz_follow_profile(struct daemon *d, const char *why);
 static void allow_clear(struct daemon *d);
 static void net_job_cancel(struct daemon *d);
 static void apply_rules(struct daemon *d);
@@ -1308,6 +1309,8 @@ static void reply_reconnect_settings(struct daemon *d, mw_ipc_conn *conn,
     send_reply(d, conn, buf, used);
 }
 
+static int reconnect_peer_allowed(mw_ipc_conn *conn);
+
 /* Runs the command now, because the owner asked from the settings screen.
  * The kill switch state is not consulted: this is a test of the command. */
 static void handle_reconnect_run(struct daemon *d, mw_ipc_conn *conn,
@@ -1317,6 +1320,11 @@ static void handle_reconnect_run(struct daemon *d, mw_ipc_conn *conn,
     char buf[96];
     int ok, n;
 
+    if (!reconnect_peer_allowed(conn)) {
+        reply_error_code(d, conn, id, MW_IPC_CODE_COMMAND_NOT_ALLOWED,
+                         "reconnect command requires root");
+        return;
+    }
     if (d->reconnect.argc == 0) {
         reply_error(d, conn, id, "no reconnect command is set");
         return;
@@ -1996,6 +2004,17 @@ static void handle_kill_switch_settings(struct daemon *d, mw_ipc_conn *conn,
     reply_ok(d, conn, id);
 }
 
+/* A root daemon must not execute a reconnect argv configured by an
+ * unprivileged allowlisted user: exec runs as UID 0. Non-root daemons already
+ * execute reconnect commands with the caller's own privilege, so the peer uid
+ * check is only needed when the daemon itself is root. */
+static int reconnect_peer_allowed(mw_ipc_conn *conn)
+{
+    const mw_ipc_peer *peer = mw_ipc_conn_peer(conn);
+
+    return geteuid() != 0 || (peer && peer->uid == 0);
+}
+
 /* Reconnect command settings (M11.3). The command is an argv array, never a
  * shell string, so nothing is parsed or expanded. */
 static void handle_reconnect_settings(struct daemon *d, mw_ipc_conn *conn,
@@ -2003,6 +2022,12 @@ static void handle_reconnect_settings(struct daemon *d, mw_ipc_conn *conn,
 {
     const char *args[MW_RECONNECT_MAX_ARGS];
     uint64_t enabled, count, i;
+
+    if (!reconnect_peer_allowed(conn)) {
+        reply_error_code(d, conn, id, MW_IPC_CODE_COMMAND_NOT_ALLOWED,
+                         "reconnect command requires root");
+        return;
+    }
 
     if (!mw_json_uint(req, MW_IPC_F_ENABLED, &enabled) || enabled > 1 ||
         !mw_json_uint(req, MW_IPC_F_ARGC, &count) || count > MW_RECONNECT_MAX_ARGS) {
@@ -2019,16 +2044,25 @@ static void handle_reconnect_settings(struct daemon *d, mw_ipc_conn *conn,
             return;
         }
     }
-    if (mw_reconnect_set(&d->reconnect, (int)enabled, args, (size_t)count) !=
-        MW_OK) {
-        reply_error(d, conn, id, "invalid reconnect command");
-        return;
+    {
+        mw_reconnect old = d->reconnect;
+        int old_authorized = d->reconnect_authorized;
+
+        if (mw_reconnect_set(&d->reconnect, (int)enabled, args,
+                             (size_t)count) != MW_OK) {
+            reply_error(d, conn, id, "invalid reconnect command");
+            return;
+        }
+        d->reconnect_authorized = 1;
+        if (!persist_config_reply(d, conn, id)) {
+            d->reconnect = old;
+            d->reconnect_authorized = old_authorized;
+            return;
+        }
     }
     log_line(d, MW_LOG_INFO,
              "reconnect command changed over ipc: enabled=%llu, %llu arg(s)",
              (unsigned long long)enabled, (unsigned long long)count);
-    if (!persist_config_reply(d, conn, id))
-        return;
     reply_ok(d, conn, id);
 }
 
@@ -3303,20 +3337,93 @@ static void reply_tz_status(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
     send_reply(d, conn, buf, (size_t)n);
 }
 
+/* Snapshot of every piece of timezone state that a failed persistence step
+ * must roll back together. */
+struct tz_snapshot {
+    mw_tz_state tz;
+    char saved_original[MW_TZ_ID_MAX];
+    char saved_applied[MW_TZ_ID_MAX];
+    int revert_on_exit;
+    int follow_profile;
+    char failed[MW_TZ_ID_MAX];
+};
+
+struct tz_follow_result {
+    int matched;
+    int changed;
+    int system;
+    mw_tz_mode mode;
+    char profile[MW_PROFILE_NAME_MAX];
+    char desired[MW_TZ_ID_MAX];
+};
+
+static void tz_snapshot_take(const struct daemon *d, struct tz_snapshot *s)
+{
+    s->tz = d->tz;
+    (void)snprintf(s->saved_original, sizeof s->saved_original, "%s",
+                   d->tz_saved_original);
+    (void)snprintf(s->saved_applied, sizeof s->saved_applied, "%s",
+                   d->tz_saved_applied);
+    s->revert_on_exit = d->tz_revert_on_exit;
+    s->follow_profile = d->tz_follow_profile;
+    (void)snprintf(s->failed, sizeof s->failed, "%s", d->tz_failed);
+}
+
+/* Restores the live zone to the snapshot when the apply/restore differed,
+ * then restores every in-memory timezone field. Best-effort live restore is
+ * reported to the caller so a failed rollback can be logged. */
+static mw_err tz_snapshot_restore(struct daemon *d, const struct tz_snapshot *s)
+{
+    mw_err rc = MW_OK;
+
+    if (strcmp(d->tz.applied, s->tz.applied) != 0) {
+        if (s->tz.applied[0])
+            rc = mw_tz_apply(&d->tz, s->tz.applied);
+        else
+            rc = mw_tz_restore(&d->tz);
+    }
+    d->tz = s->tz;
+    (void)snprintf(d->tz_saved_original, sizeof d->tz_saved_original, "%s",
+                   s->saved_original);
+    (void)snprintf(d->tz_saved_applied, sizeof d->tz_saved_applied, "%s",
+                   s->saved_applied);
+    d->tz_revert_on_exit = s->revert_on_exit;
+    d->tz_follow_profile = s->follow_profile;
+    (void)snprintf(d->tz_failed, sizeof d->tz_failed, "%s", s->failed);
+    return rc;
+}
+
 /* Mirrors the live timezone state into the persisted fields and rewrites the
  * settings file, so a restart (or a failed shutdown/panic revert) retries
- * restoring the original. */
-static void tz_persist(struct daemon *d)
+ * restoring the original. On a pre-commit failure the saved fields are rolled
+ * back too; the caller must roll back the live state. */
+static mw_err tz_persist(struct daemon *d)
 {
+    char old_original[MW_TZ_ID_MAX], old_applied[MW_TZ_ID_MAX];
+    mw_err rc;
+
+    (void)snprintf(old_original, sizeof old_original, "%s",
+                   d->tz_saved_original);
+    (void)snprintf(old_applied, sizeof old_applied, "%s",
+                   d->tz_saved_applied);
     (void)snprintf(d->tz_saved_original, sizeof d->tz_saved_original, "%s",
                    d->tz.original);
     (void)snprintf(d->tz_saved_applied, sizeof d->tz_saved_applied, "%s",
                    d->tz.applied);
-    (void)save_config(d);
+    rc = save_config(d);
+    if (!mw_err_committed(rc)) {
+        (void)snprintf(d->tz_saved_original, sizeof d->tz_saved_original,
+                       "%s", old_original);
+        (void)snprintf(d->tz_saved_applied, sizeof d->tz_saved_applied, "%s",
+                       old_applied);
+    }
+    return rc;
 }
 
 /* Reverts an applied zone and persists the result. Returns MW_OK also when
- * nothing was applied. `why` names the trigger in the log. */
+ * nothing was applied. A pre-commit save failure is reported but leaves the
+ * restored live zone in place: fail-safe direction for panic/shutdown, and
+ * the stale on-disk applied marker simply retries restore on next start. */
 static mw_err tz_restore_logged(struct daemon *d, const char *why)
 {
     mw_err rc;
@@ -3331,9 +3438,65 @@ static mw_err tz_restore_logged(struct daemon *d, const char *why)
                  d->tz.original, why, mw_strerror(rc));
         return rc;
     }
-    tz_persist(d);
+    rc = tz_persist(d);
+    if (!mw_err_committed(rc)) {
+        log_line(d, MW_LOG_ERROR,
+                 "timezone: restored %s (%s) but cannot save settings: %s",
+                 d->tz.original, why, mw_strerror(rc));
+        return rc;
+    }
     log_line(d, MW_LOG_INFO, "timezone: restored to %s (%s)", d->tz.original,
              why);
+    return MW_OK;
+}
+
+/* Applies the matching profile's timezone choice to d->tz without writing
+ * config. The caller snapshots and persists/rolls back as one transaction. */
+static mw_err tz_follow_apply(struct daemon *d, struct tz_follow_result *res)
+{
+    const mw_profile *p;
+    const char *desired;
+    mw_err rc;
+
+    memset(res, 0, sizeof *res);
+    if (!d->tz_follow_profile || !d->tz.original[0])
+        return MW_OK;
+    p = mw_profile_match(&d->profiles,
+                         (d->state.flags & MW_IPSTATE_VALID) != 0
+                             ? d->state.ip.address
+                             : "",
+                         d->geo_valid ? d->geo.country : "");
+    if (!p)
+        return MW_OK;
+    res->matched = 1;
+    res->mode = p->tz_mode;
+    (void)snprintf(res->profile, sizeof res->profile, "%s", p->name);
+    if (p->tz_mode == MW_TZ_SYSTEM) {
+        res->system = 1;
+        if (!mw_tz_changed(&d->tz)) {
+            d->tz_failed[0] = '\0';
+            return MW_OK;
+        }
+        rc = mw_tz_restore(&d->tz);
+        if (rc == MW_OK) {
+            res->changed = 1;
+            d->tz_failed[0] = '\0';
+        }
+        return rc;
+    }
+    desired = p->tz_mode == MW_TZ_CUSTOM
+                  ? p->tz
+                  : (d->geo_valid ? d->geo.timezone : "");
+    (void)snprintf(res->desired, sizeof res->desired, "%s", desired);
+    if (!desired[0])
+        return MW_OK; /* follow-ip with no geo timezone yet: nothing to apply */
+    if (mw_tz_changed(&d->tz) && strcmp(d->tz.applied, desired) == 0)
+        return MW_OK;
+    rc = mw_tz_apply(&d->tz, desired);
+    if (rc != MW_OK)
+        return rc;
+    res->changed = 1;
+    d->tz_failed[0] = '\0';
     return MW_OK;
 }
 
@@ -3341,50 +3504,59 @@ static mw_err tz_restore_logged(struct daemon *d, const char *why)
  * matching the current identity decides the system zone: custom applies its
  * id, follow-ip the geo timezone, system restores the original. Called on
  * startup, identity changes and profile edits; applying the zone already in
- * effect is skipped, and a zone that cannot be applied warns once. */
-static void tz_follow_profile(struct daemon *d, const char *why)
+ * effect is skipped, and a zone that cannot be applied warns once.
+ *
+ * Returns 1 when a timezone change was committed to config, 0 when there was
+ * no change (or the apply failed and was rolled back), and -1 when saving a
+ * successful change failed pre-commit and the change was rolled back. */
+static int tz_follow_profile(struct daemon *d, const char *why)
 {
-    const mw_profile *p;
-    const char *desired;
-    char where[96];
+    struct tz_snapshot snap;
+    struct tz_follow_result res;
     mw_err rc;
 
-    if (!d->tz_follow_profile || !d->tz.original[0])
-        return;
-    p = mw_profile_match(&d->profiles,
-                         (d->state.flags & MW_IPSTATE_VALID) != 0
-                             ? d->state.ip.address
-                             : "",
-                         d->geo_valid ? d->geo.country : "");
-    if (!p)
-        return;
-    if (p->tz_mode == MW_TZ_SYSTEM) {
-        (void)snprintf(where, sizeof where, "profile %s (system)", p->name);
-        (void)tz_restore_logged(d, where);
-        d->tz_failed[0] = '\0';
-        return;
-    }
-    desired = p->tz_mode == MW_TZ_CUSTOM
-                  ? p->tz
-                  : (d->geo_valid ? d->geo.timezone : "");
-    if (!desired[0])
-        return; /* follow-ip with no geo timezone yet: nothing to apply */
-    if (mw_tz_changed(&d->tz) && strcmp(d->tz.applied, desired) == 0)
-        return;
-    rc = mw_tz_apply(&d->tz, desired);
+    tz_snapshot_take(d, &snap);
+    rc = tz_follow_apply(d, &res);
     if (rc != MW_OK) {
-        if (strcmp(d->tz_failed, desired) != 0) {
-            (void)snprintf(d->tz_failed, sizeof d->tz_failed, "%s", desired);
+        (void)tz_snapshot_restore(d, &snap);
+        if (res.system) {
+            log_line(d, MW_LOG_ERROR,
+                     "timezone: cannot restore %s (profile %s (system), %s):"
+                     " %s; it stays applied and will be retried next start",
+                     snap.tz.original, res.profile, why, mw_strerror(rc));
+        } else if (res.desired[0] && strcmp(snap.failed, res.desired) != 0) {
+            (void)snprintf(d->tz_failed, sizeof d->tz_failed, "%s",
+                           res.desired);
             log_line(d, MW_LOG_WARN,
-                     "timezone: profile %s wants %s: %s", p->name, desired,
-                     mw_strerror(rc));
+                     "timezone: profile %s wants %s: %s", res.profile,
+                     res.desired, mw_strerror(rc));
         }
-        return;
+        return 0;
     }
-    d->tz_failed[0] = '\0';
-    tz_persist(d);
-    log_line(d, MW_LOG_INFO, "timezone: profile %s sets %s (%s, %s)",
-             p->name, desired, mw_tz_mode_name(p->tz_mode), why);
+    if (!res.matched || !res.changed)
+        return 0;
+    rc = tz_persist(d);
+    if (!mw_err_committed(rc)) {
+        mw_err rrc = tz_snapshot_restore(d, &snap);
+
+        log_line(d, MW_LOG_ERROR,
+                 "timezone: profile %s change (%s) was rolled back: cannot "
+                 "save settings: %s", res.profile, why, mw_strerror(rc));
+        if (rrc != MW_OK)
+            log_line(d, MW_LOG_ERROR,
+                     "timezone: rollback after save failure failed: %s",
+                     mw_strerror(rrc));
+        return -1;
+    }
+    if (res.system) {
+        log_line(d, MW_LOG_INFO,
+                 "timezone: restored to %s (profile %s (system), %s)",
+                 d->tz.original, res.profile, why);
+    } else {
+        log_line(d, MW_LOG_INFO, "timezone: profile %s sets %s (%s, %s)",
+                 res.profile, res.desired, mw_tz_mode_name(res.mode), why);
+    }
+    return 1;
 }
 
 /* The global toggle's set half (M8.2): apply one validated zone. Profile
@@ -3393,20 +3565,36 @@ static void handle_tz_set(struct daemon *d, mw_ipc_conn *conn,
                           const mw_json_obj *req, uint64_t id)
 {
     const char *zone = mw_json_str(req, MW_IPC_F_ZONE);
+    struct tz_snapshot snap;
     mw_err rc;
 
     if (!zone) {
         reply_error(d, conn, id, "missing zone");
         return;
     }
+    tz_snapshot_take(d, &snap);
     rc = mw_tz_apply(&d->tz, zone);
     if (rc != MW_OK) {
+        (void)tz_snapshot_restore(d, &snap);
         log_line(d, MW_LOG_WARN, "timezone: cannot set %s: %s", zone,
                  mw_strerror(rc));
         reply_error(d, conn, id, "cannot set timezone");
         return;
     }
-    tz_persist(d);
+    rc = tz_persist(d);
+    if (!mw_err_committed(rc)) {
+        mw_err rrc = tz_snapshot_restore(d, &snap);
+
+        log_line(d, MW_LOG_ERROR,
+                 "timezone: set %s rolled back: cannot save settings: %s",
+                 zone, mw_strerror(rc));
+        if (rrc != MW_OK)
+            log_line(d, MW_LOG_ERROR,
+                     "timezone: rollback after save failure failed: %s",
+                     mw_strerror(rrc));
+        reply_error(d, conn, id, "cannot save settings");
+        return;
+    }
     log_line(d, MW_LOG_INFO, "timezone: set to %s over ipc (original %s)",
              zone, d->tz.original);
     reply_ok(d, conn, id);
@@ -3414,24 +3602,45 @@ static void handle_tz_set(struct daemon *d, mw_ipc_conn *conn,
 
 static void handle_tz_restore(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
 {
-    int old_follow = d->tz_follow_profile;
+    struct tz_snapshot snap;
     int had_zone = mw_tz_changed(&d->tz);
+    mw_err rc;
 
+    if (!had_zone && !d->tz_follow_profile) {
+        reply_ok(d, conn, id);
+        return;
+    }
+    tz_snapshot_take(d, &snap);
     d->tz_follow_profile = 0;
-    if (tz_restore_logged(d, "restore over ipc") != MW_OK) {
-        d->tz_follow_profile = old_follow;
+    rc = mw_tz_restore(&d->tz);
+    if (rc != MW_OK) {
+        (void)tz_snapshot_restore(d, &snap);
+        log_line(d, MW_LOG_ERROR,
+                 "timezone: cannot restore %s (restore over ipc): %s",
+                 d->tz.original, mw_strerror(rc));
         reply_error(d, conn, id, "cannot restore timezone");
         return;
     }
-    if (old_follow) {
-        /* tz_persist saved both only when a zone was restored. */
-        if (!had_zone && !persist_config_reply(d, conn, id)) {
-            d->tz_follow_profile = old_follow;
-            return;
-        }
+    rc = tz_persist(d);
+    if (!mw_err_committed(rc)) {
+        mw_err rrc = tz_snapshot_restore(d, &snap);
+
+        log_line(d, MW_LOG_ERROR,
+                 "timezone: restore over ipc rolled back: cannot save "
+                 "settings: %s", mw_strerror(rc));
+        if (rrc != MW_OK)
+            log_line(d, MW_LOG_ERROR,
+                     "timezone: rollback after save failure failed: %s",
+                     mw_strerror(rrc));
+        reply_error(d, conn, id, "cannot save settings");
+        return;
+    }
+    if (had_zone)
+        log_line(d, MW_LOG_INFO, "timezone: restored to %s (restore over ipc)",
+                 d->tz.original);
+    if (snap.follow_profile)
         log_line(d, MW_LOG_INFO,
                  "timezone: profile following turned off (restore over ipc)");
-    }
     reply_ok(d, conn, id);
 }
 
@@ -3441,25 +3650,53 @@ static void handle_tz_settings(struct daemon *d, mw_ipc_conn *conn,
     uint64_t revert = 0, follow = 0;
     int have_revert = mw_json_uint(req, MW_IPC_F_REVERT_ON_EXIT, &revert);
     int have_follow = mw_json_uint(req, MW_IPC_F_FOLLOW_PROFILE, &follow);
+    struct tz_snapshot snap;
+    mw_err rc;
+    int follow_res = 0;
 
     if ((have_revert && revert > 1) || (have_follow && follow > 1) ||
         (!have_revert && !have_follow)) {
         reply_error(d, conn, id, "invalid timezone setting");
         return;
     }
+    tz_snapshot_take(d, &snap);
     if (have_revert)
         d->tz_revert_on_exit = (int)revert;
     if (have_follow)
         d->tz_follow_profile = (int)follow;
+    if (have_follow && follow)
+        follow_res = tz_follow_profile(d, "tz-settings");
+    if (follow_res < 0) {
+        mw_err rrc = tz_snapshot_restore(d, &snap);
+
+        if (rrc != MW_OK)
+            log_line(d, MW_LOG_ERROR,
+                     "timezone: rollback after save failure failed: %s",
+                     mw_strerror(rrc));
+        reply_error(d, conn, id, "cannot save settings");
+        return;
+    }
+    if (follow_res == 0) {
+        rc = tz_persist(d);
+        if (!mw_err_committed(rc)) {
+            mw_err rrc = tz_snapshot_restore(d, &snap);
+
+            log_line(d, MW_LOG_ERROR,
+                     "timezone: settings rolled back: cannot save settings: "
+                     "%s", mw_strerror(rc));
+            if (rrc != MW_OK)
+                log_line(d, MW_LOG_ERROR,
+                         "timezone: rollback after save failure failed: %s",
+                         mw_strerror(rrc));
+            reply_error(d, conn, id, "cannot save settings");
+            return;
+        }
+    }
     log_line(d, MW_LOG_INFO,
              "timezone settings changed over ipc: revert_on_exit %s, "
              "follow_profile %s",
              d->tz_revert_on_exit ? "on" : "off",
              d->tz_follow_profile ? "on" : "off");
-    if (have_follow && follow)
-        tz_follow_profile(d, "tz-settings");
-    if (!persist_config_reply(d, conn, id))
-        return;
     reply_ok(d, conn, id);
 }
 
@@ -4667,6 +4904,7 @@ static void log_ks_transition(struct daemon *d, const mw_ks_result *ks,
      * command from running on every change. */
     if ((ks->to == MW_KS_BLOCKED_IP_CHANGED ||
          ks->to == MW_KS_BLOCKED_NO_CONNECTION) &&
+        d->reconnect_authorized &&
         mw_reconnect_due(&d->reconnect,
                          (unsigned long long)(mono_ms() / 1000))) {
         int ok = mw_reconnect_run(&d->reconnect,
@@ -5373,6 +5611,16 @@ static mw_err open_dns_values(struct daemon *d, const char *listen, int mode,
             mw_dns_close(nd);
         return rc;
     }
+#ifndef _WIN32
+    {
+        mw_err arc = mw_dns_enable_async(nd);
+
+        if (arc != MW_OK) {
+            mw_dns_close(nd);
+            return arc;
+        }
+    }
+#endif
     d->dns = nd;
     dns_active_fill(d, listen, mode, upstream, doh, dot);
     return MW_OK;
@@ -5629,34 +5877,48 @@ static void load_config(struct daemon *d, int flags_interval,
         }
     }
     /* VPN reconnect (M11.3): argc + reconnect_argN keeps the argv array
-     * exactly as it was entered, with no shell parsing anywhere. */
+     * exactly as it was entered, with no shell parsing anywhere. Only load
+     * a command carrying the post-VF-001 authorization marker; a legacy
+     * allowlisted-user command is ignored until root re-authorizes it. */
+    value = mw_config_get(cfg, "reconnect_authorized");
+    d->reconnect_authorized = value && strcmp(value, "1") == 0;
     value = mw_config_get(cfg, "reconnect_argc");
     if (value) {
         char *end = NULL;
         unsigned long count = strtoul(value, &end, 10);
 
-        if (end != value && *end == '\0' && count <= MW_RECONNECT_MAX_ARGS) {
+        if (end != value && *end == '\0' &&
+            count <= MW_RECONNECT_MAX_ARGS) {
             const char *args[MW_RECONNECT_MAX_ARGS];
             unsigned long i;
             size_t argc = 0;
+            const char *enabled = mw_config_get(cfg, "reconnect_enabled");
 
-            for (i = 0; i < count; i++) {
-                char key[40];
+            if (!d->reconnect_authorized) {
+                if (count > 0 ||
+                    (enabled && strcmp(enabled, "1") == 0))
+                    log_line(d, MW_LOG_WARN,
+                             "ignoring legacy reconnect command in %s; "
+                             "root must re-authorize it", d->config_path);
+            } else {
+                for (i = 0; i < count; i++) {
+                    char key[40];
 
-                (void)snprintf(key, sizeof key, "reconnect_arg%lu", i);
-                args[i] = mw_config_get(cfg, key);
-                if (!args[i])
-                    break;
-                argc++;
+                    (void)snprintf(key, sizeof key, "reconnect_arg%lu", i);
+                    args[i] = mw_config_get(cfg, key);
+                    if (!args[i])
+                        break;
+                    argc++;
+                }
+                if (argc == (size_t)count &&
+                    mw_reconnect_set(&d->reconnect,
+                                     enabled &&
+                                         strcmp(enabled, "1") == 0,
+                                     args, argc) != MW_OK)
+                    log_line(d, MW_LOG_WARN,
+                             "ignoring invalid reconnect command in %s",
+                             d->config_path);
             }
-            value = mw_config_get(cfg, "reconnect_enabled");
-            if (argc == (size_t)count &&
-                mw_reconnect_set(&d->reconnect,
-                                 value && strcmp(value, "1") == 0, args,
-                                 argc) != MW_OK)
-                log_line(d, MW_LOG_WARN,
-                         "ignoring invalid reconnect command in %s",
-                         d->config_path);
         }
     }
     {
@@ -5905,6 +6167,8 @@ static mw_err save_config(struct daemon *d)
             mw_config_free(old);
     }
 
+    if (d->reconnect_authorized)
+        (void)mw_config_set(cfg, "reconnect_authorized", "1");
     (void)snprintf(nbuf, sizeof nbuf, "%d", d->reconnect.enabled);
     (void)mw_config_set(cfg, "reconnect_enabled", nbuf);
     (void)snprintf(nbuf, sizeof nbuf, "%zu", d->reconnect.argc);
@@ -8448,6 +8712,7 @@ int main(int argc, char **argv)
         int netmon_index = -1;
         int dns_index = -1;
         int dns_tcp_index = -1;
+        int dns_event_index = -1;
         int check_index = -1;
         int check_fd_polled = -1;
         pid_t check_pid_polled = 0;
@@ -8493,7 +8758,11 @@ int main(int argc, char **argv)
             if (mw_event_loop_add_fd(&loop, mw_dns_fd(d.dns), MW_LOOP_READ,
                                      &dns_index) != MW_OK ||
                 mw_event_loop_add_fd(&loop, mw_dns_tcp_fd(d.dns),
-                                     MW_LOOP_READ, &dns_tcp_index) != MW_OK) {
+                                     MW_LOOP_READ, &dns_tcp_index) != MW_OK ||
+                (mw_dns_event_fd(d.dns) >= 0 &&
+                 mw_event_loop_add_fd(&loop, mw_dns_event_fd(d.dns),
+                                      MW_LOOP_READ, &dns_event_index) !=
+                     MW_OK)) {
                 log_line(&d, MW_LOG_ERROR, "event loop: cannot add source");
                 exit_code = EXIT_FAILURE;
                 break;
@@ -8804,6 +9073,18 @@ int main(int argc, char **argv)
         if (dns_tcp_index >= 0 &&
             (mw_event_loop_revents(&loop, dns_tcp_index) & MW_LOOP_READ)) {
             if (mw_dns_handle_tcp(d.dns) != MW_OK) {
+                if (!d.dns_failing)
+                    log_line(&d, MW_LOG_WARN,
+                             "dns: upstream did not answer");
+                d.dns_failing = 1;
+            } else {
+                d.dns_failing = 0;
+            }
+        }
+
+        if (dns_event_index >= 0 &&
+            (mw_event_loop_revents(&loop, dns_event_index) & MW_LOOP_READ)) {
+            if (mw_dns_async_poll(d.dns) != MW_OK) {
                 if (!d.dns_failing)
                     log_line(&d, MW_LOG_WARN,
                              "dns: upstream did not answer");

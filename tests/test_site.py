@@ -157,6 +157,55 @@ def markdown_checks(errors):
             errors.append(f"markdown raw HTML sanitizer kept {bad}")
 
 
+def placeholder_substitution_checks(errors):
+    spec = importlib.util.spec_from_file_location(
+        "build_site", ROOT / "scripts" / "build_site.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    rendered = mod.substitute_placeholders(
+        '<meta content="@DOC_DESCRIPTION@"><body>@DOC_CONTENT@</body>',
+        {"@DOC_DESCRIPTION@": "literal @DOC_CONTENT@ @DOC_SIDEBAR@",
+         "@DOC_CONTENT@": "<b>raw</b>"})
+    expected = ('<meta content="literal @DOC_CONTENT@ @DOC_SIDEBAR@">'
+                '<body><b>raw</b></body>')
+    if rendered != expected:
+        errors.append(
+            "build_site placeholder substitution rescanned a replacement value")
+
+    with tempfile.TemporaryDirectory() as td:
+        root = pathlib.Path(td)
+        (root / "site").mkdir()
+        for rel in ("site/docs_page.html.in", "site/docs.css",
+                    "site/styles.css", "site/site.js"):
+            (root / rel).write_text((ROOT / rel).read_text())
+        (root / "note.md").write_text(
+            "# Note\n\n"
+            "Literal @DOC_CONTENT@ and @DOC_SIDEBAR@ in first paragraph.\n")
+        mod.ROOT = root
+        mod.DOC_PAGES = [("note.md", "note", "Note", "Group", "Sub")]
+        out = root / "out"
+        out.mkdir()
+        failed = False
+        try:
+            mod.build_docs(
+                out, "TestProduct", "1.2.3", "MIT",
+                {"@MW_PRODUCT_NAME@": "TestProduct",
+                 "@PROJECT_VERSION@": "1.2.3",
+                 "@MW_PACKAGE_LICENSE@": "MIT"},
+                "abc123")
+        except SystemExit as exc:
+            failed = True
+            if "unresolved docs placeholder" not in str(exc):
+                errors.append(f"unexpected docs placeholder error: {exc}")
+        if not failed:
+            errors.append(
+                "build_site rescanned @DOC_CONTENT@/@DOC_SIDEBAR@ in description")
+        if (out / "docs" / "note.html").exists():
+            errors.append(
+                "build_site wrote a docs page with unresolved placeholders")
+
+
 def main():
     errors = []
     cmake = (ROOT / "CMakeLists.txt").read_text()
@@ -193,6 +242,7 @@ def main():
             errors.append(f"{rel} hardcodes the product name or slug")
 
     markdown_checks(errors)
+    placeholder_substitution_checks(errors)
 
     with tempfile.TemporaryDirectory() as td:
         out = pathlib.Path(td) / "site"

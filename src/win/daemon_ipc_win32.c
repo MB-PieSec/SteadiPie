@@ -1008,6 +1008,7 @@ static void handle_reconnect_settings(mw_win_daemon *d, struct out *o,
     const char *args[MW_RECONNECT_MAX_ARGS];
     mw_reconnect next = d->reconnect;
     mw_reconnect old = d->reconnect;
+    int old_authorized = d->reconnect_authorized;
     uint64_t enabled, count, i;
     mw_err rc;
 
@@ -1034,9 +1035,11 @@ static void handle_reconnect_settings(mw_win_daemon *d, struct out *o,
         return;
     }
     d->reconnect = next;
+    d->reconnect_authorized = 1;
     rc = daemon_persist(d);
     if (!mw_err_committed(rc)) {
         d->reconnect = old;
+        d->reconnect_authorized = old_authorized;
         reply_error(o, id, "cannot save settings");
         return;
     }
@@ -2588,9 +2591,26 @@ static void handle_service_stop(mw_win_daemon *d, struct out *o,
 
 /* --- Request entry point ---------------------------------------------- */
 
+/* These commands cross a privilege boundary or run/config a privileged helper
+ * from the LocalSystem service. An allowlisted medium-integrity user token
+ * must not be sufficient even when its SID appears in users.conf. */
+static int command_requires_admin(const char *cmd)
+{
+    return strcmp(cmd, MW_IPC_CMD_SET_RECONNECT) == 0 ||
+           strcmp(cmd, MW_IPC_CMD_RECONNECT_RUN) == 0 ||
+           strcmp(cmd, MW_IPC_CMD_SERVICE_STOP) == 0 ||
+           strcmp(cmd, MW_IPC_CMD_TZ_SET) == 0 ||
+           strcmp(cmd, MW_IPC_CMD_TZ_RESTORE) == 0 ||
+           strcmp(cmd, MW_IPC_CMD_TZ_SETTINGS) == 0 ||
+           strcmp(cmd, MW_IPC_CMD_SET_DNS) == 0 ||
+           strcmp(cmd, MW_IPC_CMD_SET_GEO) == 0;
+}
+
 static int authorize_request(mw_win_daemon *d, const char *sid, int admin,
                              const char *cmd)
 {
+    if (command_requires_admin(cmd) && !admin)
+        return 0;
     if (mw_ipc_auth_command_allowed(&d->auth, sid, cmd))
         return 1;
     if (!d->users_present && admin && daemon_cmd_restricted(cmd))

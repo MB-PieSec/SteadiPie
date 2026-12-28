@@ -40,6 +40,53 @@ print_repair_commands() {
     echo "  sudo systemctl restart $unit" >&2
 }
 
+# Validate users.conf with the same grammar and limits as the daemon's
+# load_users(): max 126-byte lines, UIDs 0..4294967294, no duplicates, max
+# 256 entries. Exit 0 when valid and want_uid is present (or empty), 1 when
+# valid without want_uid, 2 when malformed/unreadable.
+validate_users_file() {
+    awk -v want="$1" -v max=256 '
+        function bad() { bad_found = 1 }
+        BEGIN { count = 0; found = 0; bad_found = 0 }
+        {
+            if (bad_found) next
+            if (length($0) > 126) { bad(); next }
+            line = $0
+            if (line ~ /^[[:blank:]]*(\r|$)/ ||
+                line ~ /^[[:blank:]]*#/) next
+            if (line !~ /^[[:blank:]]*\+?[0-9]+[[:blank:]]*\r?([[:blank:]]*#.*)?$/) {
+                bad(); next
+            }
+            s = line
+            sub(/^[[:blank:]]*/, "", s)
+            sub(/^\+/, "", s)
+            match(s, /^[0-9]+/)
+            num = substr(s, 1, RLENGTH)
+            sub(/^0+/, "", num)
+            if (num == "") num = "0"
+            if (length(num) > 10 || (num + 0) > 4294967294) {
+                bad(); next
+            }
+            if (num in seen) { bad(); next }
+            seen[num] = 1
+            count++
+            if (count > max) { bad(); next }
+            if (want != "") {
+                w = want
+                sub(/^\+/, "", w)
+                sub(/^0+/, "", w)
+                if (w == "") w = "0"
+                if (num == w) found = 1
+            }
+        }
+        END {
+            if (bad_found || count > max) exit 2;
+            if (want != "" && !found) exit 1;
+            exit 0;
+        }
+    ' "$users"
+}
+
 users_file_needs_repair() {
     if [ -L "$etc_dir" ] ||
         { [ -e "$etc_dir" ] && [ ! -d "$etc_dir" ]; }; then
@@ -66,13 +113,10 @@ users_file_needs_repair() {
     if [ $((0$mode & 022)) -ne 0 ]; then
         return 0
     fi
-    awk '
-        /^[[:space:]]*($|#)/ { next }
-        /^[[:space:]]*[0-9]+[[:space:]]*(#.*)?$/ { next }
-        { bad = 1 }
-        END { exit (bad ? 2 : 0) }
-    ' "$users" || return 0
-    return 1
+    if validate_users_file ""; then
+        return 1
+    fi
+    return 0
 }
 
 add_installing_user() {
@@ -187,18 +231,7 @@ add_installing_user() {
             return 0
         fi
         old_mode=$mode
-        awk -v uid="$want_uid" '
-            /^[[:space:]]*($|#)/ { next }
-            /^[[:space:]]*[0-9]+[[:space:]]*(#.*)?$/ {
-                line = $0
-                sub(/#.*/, "", line)
-                gsub(/[[:space:]]/, "", line)
-                if (line == uid) found = 1
-                next
-            }
-            { bad = 1 }
-            END { if (bad) exit 2; exit (found ? 0 : 1) }
-        ' "$users"
+        validate_users_file "$want_uid"
         status=$?
         if [ "$status" -eq 2 ]; then
             echo "warning: $users contains malformed lines; not changing it" >&2
@@ -299,6 +332,10 @@ post_upgrade() {
 }
 
 pre_remove() {
+    # If the daemon already crashed, recover resolver state before stopping
+    # systemd removes its runtime directory; while it is alive the lock makes
+    # this a harmless no-op and the clean stop restores everything itself.
+    run_ctl dns-restore
     if command -v systemctl >/dev/null 2>&1; then
         systemctl stop "$unit" >/dev/null 2>&1 || true
     fi

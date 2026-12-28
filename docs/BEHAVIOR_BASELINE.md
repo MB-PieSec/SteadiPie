@@ -989,9 +989,10 @@ committed-with-warning. All keys are strings parsed by
 | `dns_upstream` / `dns_doh` / `dns_dot` | with `dns_listen` | yes | strings; chosen mode requires its field |
 | `dns_takeover` | with `dns_listen` | yes | `"1"` = on; tracks runtime takeover setting (updated in memory and saved on successful `set-dns`, including disable to `0`) |
 | `dns_enabled` | **never read** | yes | written (`1` when listen text non-empty else `0`), no load path reads it |
-| `reconnect_enabled` | yes | yes | `"1"` = on |
-| `reconnect_argc` | yes | yes | 0..8 |
-| `reconnect_arg0`..`N` | yes | yes | argv strings; invalid set is ignored with warning |
+| `reconnect_authorized` | yes (marker required to load reconnect keys) | yes (written `"1"` only after root/admin `set-reconnect`) | `"1"` = reconnect command explicitly authorized by root/admin |
+| `reconnect_enabled` | yes (with marker) | yes | `"1"` = on |
+| `reconnect_argc` | yes (with marker) | yes | 0..8 |
+| `reconnect_arg0`..`N` | yes (with marker) | yes | argv strings; invalid set is ignored with warning; unmarked legacy values are ignored with warning |
 | `ks_enabled` | **never read** | yes | written `d->ks_enabled`; startup only honors KS fields when `--kill-switch` is passed |
 | `ks_expected` | only when `--kill-switch` and no `--expect-ip` | yes | IPv4/IPv6; can satisfy required expected IP |
 | `ks_auto_resume` | only when `--kill-switch` and no `--auto-resume` flag | yes | 0..86400 seconds |

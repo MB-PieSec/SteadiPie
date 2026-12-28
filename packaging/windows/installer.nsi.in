@@ -53,15 +53,25 @@ Function .onInit
 FunctionEnd
 
 Section "Install" SecInstall
-  InitPluginsDir
-  SetOutPath "$PLUGINSDIR\package"
+  ; Stage under an administrators-only directory, not the invoking user's
+  ; writable %TEMP%: a medium-integrity same-user process must not be able
+  ; to race the elevated extraction and replace install.ps1 or the payload.
+  StrCpy $R0 "$PROGRAMFILES\@MW_PRODUCT_NAME@Setup"
+  RMDir /r "$R0"
+  CreateDirectory "$R0"
+  IfErrors 0 +3
+  MessageBox MB_ICONSTOP "Cannot create the protected installer staging directory."
+  SetErrorLevel 1
+  Quit
+  SetOutPath "$R0\package"
   File /r "${PACKAGE_DIR}\*"
 
   DetailPrint "Running @MW_PRODUCT_NAME@ installer..."
   StrCpy $0 0
   ${DisableX64FSRedirection}
-  ExecWait '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\package\install.ps1"' $0
+  ExecWait '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$R0\package\install.ps1"' $0
   ${EnableX64FSRedirection}
+  RMDir /r "$R0"
   ${If} $0 != 0
     MessageBox MB_ICONSTOP "Installation failed (exit code $0). See the PowerShell window for details, or use the ZIP package and run install.ps1 from an elevated prompt."
     SetErrorLevel $0

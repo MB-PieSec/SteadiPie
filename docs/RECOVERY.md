@@ -138,10 +138,15 @@ or a swapped path. If the daemon reports `restore_pending`/`partial`/
 then disable takeover in the UI or retry `set-dns` to clear the requested
 takeover and restore the remaining backends, and only then restart if still
 needed. NetworkManager drop-ins and systemd-resolved per-link DNS are restored
-separately by the daemon. Per-link DNS lists saved before takeover live in
+separately by the daemon; default `steadipiectl dns-restore` also restores a
+saved resolved state file. Per-link DNS lists saved before takeover live in
 `/run/steadipie/resolved-dns` (`0600`) and are restored on the next daemon
-start or clean `set-dns` disable; with no daemon running,
-`systemctl restart systemd-resolved` clears transient per-link settings. A
+start, clean `set-dns` disable, or `steadipiectl dns-restore` when the lock is
+free (for example after a crash). The packaged unit preserves `/run/steadipie`
+across automatic and manual restarts (`RuntimeDirectoryPreserve=restart`) so
+that state survives a crash-triggered restart; a clean stop removes it. With
+no daemon running, `systemctl restart systemd-resolved` clears transient
+per-link settings. A
 durable NetworkManager reload-pending marker is retried on the next
 apply/restore, and the event log shows the exact component error. If
 `dns-restore` fails with `MW_ERR_IO` before touching the file, check

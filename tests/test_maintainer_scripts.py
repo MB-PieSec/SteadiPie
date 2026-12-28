@@ -288,6 +288,38 @@ def main():
         check(has_repair_commands(r.stderr),
               "postinst must print repair/recreate commands for malformed users.conf")
 
+        # Parser limits match the daemon load_users() grammar.
+        bad_users = (
+            ("debian-dupe", "1000\n1000\n"),
+            ("debian-dupe-plus", "1000\n+01000\n"),
+            ("debian-overflow", "4294967295\n"),
+            ("debian-longline", "#" + "a" * 201 + "\n"),
+            ("debian-toomany", "".join(f"{u}\n" for u in range(1, 258))),
+        )
+        for tag, content in bad_users:
+            root = fresh_root(tag)
+            users = root / f"etc/{slug}/users.conf"
+            users.parent.mkdir(parents=True)
+            users.write_text(content)
+            users.chmod(0o644)
+            r = run_script(build / "postinst", "configure", root, fakebin,
+                           {"PKEXEC_UID": "1234"})
+            check(r.returncode == 0, f"postinst {tag} must succeed")
+            check(users.read_text() == content and
+                  has_repair_commands(r.stderr),
+                  f"postinst must reject {tag} users.conf and print repair steps")
+        root = fresh_root("debian-plus-uid")
+        users = root / f"etc/{slug}/users.conf"
+        users.parent.mkdir(parents=True)
+        users.write_text("+1000\n")
+        users.chmod(0o644)
+        r = run_script(build / "postinst", "configure", root, fakebin,
+                       {"PKEXEC_UID": "1000"})
+        check(r.returncode == 0 and users.read_text() == "+1000\n" and
+              "already allowed" in r.stdout and
+              not has_repair_commands(r.stderr),
+              "postinst must accept +1000 as the same UID")
+
         # Unsafe group-writable file must not be used/clobbered.
         root = fresh_root("unsafe")
         users = root / f"etc/{slug}/users.conf"
@@ -538,6 +570,43 @@ def main():
                   "RPM postinstall must preserve malformed users.conf "
                   "and print repair steps")
 
+            # Parser limits match the daemon load_users() grammar: reject
+            # duplicates, out-of-range UIDs, overlong lines and >256 entries
+            # instead of appending a UID that makes the daemon refuse to start.
+            bad_users = (
+                ("rpm-dupe", "1000\n1000\n"),
+                ("rpm-dupe-plus", "1000\n+01000\n"),
+                ("rpm-overflow", "4294967295\n"),
+                ("rpm-longline", "#" + "a" * 201 + "\n"),
+                ("rpm-toomany", "".join(f"{u}\n" for u in range(1, 258))),
+            )
+            for tag, content in bad_users:
+                root = fresh_root(tag)
+                users = root / f"etc/{slug}/users.conf"
+                users.parent.mkdir(parents=True)
+                users.write_text(content)
+                users.chmod(0o644)
+                post = stage_script(rpm["postinstall"], root, rpm_bindir)
+                r = run_script(post, "1", root, fakebin,
+                               {"PKEXEC_UID": "1234"})
+                check(r.returncode == 0, f"RPM {tag} must exit 0")
+                check(users.read_text() == content and
+                      has_repair_commands(r.stderr),
+                      f"RPM postinstall must reject {tag} users.conf and "
+                      "print repair steps")
+
+            root = fresh_root("rpm-plus-uid")
+            users = root / f"etc/{slug}/users.conf"
+            users.parent.mkdir(parents=True)
+            users.write_text("+1000\n")
+            users.chmod(0o644)
+            post = stage_script(rpm["postinstall"], root, rpm_bindir)
+            r = run_script(post, "1", root, fakebin, {"PKEXEC_UID": "1000"})
+            check(r.returncode == 0 and users.read_text() == "+1000\n" and
+                  "already allowed" in r.stdout and
+                  not has_repair_commands(r.stderr),
+                  "RPM postinstall must accept +1000 as the same UID")
+
             root = fresh_root("rpm-preun")
             ctl = root / rpm_bindir.lstrip("/") / f"{slug}ctl"
             write_exec(ctl, "#!/bin/sh\n"
@@ -635,6 +704,28 @@ def main():
                   has_repair_commands(r.stderr),
                   "Arch post_install must leave symlink users.conf untouched "
                   "and print repair steps")
+
+            bad_users = (
+                ("arch-dupe", "1000\n1000\n"),
+                ("arch-dupe-plus", "1000\n+01000\n"),
+                ("arch-overflow", "4294967295\n"),
+                ("arch-longline", "#" + "a" * 201 + "\n"),
+                ("arch-toomany", "".join(f"{u}\n" for u in range(1, 258))),
+            )
+            for tag, content in bad_users:
+                root = fresh_root(tag)
+                users = root / f"etc/{slug}/users.conf"
+                users.parent.mkdir(parents=True)
+                users.write_text(content)
+                users.chmod(0o644)
+                staged = stage_script(arch_install, root, arch_bindir)
+                r = run_arch_hook(staged, "post_install", root, fakebin,
+                                  {"PKEXEC_UID": "1234"})
+                check(r.returncode == 0, f"Arch {tag} must succeed")
+                check(users.read_text() == content and
+                      has_repair_commands(r.stderr),
+                      f"Arch post_install must reject {tag} users.conf and "
+                      "print repair steps")
 
             root = fresh_root("arch-remove")
             ctl = root / arch_bindir.lstrip("/") / f"{slug}ctl"

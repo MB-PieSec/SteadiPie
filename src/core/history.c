@@ -251,80 +251,88 @@ mw_err mw_history_unlock(mw_history *h, const char *passphrase)
     unsigned char *file = NULL;
     size_t file_len = 0;
     unsigned char *plain = NULL;
-    unsigned char key[MW_HISTORY_KEY_MAX];
-    unsigned char salt[MW_HISTORY_SALT_LEN];
-    unsigned long long opslimit, memlimit;
+    unsigned char key[MW_HISTORY_KEY_MAX] = {0};
+    unsigned char salt[MW_HISTORY_SALT_LEN] = {0};
+    unsigned long long opslimit = 0, memlimit = 0;
     crypto_secretstream_xchacha20poly1305_state st;
     unsigned char tag = 0;
     unsigned long long plain_len = 0;
-    mw_err rc;
+    mw_err rc = MW_ERR_INVALID;
 
+    memset(&st, 0, sizeof st);
     if (!h || !passphrase || h->locked != 1)
-        return MW_ERR_INVALID;
-    if (!history_sodium_ready())
-        return MW_ERR_IO;
-    memset(key, 0, sizeof key);
+        goto out;
+    if (!history_sodium_ready()) {
+        rc = MW_ERR_IO;
+        goto out;
+    }
     rc = read_all(h->path, &file, &file_len);
     if (rc != MW_OK)
-        return rc;
+        goto out;
     if (file_len < MW_HISTORY_HEAD_LEN + MW_HISTORY_STREAM_HEAD +
                        crypto_secretstream_xchacha20poly1305_ABYTES ||
         memcmp(file, MW_HISTORY_MAGIC, MW_HISTORY_MAGIC_LEN) != 0) {
-        mw_memzero(file, file_len);
-        free(file);
-        return MW_ERR_PARSE;
+        rc = MW_ERR_PARSE;
+        goto out;
     }
     memcpy(salt, file + MW_HISTORY_MAGIC_LEN, sizeof salt);
     opslimit = get_le64(file + MW_HISTORY_MAGIC_LEN + sizeof salt);
     memlimit = get_le64(file + MW_HISTORY_MAGIC_LEN + sizeof salt + 8);
     if (opslimit < 1 || opslimit > MW_HISTORY_OPS_MAX || memlimit < 8192 ||
         memlimit > MW_HISTORY_MEM_MAX) {
-        mw_memzero(file, file_len);
-        free(file);
-        return MW_ERR_PARSE;
+        rc = MW_ERR_PARSE;
+        goto out;
     }
 
     rc = derive_key(passphrase, salt, opslimit, memlimit, key);
-    if (rc != MW_OK) {
-        mw_memzero(file, file_len);
-        free(file);
-        return rc;
-    }
+    if (rc != MW_OK)
+        goto out;
 
     /* One message: any single changed byte fails the tag check, which is why
      * a wrong passphrase and a tampered file need no separate detection. */
-    (void)crypto_secretstream_xchacha20poly1305_init_pull(
-        &st, file + MW_HISTORY_HEAD_LEN, key);
+    if (crypto_secretstream_xchacha20poly1305_init_pull(
+            &st, file + MW_HISTORY_HEAD_LEN, key) != 0) {
+        rc = MW_ERR_INVALID;
+        goto out;
+    }
     plain = mw_calloc((size_t)file_len, 1);
     if (!plain) {
         rc = MW_ERR_NOMEM;
-    } else if (crypto_secretstream_xchacha20poly1305_pull(
-                   &st, plain, &plain_len, &tag,
-                   file + MW_HISTORY_HEAD_LEN + MW_HISTORY_STREAM_HEAD,
-                   file_len - MW_HISTORY_HEAD_LEN - MW_HISTORY_STREAM_HEAD,
-                   NULL, 0) != 0 ||
-               tag != crypto_secretstream_xchacha20poly1305_TAG_FINAL) {
+        goto out;
+    }
+    if (crypto_secretstream_xchacha20poly1305_pull(
+            &st, plain, &plain_len, &tag,
+            file + MW_HISTORY_HEAD_LEN + MW_HISTORY_STREAM_HEAD,
+            file_len - MW_HISTORY_HEAD_LEN - MW_HISTORY_STREAM_HEAD,
+            NULL, 0) != 0 ||
+        tag != crypto_secretstream_xchacha20poly1305_TAG_FINAL) {
         rc = MW_ERR_INVALID;
-    } else {
-        rc = parse_plaintext(h, (const char *)plain, (size_t)plain_len);
-        if (rc == MW_ERR_PARSE)
-            rc = MW_ERR_INVALID; /* authenticated but unparseable: damage */
+        goto out;
     }
+    rc = parse_plaintext(h, (const char *)plain, (size_t)plain_len);
+    if (rc == MW_ERR_PARSE) {
+        rc = MW_ERR_INVALID; /* authenticated but unparseable: damage */
+        goto out;
+    }
+    if (rc != MW_OK)
+        goto out;
+    memcpy(h->key, key, sizeof h->key);
+    memcpy(h->salt, salt, sizeof h->salt);
+    h->opslimit = opslimit;
+    h->memlimit = memlimit;
+    h->locked = 0;
+    h->exists = 1;
+    rc = MW_OK;
 
-    if (rc == MW_OK) {
-        memcpy(h->key, key, sizeof h->key);
-        memcpy(h->salt, salt, sizeof h->salt);
-        h->opslimit = opslimit;
-        h->memlimit = memlimit;
-        h->locked = 0;
-        h->exists = 1;
-    }
+out:
+    mw_memzero(&st, sizeof st);
     mw_memzero(key, sizeof key);
-    mw_memzero(file, file_len);
-    free(file);
+    if (file) {
+        mw_memzero(file, file_len);
+        free(file);
+    }
     if (plain) {
-        if (rc == MW_OK)
-            mw_memzero(plain, (size_t)plain_len);
+        mw_memzero(plain, (size_t)file_len);
         free(plain);
     }
     return rc;
@@ -374,6 +382,7 @@ mw_err mw_history_save(mw_history *h)
     (void)crypto_secretstream_xchacha20poly1305_push(
         &st, file + used, NULL, plain, (unsigned long long)plain_len, NULL, 0,
         crypto_secretstream_xchacha20poly1305_TAG_FINAL);
+    mw_memzero(&st, sizeof st);
     used += plain_len + crypto_secretstream_xchacha20poly1305_ABYTES;
 
     rc = write_atomic(h->path, file, used);

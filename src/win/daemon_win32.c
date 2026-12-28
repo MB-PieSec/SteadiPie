@@ -464,6 +464,8 @@ mw_err daemon_persist(mw_win_daemon *d)
         set_cfg_str(cfg, key, d->fw_cfg.exempt[i]);
     }
 
+    if (d->reconnect_authorized)
+        set_cfg_str(cfg, "reconnect_authorized", "1");
     (void)snprintf(nbuf, sizeof nbuf, "%d", d->reconnect.enabled);
     set_cfg_str(cfg, "reconnect_enabled", nbuf);
     (void)snprintf(nbuf, sizeof nbuf, "%llu",
@@ -708,28 +710,42 @@ static void load_config(mw_win_daemon *d)
         }
         d->fw_cfg.exempt_count = count;
     }
+    d->reconnect_authorized = 0;
+    v = mw_config_get(cfg, "reconnect_authorized");
+    if (v && strcmp(v, "1") == 0)
+        d->reconnect_authorized = 1;
     if (cfg_int(cfg, "reconnect_argc", 0, MW_RECONNECT_MAX_ARGS, &n)) {
         const char *args[MW_RECONNECT_MAX_ARGS];
         size_t argc = 0;
         long enabled = 0;
 
-        for (i = 0; i < (size_t)n; i++) {
-            char key[48];
+        if (!d->reconnect_authorized) {
+            if (n > 0 || cfg_int(cfg, "reconnect_enabled", 0, 1,
+                                 &enabled))
+                if (n > 0 || enabled)
+                    daemon_log(d, MW_LOG_WARN,
+                               "ignoring legacy reconnect command in %s; "
+                               "an administrator must re-authorize it",
+                               d->config_path);
+        } else {
+            for (i = 0; i < (size_t)n; i++) {
+                char key[48];
 
-            (void)snprintf(key, sizeof key, "reconnect_arg%llu",
-                           (unsigned long long)i);
-            v = mw_config_get(cfg, key);
-            if (!v)
-                break;
-            args[argc++] = v;
+                (void)snprintf(key, sizeof key, "reconnect_arg%llu",
+                               (unsigned long long)i);
+                v = mw_config_get(cfg, key);
+                if (!v)
+                    break;
+                args[argc++] = v;
+            }
+            if (argc == (size_t)n &&
+                cfg_int(cfg, "reconnect_enabled", 0, 1, &enabled) &&
+                mw_reconnect_set(&d->reconnect, (int)enabled, args, argc) !=
+                    MW_OK)
+                daemon_log(d, MW_LOG_WARN,
+                           "ignoring invalid reconnect command in %s",
+                           d->config_path);
         }
-        if (argc == (size_t)n &&
-            cfg_int(cfg, "reconnect_enabled", 0, 1, &enabled) &&
-            mw_reconnect_set(&d->reconnect, (int)enabled, args, argc) !=
-                MW_OK)
-            daemon_log(d, MW_LOG_WARN,
-                       "ignoring invalid reconnect command in %s",
-                       d->config_path);
     }
     if (cfg_int(cfg, "browser_mode", 0, 3, &n))
         d->browser_mode = (int)n;
@@ -2144,7 +2160,8 @@ void daemon_maybe_reconnect(mw_win_daemon *d)
 {
     int ok;
 
-    if (!d || !d->reconnect.enabled || d->reconnect.argc == 0)
+    if (!d || !d->reconnect_authorized || !d->reconnect.enabled ||
+        d->reconnect.argc == 0)
         return;
     if (!mw_reconnect_due(&d->reconnect,
                           (unsigned long long)now_s(d)))

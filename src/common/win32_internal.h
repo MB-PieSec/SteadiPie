@@ -31,6 +31,10 @@ mw_err mw_win_handle_not_reparse(HANDLE h);
  * must include WRITE_DAC and READ_CONTROL access. */
 mw_err mw_win_set_private_dacl(HANDLE h, int inherit);
 
+/* SYSTEM + Administrators only DACL with owner Administrators (no caller
+ * user SID), for elevated-created markers the LocalSystem service reads. */
+mw_err mw_win_set_admin_dacl(HANDLE h, int inherit);
+
 /* Build a self-relative security descriptor with that protected private DACL
  * for SECURITY_ATTRIBUTES at creation. Caller frees with free(). */
 mw_err mw_win_make_private_sd(SECURITY_DESCRIPTOR **sd_out, int inherit);

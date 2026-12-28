@@ -29,6 +29,7 @@
 #include <openssl/x509v3.h>
 #include <errno.h>
 #include <limits.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -40,7 +41,9 @@
 #include <io.h>
 #else
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <netinet/in.h>
+#include <pthread.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #include <mw/nft_rules.h>
@@ -52,6 +55,48 @@
 #define MW_DNS_TCP_CLIENT_WAIT_MS 250
 #define MW_DNS_TCP_WRITE_WAIT_MS 500
 #define MW_DNS_BIND_RETRIES 16
+
+#ifndef _WIN32
+#define MW_DNS_ASYNC_MAX_JOBS 256u
+#define MW_DNS_ASYNC_MAX_TCP 32u
+#define MW_DNS_ASYNC_MAX_BYTES (2u * 1024u * 1024u)
+#define MW_DNS_ASYNC_RATE_SLOTS 32u
+#define MW_DNS_ASYNC_RATE_BURST 128u
+#define MW_DNS_ASYNC_RATE_PER_SEC 32u
+
+struct dns_async_job {
+    struct dns_async_job *next;
+    int client_tcp;
+    mw_sock_t tcp_conn;
+    struct sockaddr_storage client;
+    socklen_t client_len;
+    unsigned char q[MW_DNS_MSG_MAX];
+    size_t qlen;
+    char site[MW_DNS_HOST_MAX];
+    char ip[MW_IP_TEXT_MAX];
+};
+
+struct dns_async_done {
+    struct dns_async_done *next;
+    int client_tcp;
+    mw_sock_t tcp_conn;
+    struct sockaddr_storage client;
+    socklen_t client_len;
+    unsigned char reply[MW_DNS_MSG_MAX];
+    size_t rlen;
+    mw_err rc;
+    char site[MW_DNS_HOST_MAX];
+    char ip[MW_IP_TEXT_MAX];
+};
+
+struct dns_async_rate_bucket {
+    int used;
+    int family;
+    unsigned char addr[16];
+    uint64_t tokens;
+    uint64_t last_ms;
+};
+#endif
 
 struct mw_dns {
     mw_sock_t udp_fd;
@@ -83,6 +128,22 @@ struct mw_dns {
     size_t exempt_count;
     char allow[MW_DNS_ALLOW_MAX][MW_DNS_HOST_MAX];
     size_t allow_count;
+#ifndef _WIN32
+    pthread_t async_thread;
+    pthread_mutex_t async_lock;
+    pthread_cond_t async_cond;
+    int async_started;
+    int async_stop;
+    int async_pipe[2];
+    struct dns_async_job *async_jobs_head;
+    struct dns_async_job *async_jobs_tail;
+    struct dns_async_done *async_done_head;
+    struct dns_async_done *async_done_tail;
+    size_t async_pending;
+    size_t async_pending_bytes;
+    size_t async_tcp_pending;
+    struct dns_async_rate_bucket async_rates[MW_DNS_ASYNC_RATE_SLOTS];
+#endif
 };
 
 /* "1.2.3.4:53" or "[2001:db8::1]:53". Port 0 is only valid for listening. */
@@ -947,6 +1008,222 @@ static mw_err ask_upstream(const mw_dns *dns, const unsigned char *q,
     }
 }
 
+
+#ifndef _WIN32
+static void dns_async_signal(mw_dns *dns)
+{
+    char b = 'x';
+    ssize_t written = write(dns->async_pipe[1], &b, 1);
+
+    (void)written;
+}
+
+static size_t dns_async_cost(void)
+{
+    return sizeof(struct dns_async_job) + sizeof(struct dns_async_done);
+}
+
+static void dns_async_release_locked(mw_dns *dns, size_t count,
+                                     size_t tcp_count)
+{
+    size_t bytes = count * dns_async_cost();
+
+    if (dns->async_pending >= count)
+        dns->async_pending -= count;
+    else
+        dns->async_pending = 0;
+    if (dns->async_pending_bytes >= bytes)
+        dns->async_pending_bytes -= bytes;
+    else
+        dns->async_pending_bytes = 0;
+    if (dns->async_tcp_pending >= tcp_count)
+        dns->async_tcp_pending -= tcp_count;
+    else
+        dns->async_tcp_pending = 0;
+}
+
+static int dns_async_source_addr(const struct sockaddr_storage *sa,
+                                 int *family, unsigned char addr[16])
+{
+    memset(addr, 0, 16);
+    if (!sa)
+        return 0;
+    if (sa->ss_family == AF_INET) {
+        const struct sockaddr_in *s = (const struct sockaddr_in *)sa;
+
+        memcpy(addr, &s->sin_addr, 4);
+        *family = AF_INET;
+        return 1;
+    }
+    if (sa->ss_family == AF_INET6) {
+        const struct sockaddr_in6 *s = (const struct sockaddr_in6 *)sa;
+
+        memcpy(addr, &s->sin6_addr, 16);
+        *family = AF_INET6;
+        return 1;
+    }
+    return 0;
+}
+
+static int dns_async_rate_allow_locked(mw_dns *dns,
+                                       const struct sockaddr_storage *client,
+                                       uint64_t now)
+{
+    int family = 0, fresh = 0;
+    unsigned char addr[16];
+    struct dns_async_rate_bucket *bucket = NULL;
+    size_t i, oldest = 0;
+
+    if (!dns_async_source_addr(client, &family, addr))
+        return 1;
+    for (i = 0; i < MW_DNS_ASYNC_RATE_SLOTS; i++) {
+        struct dns_async_rate_bucket *b = &dns->async_rates[i];
+
+        if (b->used && b->family == family &&
+            memcmp(b->addr, addr, sizeof addr) == 0) {
+            bucket = b;
+            break;
+        }
+    }
+    if (!bucket) {
+        for (i = 0; i < MW_DNS_ASYNC_RATE_SLOTS; i++) {
+            if (!dns->async_rates[i].used) {
+                bucket = &dns->async_rates[i];
+                break;
+            }
+        }
+        if (!bucket) {
+            for (i = 1; i < MW_DNS_ASYNC_RATE_SLOTS; i++)
+                if (dns->async_rates[i].last_ms <
+                    dns->async_rates[oldest].last_ms)
+                    oldest = i;
+            bucket = &dns->async_rates[oldest];
+        }
+        fresh = 1;
+    }
+    if (fresh) {
+        bucket->used = 1;
+        bucket->family = family;
+        memcpy(bucket->addr, addr, sizeof addr);
+        bucket->tokens = MW_DNS_ASYNC_RATE_BURST;
+        bucket->last_ms = now;
+    } else {
+        if (now < bucket->last_ms)
+            bucket->last_ms = now;
+        if (now > bucket->last_ms) {
+            uint64_t secs = (now - bucket->last_ms) / 1000;
+            uint64_t add = secs * MW_DNS_ASYNC_RATE_PER_SEC;
+
+            bucket->last_ms += secs * 1000;
+            if (add >= MW_DNS_ASYNC_RATE_BURST ||
+                bucket->tokens >= MW_DNS_ASYNC_RATE_BURST - add)
+                bucket->tokens = MW_DNS_ASYNC_RATE_BURST;
+            else
+                bucket->tokens += add;
+        }
+    }
+    if (bucket->tokens == 0)
+        return 0;
+    bucket->tokens--;
+    return 1;
+}
+
+static void *dns_async_worker(void *arg)
+{
+    mw_dns *dns = arg;
+    sigset_t stop_set;
+
+    /* The daemon receives SIGINT/SIGTERM through a signalfd on its main
+     * thread. This worker is created before that mask is installed during
+     * startup, so block the stop signals here or a process-directed signal
+     * could be delivered to this thread and terminate the daemon abruptly. */
+    sigemptyset(&stop_set);
+    sigaddset(&stop_set, SIGINT);
+    sigaddset(&stop_set, SIGTERM);
+    sigaddset(&stop_set, SIGHUP);
+    (void)pthread_sigmask(SIG_BLOCK, &stop_set, NULL);
+
+    for (;;) {
+        struct dns_async_job *job;
+        struct dns_async_done *done;
+
+        pthread_mutex_lock(&dns->async_lock);
+        while (!dns->async_stop && !dns->async_jobs_head)
+            pthread_cond_wait(&dns->async_cond, &dns->async_lock);
+        if (dns->async_stop) {
+            pthread_mutex_unlock(&dns->async_lock);
+            break;
+        }
+        job = dns->async_jobs_head;
+        dns->async_jobs_head = job->next;
+        if (!dns->async_jobs_head)
+            dns->async_jobs_tail = NULL;
+        pthread_mutex_unlock(&dns->async_lock);
+
+        done = mw_calloc(1, sizeof *done);
+        if (!done) {
+            int tcp = job->client_tcp;
+
+            if (tcp)
+                net_sock_close(job->tcp_conn);
+            free(job);
+            pthread_mutex_lock(&dns->async_lock);
+            dns_async_release_locked(dns, 1, tcp ? 1u : 0u);
+            pthread_mutex_unlock(&dns->async_lock);
+            continue;
+        }
+        done->client_tcp = job->client_tcp;
+        done->tcp_conn = job->tcp_conn;
+        done->client = job->client;
+        done->client_len = job->client_len;
+        memcpy(done->site, job->site, sizeof done->site);
+        memcpy(done->ip, job->ip, sizeof done->ip);
+        done->rc = ask_upstream(dns, job->q, job->qlen, done->reply,
+                                sizeof done->reply, &done->rlen,
+                                job->client_tcp);
+        free(job);
+        pthread_mutex_lock(&dns->async_lock);
+        if (dns->async_done_tail)
+            dns->async_done_tail->next = done;
+        else
+            dns->async_done_head = done;
+        dns->async_done_tail = done;
+        pthread_mutex_unlock(&dns->async_lock);
+        dns_async_signal(dns);
+    }
+    return NULL;
+}
+
+static int dns_async_send(mw_dns *dns, struct dns_async_job *job)
+{
+    size_t cost = dns_async_cost();
+    uint64_t now = mw_mono_ms();
+
+    pthread_mutex_lock(&dns->async_lock);
+    if (dns->async_stop ||
+        dns->async_pending >= MW_DNS_ASYNC_MAX_JOBS ||
+        dns->async_pending_bytes > MW_DNS_ASYNC_MAX_BYTES - cost ||
+        (job->client_tcp &&
+         dns->async_tcp_pending >= MW_DNS_ASYNC_MAX_TCP) ||
+        !dns_async_rate_allow_locked(dns, &job->client, now)) {
+        pthread_mutex_unlock(&dns->async_lock);
+        return 0;
+    }
+    dns->async_pending++;
+    dns->async_pending_bytes += cost;
+    if (job->client_tcp)
+        dns->async_tcp_pending++;
+    if (dns->async_jobs_tail)
+        dns->async_jobs_tail->next = job;
+    else
+        dns->async_jobs_head = job;
+    dns->async_jobs_tail = job;
+    pthread_cond_signal(&dns->async_cond);
+    pthread_mutex_unlock(&dns->async_lock);
+    return 1;
+}
+#endif
+
 /* Reads the first question's name into out, lower-cased, dot-joined, no
  * trailing dot, and returns 1. Returns 0 (out empty) on any doubt: compression
  * pointers are rejected because following one would let a client point the
@@ -1029,21 +1306,18 @@ static int site_exempt(const mw_dns *dns, const char *name)
     return 0;
 }
 
-/* Applies resolver/site policy, then forwards q upstream. Returns MW_OK with
- * refusal or upstream reply in reply/rlen; site_out carries a new site to
- * record after the answer is sent. */
-static mw_err resolve_query(mw_dns *dns, const unsigned char *q, size_t qlen,
-                            unsigned char *reply, size_t cap, size_t *rlen,
-                            int client_tcp,
-                            char site_out[MW_DNS_HOST_MAX])
+/* Applies resolver/site policy before any upstream I/O. Sets *needs_upstream
+ * when the query must be forwarded and fills site_out for post-answer site
+ * recording. Returns MW_OK with a refusal in reply/rlen when handled locally. */
+static mw_err precheck_query(mw_dns *dns, const unsigned char *q, size_t qlen,
+                             unsigned char *reply, size_t cap, size_t *rlen,
+                             int *needs_upstream, char site_out[MW_DNS_HOST_MAX])
 {
     int policy, check;
-    mw_err rc;
 
     site_out[0] = '\0';
-    /* Resolver policy (M6.4) and site memory (M7.3) both need the name. With
-     * either on, a name we cannot parse is refused: padding or compression
-     * must not dodge the check. */
+    *rlen = 0;
+    *needs_upstream = 0;
     policy = dns->rules.count > 0 || dns->profiles.count > 0;
     check = dns->site_cb && dns->history && mw_history_unlocked(dns->history) &&
             dns->current_ip[0] != '\0';
@@ -1082,8 +1356,25 @@ static mw_err resolve_query(mw_dns *dns, const unsigned char *q, size_t qlen,
             }
         }
     }
-    rc = ask_upstream(dns, q, qlen, reply, cap, rlen, client_tcp);
-    return rc;
+    *needs_upstream = 1;
+    return MW_OK;
+}
+
+/* Applies resolver/site policy, then forwards q upstream. Returns MW_OK with
+ * refusal or upstream reply in reply/rlen; site_out carries a new site to
+ * record after the answer is sent. */
+static mw_err resolve_query(mw_dns *dns, const unsigned char *q, size_t qlen,
+                            unsigned char *reply, size_t cap, size_t *rlen,
+                            int client_tcp,
+                            char site_out[MW_DNS_HOST_MAX])
+{
+    int needs = 0;
+    mw_err rc;
+
+    rc = precheck_query(dns, q, qlen, reply, cap, rlen, &needs, site_out);
+    if (rc != MW_OK || !needs)
+        return rc;
+    return ask_upstream(dns, q, qlen, reply, cap, rlen, client_tcp);
 }
 
 static mw_err send_udp_reply(mw_dns *dns, const unsigned char *reply,
@@ -1099,6 +1390,127 @@ static mw_err send_udp_reply(mw_dns *dns, const unsigned char *reply,
 #endif
     return MW_OK;
 }
+
+
+#ifndef _WIN32
+static int tcp_recv_nonblock(mw_sock_t fd, unsigned char *buf, size_t len)
+{
+    size_t got = 0;
+
+    while (got < len) {
+        ssize_t n = recv(fd, buf + got, len - got, 0);
+
+        if (n > 0) {
+            got += (size_t)n;
+            continue;
+        }
+        if (n < 0 && errno == EINTR)
+            continue;
+        return 0;
+    }
+    return 1;
+}
+
+static int tcp_send_frame_nonblock(mw_sock_t fd, const unsigned char *reply,
+                                   size_t len)
+{
+    unsigned char hdr[2];
+    size_t off = 0;
+
+    if (len > 65535)
+        return 0;
+    hdr[0] = (unsigned char)(len >> 8);
+    hdr[1] = (unsigned char)(len & 0xff);
+    while (off < 2) {
+        ssize_t n = send(fd, hdr + off, 2 - off, MSG_NOSIGNAL);
+
+        if (n > 0)
+            off += (size_t)n;
+        else if (n < 0 && errno == EINTR)
+            continue;
+        else
+            return 0;
+    }
+    off = 0;
+    while (off < len) {
+        ssize_t n = send(fd, reply + off, len - off, MSG_NOSIGNAL);
+
+        if (n > 0)
+            off += (size_t)n;
+        else if (n < 0 && errno == EINTR)
+            continue;
+        else
+            return 0;
+    }
+    return 1;
+}
+
+static mw_err dns_handle_tcp_async(mw_dns *dns)
+{
+    struct sockaddr_storage peer;
+    socklen_t peer_len = sizeof peer;
+    mw_sock_t conn;
+    unsigned char hdr[2], q[MW_DNS_MSG_MAX], reply[MW_DNS_MSG_MAX];
+    char site[MW_DNS_HOST_MAX];
+    size_t qlen, rlen = 0;
+    int needs = 0;
+    mw_err rc;
+
+    memset(&peer, 0, sizeof peer);
+    conn = accept(dns->tcp_fd, (struct sockaddr *)&peer, &peer_len);
+    if (conn == MW_SOCK_INVALID) {
+        int e = net_sock_error();
+
+        return net_sock_would_block(e) || net_sock_interrupted(e) ? MW_OK
+                                                                 : MW_ERR_IO;
+    }
+    if (!net_sock_set_nonblock(conn) ||
+        !tcp_recv_nonblock(conn, hdr, sizeof hdr)) {
+        net_sock_close(conn);
+        return MW_OK;
+    }
+    qlen = (size_t)(hdr[0] << 8 | hdr[1]);
+    if (qlen < 12 || qlen > sizeof q ||
+        !tcp_recv_nonblock(conn, q, qlen) || !is_query(q, qlen)) {
+        net_sock_close(conn);
+        return MW_OK;
+    }
+    rc = precheck_query(dns, q, qlen, reply, sizeof reply, &rlen, &needs,
+                        site);
+    if (rc != MW_OK) {
+        net_sock_close(conn);
+        return rc;
+    }
+    if (!needs) {
+        if (rlen > 0)
+            (void)tcp_send_frame_nonblock(conn, reply, rlen);
+        net_sock_close(conn);
+        return MW_OK;
+    }
+    {
+        struct dns_async_job *job = mw_calloc(1, sizeof *job);
+
+        if (!job) {
+            net_sock_close(conn);
+            return MW_ERR_NOMEM;
+        }
+        job->client_tcp = 1;
+        job->tcp_conn = conn;
+        job->client = peer;
+        job->client_len = peer_len;
+        job->qlen = qlen;
+        memcpy(job->q, q, qlen);
+        memcpy(job->site, site, sizeof job->site);
+        (void)snprintf(job->ip, sizeof job->ip, "%s", dns->current_ip);
+        if (!dns_async_send(dns, job)) {
+            net_sock_close(conn);
+            free(job);
+            return MW_OK;
+        }
+    }
+    return MW_OK;
+}
+#endif
 
 mw_err mw_dns_handle(mw_dns *dns)
 {
@@ -1145,6 +1557,37 @@ mw_err mw_dns_handle(mw_dns *dns)
     if ((size_t)n > sizeof q || !is_query(q, (size_t)n))
         return MW_OK; /* dropped: not something we forward */
 
+#ifndef _WIN32
+    if (dns->async_started) {
+        int needs = 0;
+        struct dns_async_job *job;
+
+        rc = precheck_query(dns, q, (size_t)n, reply, sizeof reply, &rlen,
+                            &needs, site);
+        if (rc != MW_OK)
+            return rc;
+        if (!needs) {
+            if (rlen > 0)
+                (void)send_udp_reply(dns, reply, rlen, &client, client_len);
+            return MW_OK;
+        }
+        job = mw_calloc(1, sizeof *job);
+        if (!job)
+            return MW_ERR_NOMEM;
+        job->client_tcp = 0;
+        job->client = client;
+        job->client_len = client_len;
+        job->qlen = (size_t)n;
+        memcpy(job->q, q, (size_t)n);
+        memcpy(job->site, site, sizeof job->site);
+        (void)snprintf(job->ip, sizeof job->ip, "%s", dns->current_ip);
+        if (!dns_async_send(dns, job)) {
+            free(job);
+            return MW_OK;
+        }
+        return MW_OK;
+    }
+#endif
     rc = resolve_query(dns, q, (size_t)n, reply, sizeof reply, &rlen, 0,
                        site);
     if (rc != MW_OK)
@@ -1171,6 +1614,10 @@ mw_err mw_dns_handle_tcp(mw_dns *dns)
 
     if (!dns)
         return MW_ERR_INVALID;
+#ifndef _WIN32
+    if (dns->async_started)
+        return dns_handle_tcp_async(dns);
+#endif
     for (;;) {
 #ifdef _WIN32
         conn = accept(dns->tcp_fd, NULL, NULL);
@@ -1386,10 +1833,173 @@ mw_err mw_dns_set_allow(mw_dns *dns, const char *const *hosts, size_t count)
                      count);
 }
 
+mw_err mw_dns_enable_async(mw_dns *dns)
+{
+#ifdef _WIN32
+    (void)dns;
+    return MW_ERR_UNSUPPORTED;
+#else
+    if (!dns)
+        return MW_ERR_INVALID;
+    if (dns->async_started)
+        return MW_OK;
+    if (pipe(dns->async_pipe) != 0)
+        return MW_ERR_IO;
+    if (fcntl(dns->async_pipe[0], F_SETFL, O_NONBLOCK) != 0 ||
+        fcntl(dns->async_pipe[1], F_SETFL, O_NONBLOCK) != 0 ||
+        fcntl(dns->async_pipe[0], F_SETFD, FD_CLOEXEC) != 0 ||
+        fcntl(dns->async_pipe[1], F_SETFD, FD_CLOEXEC) != 0 ||
+        pthread_mutex_init(&dns->async_lock, NULL) != 0 ||
+        pthread_cond_init(&dns->async_cond, NULL) != 0) {
+        close(dns->async_pipe[0]);
+        close(dns->async_pipe[1]);
+        dns->async_pipe[0] = dns->async_pipe[1] = -1;
+        return MW_ERR_IO;
+    }
+    {
+        sigset_t block, old;
+        int created;
+
+        /* Block stop signals around pthread_create so the new worker
+         * inherits the mask before startup even installs the signalfd mask;
+         * otherwise a SIGTERM arriving in this window can kill the worker
+         * (and the process) instead of waking the main thread. */
+        sigemptyset(&block);
+        sigaddset(&block, SIGINT);
+        sigaddset(&block, SIGTERM);
+        sigaddset(&block, SIGHUP);
+        (void)pthread_sigmask(SIG_BLOCK, &block, &old);
+        created = pthread_create(&dns->async_thread, NULL, dns_async_worker,
+                                 dns);
+        (void)pthread_sigmask(SIG_SETMASK, &old, NULL);
+        if (created != 0) {
+            close(dns->async_pipe[0]);
+            close(dns->async_pipe[1]);
+            dns->async_pipe[0] = dns->async_pipe[1] = -1;
+            pthread_cond_destroy(&dns->async_cond);
+            pthread_mutex_destroy(&dns->async_lock);
+            return MW_ERR_IO;
+        }
+    }
+    dns->async_stop = 0;
+    if (!net_sock_set_nonblock(dns->udp_fd)) {
+        pthread_mutex_lock(&dns->async_lock);
+        dns->async_stop = 1;
+        pthread_cond_broadcast(&dns->async_cond);
+        pthread_mutex_unlock(&dns->async_lock);
+        pthread_join(dns->async_thread, NULL);
+        close(dns->async_pipe[0]);
+        close(dns->async_pipe[1]);
+        pthread_cond_destroy(&dns->async_cond);
+        pthread_mutex_destroy(&dns->async_lock);
+        dns->async_pipe[0] = dns->async_pipe[1] = -1;
+        return MW_ERR_IO;
+    }
+    dns->async_started = 1;
+    return MW_OK;
+#endif
+}
+
+int mw_dns_event_fd(const mw_dns *dns)
+{
+#ifdef _WIN32
+    (void)dns;
+    return -1;
+#else
+    return dns && dns->async_started ? dns->async_pipe[0] : -1;
+#endif
+}
+
+mw_err mw_dns_async_poll(mw_dns *dns)
+{
+#ifdef _WIN32
+    (void)dns;
+    return MW_OK;
+#else
+    struct dns_async_done *list = NULL;
+    mw_err result = MW_OK;
+    char drain[64];
+    size_t released = 0, released_tcp = 0;
+
+    if (!dns || !dns->async_started)
+        return MW_OK;
+    while (read(dns->async_pipe[0], drain, sizeof drain) > 0)
+        ;
+    pthread_mutex_lock(&dns->async_lock);
+    list = dns->async_done_head;
+    dns->async_done_head = dns->async_done_tail = NULL;
+    pthread_mutex_unlock(&dns->async_lock);
+    while (list) {
+        struct dns_async_done *done = list;
+
+        list = done->next;
+        if (done->rc == MW_OK && done->rlen > 0) {
+            if (done->client_tcp)
+                (void)tcp_send_frame_nonblock(done->tcp_conn, done->reply,
+                                              done->rlen);
+            else
+                (void)send_udp_reply(dns, done->reply, done->rlen,
+                                     &done->client, done->client_len);
+        } else if (done->rc != MW_OK) {
+            result = done->rc;
+        }
+        if (done->client_tcp) {
+            net_sock_close(done->tcp_conn);
+            released_tcp++;
+        }
+        if (done->site[0] && dns->site_cb && done->rc == MW_OK &&
+            done->rlen > 0)
+            dns->site_cb(dns->site_user, done->site, NULL, done->ip);
+        released++;
+        free(done);
+    }
+    if (released) {
+        pthread_mutex_lock(&dns->async_lock);
+        dns_async_release_locked(dns, released, released_tcp);
+        pthread_mutex_unlock(&dns->async_lock);
+    }
+    return result;
+#endif
+}
+
 void mw_dns_close(mw_dns *dns)
 {
     if (!dns)
         return;
+#ifndef _WIN32
+    if (dns->async_started) {
+        struct dns_async_job *job;
+        struct dns_async_done *done;
+
+        pthread_mutex_lock(&dns->async_lock);
+        dns->async_stop = 1;
+        pthread_cond_broadcast(&dns->async_cond);
+        pthread_mutex_unlock(&dns->async_lock);
+        pthread_join(dns->async_thread, NULL);
+        job = dns->async_jobs_head;
+        while (job) {
+            struct dns_async_job *next = job->next;
+
+            if (job->client_tcp)
+                net_sock_close(job->tcp_conn);
+            free(job);
+            job = next;
+        }
+        done = dns->async_done_head;
+        while (done) {
+            struct dns_async_done *next = done->next;
+
+            if (done->client_tcp)
+                net_sock_close(done->tcp_conn);
+            free(done);
+            done = next;
+        }
+        close(dns->async_pipe[0]);
+        close(dns->async_pipe[1]);
+        pthread_cond_destroy(&dns->async_cond);
+        pthread_mutex_destroy(&dns->async_lock);
+    }
+#endif
     net_sock_close(dns->udp_fd);
     net_sock_close(dns->tcp_fd);
 #ifdef _WIN32

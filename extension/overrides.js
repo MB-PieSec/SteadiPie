@@ -1,25 +1,40 @@
-/* Page-world overrides (M10.3). Injected by content.js as a <script> in
- * the page's main world, then called as window.__mzApply(cfg) where cfg is
- * {tz, locale, lat, lon} from the daemon's browser-context reply (empty
- * fields mean "no override"). Everything is best-effort: a page that
- * freezes its globals (hardened sites) simply keeps the real values.
+/* Page-world overrides (M10.3). Loaded by the background script and
+ * injected into each frame's MAIN world with scripting.executeScript,
+ * which passes cfg {tz, locale, lat, lon, seed} directly as an argument
+ * (empty fields mean "no override"). The function must stay fully
+ * self-contained: the browser serializes it, so it has no access to
+ * background helpers, and nothing is exposed on window for the page to
+ * read or overwrite. Everything is best-effort: a page that freezes its
+ * globals (hardened sites) simply keeps the real values.
  *
  * Honest limits, by design:
- * - Timezone: a virtual Date whose local getters, getTimezoneOffset and
- *   toString family are computed in the target zone from the real
- *   instant (toISOString/UTC stay truthful), and Intl defaults to the
- *   target zone. set*() methods keep system-zone semantics, and the
- *   subclass itself is fingerprint-detectable (see README).
- * - Locale: navigator.language(s) and Intl defaults only. The
- *   Accept-Language header is not changed here (declarativeNetRequest
- *   rules are a separate design, see extension/README.md).
+ * - Timezone: Date.prototype local getters, getTimezoneOffset and the
+ *   toString/locale family are patched to compute in the target zone from
+ *   the real instant (toISOString/UTC stay truthful), and Intl defaults to
+ *   the target zone. The Date constructor is a wrapper that does not
+ *   expose the original constructor via its prototype chain. set*()
+ *   methods keep system-zone semantics, and the wrapper itself remains
+ *   fingerprint-detectable (see README).
+ * - Locale: navigator.language(s) and Intl defaults only (navigator
+ *   prototype getters are patched too). The Accept-Language header is not
+ *   changed here (declarativeNetRequest rules are a separate design, see
+ *   extension/README.md).
  * - Geolocation: getCurrentPosition/watchPosition return the city-level
  *   fix; the Permissions API reports "granted" for geolocation.
+ * - Worker scopes (dedicated/shared/service workers) are not patched;
+ *   see the worker limitation in extension/README.md.
  */
-window.__mzApply = function (cfg) {
+function mwApplyOverrides(cfg) {
   "use strict";
   const W = window;
   const RealDate = Date;
+  const RealDateProto = RealDate.prototype;
+  const realGetTime = RealDateProto.getTime;
+  const realLocaleMethods = {
+    toLocaleString: RealDateProto.toLocaleString,
+    toLocaleDateString: RealDateProto.toLocaleDateString,
+    toLocaleTimeString: RealDateProto.toLocaleTimeString,
+  };
   const RealIntl = Intl;
 
   function toBcp47(locale) {
@@ -37,6 +52,47 @@ window.__mzApply = function (cfg) {
     } catch (err) {
       return false;
     }
+  }
+
+  /* Define the fake on the instance and also replace the original
+   * prototype getter/descriptor when there is one, so a page cannot read
+   * the real value through Object.getOwnPropertyDescriptor(Proto, ...). */
+  function patchProperty(obj, prop, value) {
+    let patched = false;
+    try {
+      let owner = obj;
+      let desc = null;
+      while (owner) {
+        desc = Object.getOwnPropertyDescriptor(owner, prop);
+        if (desc) break;
+        owner = Object.getPrototypeOf(owner);
+      }
+      if (owner && owner !== obj && desc && desc.configurable) {
+        Object.defineProperty(owner, prop, {
+          get: () => value,
+          configurable: true,
+        });
+        patched = true;
+      } else if (owner === obj) {
+        // An own property can shadow a real prototype getter; patch that too.
+        let proto = Object.getPrototypeOf(obj);
+        while (proto) {
+          const pd = Object.getOwnPropertyDescriptor(proto, prop);
+          if (pd) {
+            if (pd.configurable) {
+              Object.defineProperty(proto, prop, {
+                get: () => value,
+                configurable: true,
+              });
+              patched = true;
+            }
+            break;
+          }
+          proto = Object.getPrototypeOf(proto);
+        }
+      }
+    } catch (err) { /* frozen prototype */ }
+    return defineGlobal(obj, prop, value) || patched;
   }
 
   /* Wrap an Intl constructor so a missing locale/timeZone argument
@@ -57,6 +113,11 @@ window.__mzApply = function (cfg) {
       return new Orig(args[0], args[1]);
     }
     Wrapped.prototype = Orig.prototype;
+    try {
+      Object.defineProperty(Orig.prototype, "constructor", {
+        value: Wrapped, writable: true, configurable: true,
+      });
+    } catch (err) { /* frozen prototype */ }
     if (Orig.supportedLocalesOf) {
       Wrapped.supportedLocalesOf = Orig.supportedLocalesOf;
     }
@@ -114,7 +175,7 @@ window.__mzApply = function (cfg) {
       watchPosition: (ok) => { if (ok) ok(position); return 1; },
       clearWatch: () => {},
     };
-    if (!defineGlobal(W.navigator, "geolocation", fakeGeo) &&
+    if (!patchProperty(W.navigator, "geolocation", fakeGeo) &&
         W.navigator.geolocation) {
       try { Object.assign(W.navigator.geolocation, fakeGeo); } catch (err) {}
     }
@@ -132,13 +193,13 @@ window.__mzApply = function (cfg) {
     }
   }
 
-  // Timezone: a virtual Date in the target zone (M10.3 revision 6). The
-  // stored instant stays real (toISOString/UTC getters stay truthful);
-  // the local getters, getTimezoneOffset and the toString family are
-  // computed in the target zone, so no "GMT+0330 (Iran Standard Time)"
-  // style label leaks the system zone. Known residual: set*() methods
-  // keep system-zone semantics, and a subclassed Date is detectable by
-  // fingerprinting that looks for it (F17: documented, not promised).
+  // Timezone: patch Date.prototype methods in place and install a
+  // constructor wrapper that does not point at the real Date. The real
+  // instant stays in the underlying Date exotic object (toISOString/UTC
+  // stay truthful); the local getters, getTimezoneOffset and toString
+  // family compute in the target zone. Residual: set*() methods keep
+  // system-zone semantics, and the wrapper remains detectable by
+  // fingerprinting (F17: documented, not promised).
   const tz = typeof cfg.tz === "string" && cfg.tz ? cfg.tz : null;
   if (tz) {
     let usable = true;
@@ -172,118 +233,137 @@ window.__mzApply = function (cfg) {
         };
       }
 
-      class FakeDateImpl extends RealDate {
-        constructor(...args) {
-          if (args.length === 0) {
-            super(RealDate.now());
-          } else {
-            super(...args);
-          }
-        }
-        static now() {
-          return RealDate.now();
-        }
-        _parts() {
-          const ms = this.getTime();
-          return Number.isFinite(ms) ? tzParts(tz, ms, false) : null;
-        }
-        getFullYear() {
-          const p = this._parts();
-          return p ? Number(p.year) : NaN;
-        }
+      function partsOf(date) {
+        const ms = realGetTime.call(date);
+        return Number.isFinite(ms) ? tzParts(tz, ms, false) : null;
+      }
+
+      function getFullYear() {
+        const p = partsOf(this);
+        return p ? Number(p.year) : NaN;
+      }
+      function getTimezoneOffset() {
+        const ms = realGetTime.call(this);
+        return Number.isFinite(ms) ? -tzOffsetMinutes(tz, ms) : NaN;
+      }
+      function localeFormat(method, locales, options) {
+        const ms = realGetTime.call(this);
+        if (!Number.isFinite(ms)) return "Invalid Date";
+        const opts = options === undefined || options === null
+          ? {}
+          : Object.assign({}, Object(options));
+        if (opts.timeZone === undefined) opts.timeZone = tz;
+        const loc = locales === undefined && lang ? lang : locales;
+        return realLocaleMethods[method].call(new RealDate(ms), loc, opts);
+      }
+
+      const dateMethods = {
+        getFullYear,
         getMonth() {
-          const p = this._parts();
+          const p = partsOf(this);
           return p ? Number(p.month) - 1 : NaN;
-        }
+        },
         getDate() {
-          const p = this._parts();
+          const p = partsOf(this);
           return p ? Number(p.day) : NaN;
-        }
+        },
         getDay() {
-          const p = this._parts();
+          const p = partsOf(this);
           return p ? DOW[p.weekday] : NaN;
-        }
+        },
         getHours() {
-          const p = this._parts();
+          const p = partsOf(this);
           return p ? Number(p.hour) % 24 : NaN;
-        }
+        },
         getMinutes() {
-          const p = this._parts();
+          const p = partsOf(this);
           return p ? Number(p.minute) : NaN;
-        }
+        },
         getSeconds() {
-          const p = this._parts();
+          const p = partsOf(this);
           return p ? Number(p.second) : NaN;
-        }
+        },
         getYear() {
-          const y = this.getFullYear();
+          const y = getFullYear.call(this);
           return Number.isFinite(y) ? y - 1900 : NaN;
-        }
-        getTimezoneOffset() {
-          const ms = this.getTime();
-          return Number.isFinite(ms) ? -tzOffsetMinutes(tz, ms) : NaN;
-        }
+        },
+        getTimezoneOffset,
         toString() {
-          const ms = this.getTime();
+          const ms = realGetTime.call(this);
           if (!Number.isFinite(ms)) return "Invalid Date";
           const z = zoneString(ms);
           return z.datePart + " " + z.timePart + " " + z.gmt +
             " (" + z.zoneName + ")";
-        }
+        },
         toDateString() {
-          const ms = this.getTime();
+          const ms = realGetTime.call(this);
           if (!Number.isFinite(ms)) return "Invalid Date";
           return zoneString(ms).datePart;
-        }
+        },
         toTimeString() {
-          const ms = this.getTime();
+          const ms = realGetTime.call(this);
           if (!Number.isFinite(ms)) return "Invalid Date";
           const z = zoneString(ms);
           return z.timePart + " " + z.gmt + " (" + z.zoneName + ")";
-        }
+        },
         toLocaleString(locales, options) {
-          return this._localeFormat("toLocaleString", locales, options);
-        }
+          return localeFormat.call(this, "toLocaleString", locales, options);
+        },
         toLocaleDateString(locales, options) {
-          return this._localeFormat("toLocaleDateString", locales, options);
-        }
+          return localeFormat.call(this, "toLocaleDateString", locales,
+                                    options);
+        },
         toLocaleTimeString(locales, options) {
-          return this._localeFormat("toLocaleTimeString", locales, options);
-        }
-        _localeFormat(method, locales, options) {
-          const ms = this.getTime();
-          if (!Number.isFinite(ms)) return "Invalid Date";
-          const opts = options === undefined || options === null
-            ? {}
-            : Object.assign({}, Object(options));
-          if (opts.timeZone === undefined) opts.timeZone = tz;
-          const loc = locales === undefined && lang ? lang : locales;
-          return RealDate.prototype[method].call(new RealDate(ms), loc,
-                                                   opts);
-        }
+          return localeFormat.call(this, "toLocaleTimeString", locales,
+                                    options);
+        },
+      };
+      for (const name of Object.keys(dateMethods)) {
+        try {
+          Object.defineProperty(RealDateProto, name, {
+            value: dateMethods[name], writable: true, configurable: true,
+          });
+        } catch (err) { /* frozen Date.prototype */ }
       }
+
       function FakeDate(...args) {
         if (!new.target) {
           const z = zoneString(RealDate.now());
           return z.datePart + " " + z.timePart + " " + z.gmt +
             " (" + z.zoneName + ")";
         }
-        return Reflect.construct(FakeDateImpl, args, new.target);
+        return Reflect.construct(RealDate, args, new.target);
       }
-      FakeDate.prototype = FakeDateImpl.prototype;
-      FakeDate.prototype.constructor = FakeDate;
-      Object.setPrototypeOf(FakeDate, RealDate);
-      FakeDate.now = function () { return RealDate.now(); };
+      FakeDate.prototype = RealDateProto;
+      try {
+        Object.defineProperty(RealDateProto, "constructor", {
+          value: FakeDate, writable: true, configurable: true,
+        });
+      } catch (err) { /* frozen Date.prototype */ }
+      const dateStatics = {
+        now: function () { return RealDate.now(); },
+        parse: function (text) { return RealDate.parse(text); },
+        UTC: function (...args) { return RealDate.UTC(...args); },
+      };
+      for (const name of Object.keys(dateStatics)) {
+        try {
+          Object.defineProperty(FakeDate, name, {
+            value: dateStatics[name], writable: true, configurable: true,
+          });
+        } catch (err) { /* frozen Date */ }
+      }
       try { W.Date = FakeDate; } catch (err) { /* frozen */ }
     }
   }
 
-  // Locale: navigator language(s) + Intl constructor defaults.
+  // Locale: navigator language(s) + Intl constructor defaults. Patch both
+  // the instance and Navigator.prototype getters so descriptor lookups
+  // cannot recover the real locale.
   if (lang) {
-    defineGlobal(W.navigator, "language", lang);
+    patchProperty(W.navigator, "language", lang);
     const base = lang.split("-")[0];
-    defineGlobal(W.navigator, "languages",
-                 base === lang ? [lang] : [lang, base]);
+    patchProperty(W.navigator, "languages",
+                  base === lang ? [lang] : [lang, base]);
   }
 
   if (lang) {
@@ -420,14 +500,14 @@ window.__mzApply = function (cfg) {
       const res = RES[seed % RES.length];
       const dpr = DPR[Math.floor(seed / 7) % DPR.length];
       if (W.screen) {
-        defineGlobal(W.screen, "width", res[0]);
-        defineGlobal(W.screen, "height", res[1]);
-        defineGlobal(W.screen, "availWidth", res[0]);
-        defineGlobal(W.screen, "availHeight", res[1]);
-        defineGlobal(W.screen, "colorDepth", 24);
-        defineGlobal(W.screen, "pixelDepth", 24);
+        patchProperty(W.screen, "width", res[0]);
+        patchProperty(W.screen, "height", res[1]);
+        patchProperty(W.screen, "availWidth", res[0]);
+        patchProperty(W.screen, "availHeight", res[1]);
+        patchProperty(W.screen, "colorDepth", 24);
+        patchProperty(W.screen, "pixelDepth", 24);
       }
-      defineGlobal(W, "devicePixelRatio", dpr);
+      patchProperty(W, "devicePixelRatio", dpr);
     }
 
     // User-agent: pin the version of the *same* family/platform the
@@ -449,7 +529,7 @@ window.__mzApply = function (cfg) {
         pinned = ua.replace(/Chrome\/[\d.]+/, "Chrome/" + major + ".0.0.0");
       }
       if (pinned && pinned !== ua) {
-        defineGlobal(W.navigator, "userAgent", pinned);
+        patchProperty(W.navigator, "userAgent", pinned);
         const uad = W.navigator.userAgentData;
         if (uad && typeof uad.getHighEntropyValues === "function") {
           const origGEHV = uad.getHighEntropyValues.bind(uad);
@@ -473,4 +553,4 @@ window.__mzApply = function (cfg) {
       }
     }
   }
-};
+}

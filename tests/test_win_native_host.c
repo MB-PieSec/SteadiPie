@@ -151,7 +151,7 @@ static void host_path(char *out, size_t cap)
         return;
     *slash = L'\0';
     MW_CHECK(swprintf(dir, sizeof dir / sizeof dir[0], L"%ls\\%ls.exe",
-                      wide, L"" MW_PRODUCT_SLUG "-win-native-host") > 0);
+                      wide, L"" MW_PRODUCT_SLUG "-win-native-host-test") > 0);
     MW_CHECK(mw_win_wide_to_utf8(dir, out, cap) == MW_OK);
 }
 

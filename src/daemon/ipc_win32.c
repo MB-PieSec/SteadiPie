@@ -759,6 +759,39 @@ void mw_ipc_server_close(mw_ipc_server *server)
         free(server);
 }
 
+/* A medium-integrity same-user process can create a competing pipe while the
+ * real service is stopped. Authenticate the server after connecting: the
+ * production daemon runs as LocalSystem, while same-process test servers are
+ * allowed for unit tests. */
+static int pipe_server_is_trusted(HANDLE pipe)
+{
+    ULONG pid = 0;
+    HANDLE proc, token = NULL;
+    TOKEN_USER *user = NULL;
+    DWORD len = 0;
+    int trusted = 0;
+
+    if (!GetNamedPipeServerProcessId(pipe, &pid) || pid == 0)
+        return 0;
+    if (pid == GetCurrentProcessId())
+        return 1;
+    proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, (DWORD)pid);
+    if (!proc)
+        return 0;
+    if (OpenProcessToken(proc, TOKEN_QUERY, &token)) {
+        if (!GetTokenInformation(token, TokenUser, NULL, 0, &len) &&
+            GetLastError() == ERROR_INSUFFICIENT_BUFFER && len > 0)
+            user = malloc(len);
+        if (user && GetTokenInformation(token, TokenUser, user, len, &len) &&
+            IsWellKnownSid(user->User.Sid, WinLocalSystemSid))
+            trusted = 1;
+        free(user);
+        CloseHandle(token);
+    }
+    CloseHandle(proc);
+    return trusted;
+}
+
 mw_err mw_ipc_client_connect_timeout(const char *path, int timeout_ms,
                                      mw_ipc_conn **out)
 {
@@ -791,6 +824,10 @@ mw_err mw_ipc_client_connect_timeout(const char *path, int timeout_ms,
         if (err == ERROR_ACCESS_DENIED)
             return MW_ERR_PERM;
         return MW_ERR_IO;
+    }
+    if (!pipe_server_is_trusted(pipe)) {
+        CloseHandle(pipe);
+        return MW_ERR_PERM;
     }
     if (!conn_alloc(pipe, 0, NULL, &conn)) {
         CloseHandle(pipe);

@@ -198,16 +198,21 @@ The post-install hook enables and starts it; the daemon starts **disarmed** unle
 `ks_arm_at_startup` is on (default off). The unit starts before the
 network:
 
-- `DefaultDependencies=no`, `Before=network-pre.target`, `Wants=network-pre.target`
-  and `Conflicts=shutdown.target`.
+- `DefaultDependencies=no`, `Before=network-pre.target`,
+  `Wants=network-pre.target dbus.socket`, `After=local-fs.target dbus.socket`
+  and `Conflicts=shutdown.target`; the D-Bus socket ordering keeps early-boot
+  timezone restore from racing timedated.
 - `Type=notify`: the daemon sends `READY=1` after the blocking ruleset is
   installed when armed, or immediately when disarmed, so `network-pre.target`
   waits for filtering whenever protection is armed. It also sends periodic
   `WATCHDOG=1` keepalives (`WatchdogSec=60`); a hung daemon is restarted
   (`Restart=on-failure`) while installed rules persist. No libsystemd is
   linked.
-- Restart/directory defaults: `RuntimeDirectory`=0755, `StateDirectory`=0700,
-  `ConfigurationDirectory`=0755, `LogsDirectory`=0750. `ExecStartPre` creates
+- Restart/directory defaults: `RuntimeDirectory`=0755 with
+  `RuntimeDirectoryPreserve=restart` (so `/run/<slug>` crash-recovery state
+  survives automatic restarts, while a clean stop removes it),
+  `StateDirectory`=0700, `ConfigurationDirectory`=0755, `LogsDirectory`=0750.
+  `ExecStartPre` creates
   `/sys/fs/cgroup/<slug>-run` with full privileges before the daemon's reduced
   capability set (the cgroupfs root is 0555 here); per-app grouping stays off
   with a warning if creation fails. The optional root-owned

@@ -474,6 +474,37 @@ static int temp_socket_name(char *out, size_t cap)
     return n > 0 && (size_t)n < cap;
 }
 
+/* Serialize cooperating socket publishers with a root/euid-owned 0600 lock
+ * file inside the runtime directory. The directory itself is 0755 so local
+ * users can reach the 0666 socket; flocking the directory inode would let any
+ * local user deny daemon startup or cleanup. */
+static int lock_socket_dir(int dir_fd)
+{
+    struct stat st;
+    int fd = openat(dir_fd, "." MW_PRODUCT_SLUG ".ipc.lock",
+                    O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+
+    if (fd < 0)
+        return -1;
+    if (fchmod(fd, 0600) != 0 || fstat(fd, &st) != 0 ||
+        !S_ISREG(st.st_mode) || st.st_nlink != 1 ||
+        (st.st_uid != 0 && st.st_uid != geteuid())) {
+        int saved = errno ? errno : EPERM;
+
+        (void)close(fd);
+        errno = saved;
+        return -1;
+    }
+    if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
+        int saved = errno;
+
+        (void)close(fd);
+        errno = saved;
+        return -1;
+    }
+    return fd;
+}
+
 /* Descriptor-relative atomic publish: bind a private temp socket in the
  * validated directory, listen on it, then publish it over the target with
  * renameat2(NOREPLACE) when absent or EXCHANGE when replacing a stale socket.
@@ -495,7 +526,7 @@ mw_err mw_ipc_server_open_at(int dir_fd, const char *name,
     int published = 0;
     int tmp_owned = 0;
     int have_ours = 0;
-    int dir_locked = 0;
+    int lock_fd = -1;
     int ret;
     mode_t old_umask;
     struct stat ours, old_st, displaced_st;
@@ -514,14 +545,10 @@ mw_err mw_ipc_server_open_at(int dir_fd, const char *name,
     disp = display_path && display_path[0] ? display_path : name;
     if (strlen(disp) >= MW_IPC_SUN_MAX)
         return MW_ERR_RANGE;
-    /* Cooperating socket creators serialize on the directory inode (the
-     * daemon additionally holds the product lock before reaching here).
-     * Nonblocking so a group member that can open the read-only directory
-     * cannot hang startup by squatting on the directory flock. */
-    if (flock(dir_fd, LOCK_EX | LOCK_NB) != 0)
+    lock_fd = lock_socket_dir(dir_fd);
+    if (lock_fd < 0)
         return (errno == EWOULDBLOCK || errno == EAGAIN) ? MW_ERR_BUSY :
                                                            MW_ERR_IO;
-    dir_locked = 1;
     server = mw_calloc(1, sizeof *server);
     if (!server)
         goto fail;
@@ -735,8 +762,8 @@ mw_err mw_ipc_server_open_at(int dir_fd, const char *name,
     server->sock_ino = ours.st_ino;
     server->sock_ino_set = 1;
     *out = server;
-    if (dir_locked)
-        (void)flock(dir_fd, LOCK_UN);
+    if (lock_fd >= 0)
+        (void)close(lock_fd);
     return MW_OK;
 
 legacy_fallback:
@@ -763,8 +790,8 @@ legacy_fallback:
             result = MW_ERR_RANGE;
         else
             result = server_open_common(bind_tmp, disp, dir_fd, name, out);
-        if (dir_locked)
-            (void)flock(dir_fd, LOCK_UN);
+        if (lock_fd >= 0)
+            (void)close(lock_fd);
         return result;
     }
 
@@ -811,8 +838,8 @@ fail:
             (void)close(server->dir_fd);
         free(server);
     }
-    if (dir_locked)
-        (void)flock(dir_fd, LOCK_UN);
+    if (lock_fd >= 0)
+        (void)close(lock_fd);
     return MW_ERR_IO;
 }
 
@@ -883,17 +910,17 @@ void mw_ipc_server_close(mw_ipc_server *server)
     if (server->fd >= 0)
         close(server->fd);
     if (server->dir_fd >= 0) {
-        int locked = flock(server->dir_fd, LOCK_EX | LOCK_NB) == 0;
+        int lock_fd = lock_socket_dir(server->dir_fd);
         struct stat st;
 
-        if (locked && server->sock_ino_set && server->name[0] != '\0' &&
+        if (lock_fd >= 0 && server->sock_ino_set && server->name[0] != '\0' &&
             fstatat(server->dir_fd, server->name, &st,
                     AT_SYMLINK_NOFOLLOW) == 0 &&
             S_ISSOCK(st.st_mode) && st.st_dev == server->sock_dev &&
             st.st_ino == server->sock_ino)
             (void)unlinkat(server->dir_fd, server->name, 0);
-        if (locked)
-            (void)flock(server->dir_fd, LOCK_UN);
+        if (lock_fd >= 0)
+            (void)close(lock_fd);
         (void)close(server->dir_fd);
     } else if (server->sock_ino_set && server->parent_set &&
                server->path[0] != '\0') {

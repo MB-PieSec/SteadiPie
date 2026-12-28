@@ -105,15 +105,17 @@ async function testBackground() {
   const listener = messageListener();
   check(typeof listener === "function", "bg: onMessage registered");
 
-  // Blocked visit redirects the sender tab to the interstitial.
+  // Blocked visit redirects the sender tab to the interstitial without
+  // putting the original URL into the interstitial URL/history (VF-015).
   nativePosted = [];
+  const originalUrl = "https://bank.example/login?token=secret&x=1";
   nativeReply = { id: 33, ok: 1, blocked: 1, checked: 1, site: "bank.example",
                   seq: 42,
                   seen_ip: "203.0.113.7", now_ip: "198.51.100.9",
                   seen_where: "Berlin, DE", now_where: "" };
   const responses = [];
   const ret = listener(
-    { mz: "visit", host: "bank.example", url: "https://bank.example/login?x=1" },
+    { mz: "visit", host: "bank.example", url: originalUrl },
     { tab: { id: 7 } },
     (r) => responses.push(r));
   check(nativePosted.length === 1 && nativePosted[0].cmd === "site-visit" &&
@@ -121,14 +123,70 @@ async function testBackground() {
         `bg: visit not forwarded: ${JSON.stringify(nativePosted)}`);
   await ret;
   await tick();
+  const interstitial = updates[0] && updates[0][1] ? updates[0][1].url : "";
   check(updates.length === 1 && updates[0][0] === 7 &&
-        updates[0][1].url.includes("interstitial.html?") &&
-        updates[0][1].url.includes("site=bank.example") &&
-        updates[0][1].url.includes("seq=42") &&
-        updates[0][1].url.includes("seen_ip=203.0.113.7"),
-        `bg: no interstitial redirect: ${JSON.stringify(updates)}`);
+        interstitial.includes("interstitial.html?") &&
+        interstitial.includes("site=bank.example") &&
+        interstitial.includes("seq=42") &&
+        interstitial.includes("seen_ip=203.0.113.7") &&
+        !interstitial.includes("url=") &&
+        !interstitial.includes("token=secret") &&
+        !interstitial.includes("login") &&
+        !interstitial.includes(encodeURIComponent(originalUrl)),
+        `bg: interstitial URL leaked original URL: ${JSON.stringify(updates)}`);
   check(responses.length === 1 && responses[0].blocked === 1,
         "bg: visit reply not passed to content script");
+
+  // Resume is only allowed for the matching tab + site + sequence, and
+  // consumes the pending URL from background memory.
+  {
+    const before = updates.length;
+    const wrongTab = await listener(
+      { mz: "interstitial-resume", site: "bank.example", seq: 42 },
+      { tab: { id: 8 } }, () => {});
+    const wrongSite = await listener(
+      { mz: "interstitial-resume", site: "other.example", seq: 42 },
+      { tab: { id: 7 } }, () => {});
+    const wrongSeq = await listener(
+      { mz: "interstitial-resume", site: "bank.example", seq: 43 },
+      { tab: { id: 7 } }, () => {});
+    const noTab = await listener(
+      { mz: "interstitial-resume", site: "bank.example", seq: 42 },
+      {}, () => {});
+    check(wrongTab.ok === 0 && wrongSite.ok === 0 && wrongSeq.ok === 0 &&
+          noTab.ok === 0 && updates.length === before,
+          `bg: bad resume was not refused: ${JSON.stringify(updates)}`);
+    const resumed = await listener(
+      { mz: "interstitial-resume", site: "bank.example", seq: 42 },
+      { tab: { id: 7 } }, () => {});
+    check(resumed.ok === 1 && updates.length === before + 1 &&
+          updates[before][0] === 7 &&
+          updates[before][1].url === originalUrl,
+          `bg: resume did not restore original URL: ${JSON.stringify(updates)}`);
+    const again = await listener(
+      { mz: "interstitial-resume", site: "bank.example", seq: 42 },
+      { tab: { id: 7 } }, () => {});
+    check(again.ok === 0 && updates.length === before + 1,
+          "bg: pending URL not consumed after resume");
+  }
+
+  // A second tab keeps its own pending URL keyed by tab id/sequence.
+  {
+    updates.length = 0;
+    nativeReply = { id: 33, ok: 1, blocked: 1, checked: 1, site: "two.example",
+                    seq: 9, seen_ip: "203.0.113.7", now_ip: "198.51.100.9" };
+    await listener({ mz: "visit", host: "two.example",
+                     url: "https://two.example/path?q=2" },
+                   { tab: { id: 11 } }, () => {});
+    updates.length = 0;
+    const r = await listener(
+      { mz: "interstitial-resume", site: "two.example", seq: 9 },
+      { tab: { id: 11 } }, () => {});
+    check(r.ok === 1 && updates.length === 1 &&
+          updates[0][0] === 11 &&
+          updates[0][1].url === "https://two.example/path?q=2",
+          `bg: per-tab pending URL wrong: ${JSON.stringify(updates)}`);
+  }
 
   // Unblocked visit: no redirect.
   updates.length = 0;
@@ -375,9 +433,9 @@ async function testInterstitial() {
     },
   };
   sandbox.location = {
-    search: "?site=bank.example&seen_ip=203.0.113.7&now_ip=198.51.100.9" +
-            "&seen_where=Berlin%2C%20DE&now_where=" +
-            "&url=https%3A%2F%2Fbank.example%2Flogin%3Fx%3D1",
+    search: "?site=bank.example&seq=42" +
+            "&seen_ip=203.0.113.7&now_ip=198.51.100.9" +
+            "&seen_where=Berlin%2C%20DE&now_where=",
   };
   Object.defineProperty(sandbox.location, "href", {
     set: (v) => { navigated = v; },
@@ -397,24 +455,30 @@ async function testInterstitial() {
 
   elements["mz-allow"]._click();
   await tick();
-  check(sent.length === 1 && sent[0].mz === "site-action" &&
-        sent[0].site === "bank.example" && sent[0].mode === 0,
-        `interstitial: allow-once msg=${JSON.stringify(sent)}`);
-  check(navigated === "https://bank.example/login?x=1",
-        `interstitial: did not return to target: ${navigated}`);
+  check(sent.length === 2 && sent[0].mz === "site-action" &&
+        sent[0].site === "bank.example" && sent[0].mode === 0 &&
+        sent[1].mz === "interstitial-resume" &&
+        sent[1].site === "bank.example" && sent[1].seq === "42",
+        `interstitial: allow-once msgs=${JSON.stringify(sent)}`);
+  check(navigated === null,
+        `interstitial: allow-once navigated itself: ${navigated}`);
 
+  sent.length = 0;
   navigated = null;
   elements["mz-remember"]._click();
   await tick();
-  check(sent.length === 2 && sent[1].mode === 1,
-        `interstitial: remember msg=${JSON.stringify(sent)}`);
-  check(navigated === "https://bank.example/login?x=1",
-        `interstitial: remember did not return to target: ${navigated}`);
+  check(sent.length === 2 && sent[0].mode === 1 &&
+        sent[1].mz === "interstitial-resume" &&
+        sent[1].seq === "42",
+        `interstitial: remember msgs=${JSON.stringify(sent)}`);
+  check(navigated === null,
+        `interstitial: remember navigated itself: ${navigated}`);
 
+  sent.length = 0;
   navigated = null;
   elements["mz-block"]._click();
   await tick();
-  check(sent.length === 3 && sent[2].mode === 2,
+  check(sent.length === 1 && sent[0].mode === 2,
         `interstitial: block msg=${JSON.stringify(sent)}`);
   check(navigated === "about:blank",
         `interstitial: block did not blank the tab: ${navigated}`);
@@ -434,20 +498,20 @@ async function testInterstitialPromiseStyle() {
   };
   ["mz-site", "mz-seen", "mz-now", "mz-status",
    "mz-back", "mz-allow", "mz-remember", "mz-block"].forEach(mkEl);
-  let sent = 0;
+  const sent = [];
   let navigated = null;
   const sandbox = {
     URLSearchParams,
     console: { warn: () => {}, log: () => {}, error: () => {} },
     document: { getElementById: (id) => elements[id] },
     history: { back: () => {} },
-    chrome: { runtime: { sendMessage: () => {
-      sent++;
+    chrome: { runtime: { sendMessage: (msg) => {
+      sent.push(msg);
       return Promise.resolve({ id: 21, ok: 1 });
     } } },
   };
   sandbox.location = {
-    search: "?site=bank.example&url=https%3A%2F%2Fbank.example%2F",
+    search: "?site=bank.example&seq=7",
   };
   Object.defineProperty(sandbox.location, "href", {
     set: (v) => { navigated = v; },
@@ -458,22 +522,23 @@ async function testInterstitialPromiseStyle() {
   vm.runInContext(extFile("interstitial.js"), sandbox);
   elements["mz-allow"]._click();
   await tick();
-  check(sent === 1 && navigated === "https://bank.example/",
-        `interstitial promise style: sent=${sent} nav=${navigated}`);
+  check(sent.length === 2 && sent[0].mz === "site-action" &&
+        sent[1].mz === "interstitial-resume" && navigated === null,
+        `interstitial promise style: msgs=${JSON.stringify(sent)} nav=${navigated}`);
 }
 
 async function testInterstitialRefusalAndEmptyUrl() {
-  for (const [label, reply, url, expectedStatus] of [
-    ["refused", { id: 21, ok: 0 }, "https://bank.example/", "refused"],
+  for (const [label, reply, seq, expectedStatus, expectedSent] of [
+    ["refused", { id: 21, ok: 0 }, "7", "refused", 1],
     ["refused-expired", { id: 21, ok: 0, error: "no such mismatch" },
-     "https://bank.example/", "out of date"],
+     "7", "out of date", 1],
     ["refused-locked", { id: 21, ok: 0, error: "history locked" },
-     "https://bank.example/", "locked"],
+     "7", "locked", 1],
     ["refused-many", { id: 21, ok: 0, error: "too many allowed sites" },
-     "https://bank.example/", "too many sites"],
+     "7", "too many sites", 1],
     ["refused-rules", { id: 21, ok: 0, error: "rule list is full" },
-     "https://bank.example/", "block rule"],
-    ["empty-url", { id: 21, ok: 1 }, "", "Allowed"],
+     "7", "block rule", 1],
+    ["no-seq", { id: 21, ok: 1 }, "", "Allowed", 1],
   ]) {
     const elements = {};
     const mkEl = (id) => {
@@ -498,7 +563,7 @@ async function testInterstitialRefusalAndEmptyUrl() {
       } } },
     };
     sandbox.location = {
-      search: "?site=bank.example&url=" + encodeURIComponent(url),
+      search: "?site=bank.example&seq=" + seq,
     };
     Object.defineProperty(sandbox.location, "href", {
       set: (v) => { navigated = v; },
@@ -509,7 +574,8 @@ async function testInterstitialRefusalAndEmptyUrl() {
     vm.runInContext(extFile("interstitial.js"), sandbox);
     elements["mz-allow"]._click();
     await tick();
-    check(sent === 1, `interstitial ${label}: no action sent`);
+    check(sent === expectedSent,
+          `interstitial ${label}: sent ${sent} != ${expectedSent}`);
     check(elements["mz-status"].textContent.includes(expectedStatus),
           `interstitial ${label}: status=${elements["mz-status"].textContent}`);
     check(navigated === null,
@@ -585,9 +651,7 @@ function makeInterstitialEnv(opts) {
   };
 }
 
-const SYNC_TARGET = "https://bank.example/login?x=1";
-const SYNC_SEARCH = "?site=bank.example&seq=7&url=" +
-  encodeURIComponent(SYNC_TARGET);
+const SYNC_SEARCH = "?site=bank.example&seq=7";
 
 async function testInterstitialSyncOutcomes() {
   for (const outcome of ["allow-once", "remember", "resolved"]) {
@@ -599,10 +663,13 @@ async function testInterstitialSyncOutcomes() {
           `interstitial sync ${outcome}: initial poll not scheduled`);
     check(env.fireTimer(), `interstitial sync ${outcome}: no timer to run`);
     await tick();
-    check(env.sent.length === 1 && env.sent[0].mz === "mismatch-state",
-          `interstitial sync ${outcome}: poll msg=${JSON.stringify(env.sent)}`);
-    check(env.navigated() === SYNC_TARGET,
-          `interstitial sync ${outcome}: nav=${env.navigated()}`);
+    check(env.sent.length === 2 && env.sent[0].mz === "mismatch-state" &&
+          env.sent[1].mz === "interstitial-resume" &&
+          env.sent[1].site === "bank.example" &&
+          String(env.sent[1].seq) === "7",
+          `interstitial sync ${outcome}: msgs=${JSON.stringify(env.sent)}`);
+    check(env.navigated() === null && env.navs.length === 0,
+          `interstitial sync ${outcome}: page navigated itself: ${env.navigated()}`);
     check(env.elements["mz-status"].textContent.includes("Allowed"),
           `interstitial sync ${outcome}: status=` +
           env.elements["mz-status"].textContent);
@@ -612,28 +679,33 @@ async function testInterstitialSyncOutcomes() {
     env.elements["mz-allow"]._click();
     env.elements["mz-block"]._click();
     await tick();
-    check(env.sent.length === 1 && env.navs.length === 1,
+    check(env.sent.length === 2 && env.navs.length === 0,
           `interstitial sync ${outcome}: resolved page acted again`);
   }
 
-  // No target URL: stop polling with a status, do not navigate.
+  // Background refuses resume (memory lost): stop polling with a status and
+  // do not navigate to anything.
   {
     const env = makeInterstitialEnv({
-      search: "?site=bank.example&seq=7&url=",
-      replyFor: () => ({ id: 17, ok: 1, seq: 7, site: "",
-                         outcome: "allow-once" }),
+      search: SYNC_SEARCH,
+      onSend: (msg) => Promise.resolve(
+        msg.mz === "mismatch-state"
+          ? { id: 17, ok: 1, seq: 7, site: "", outcome: "allow-once" }
+          : { ok: 0 }),
     });
     env.fireTimer();
     await tick();
     check(env.navigated() === null && env.timers.length === 0 &&
+          env.sent.length === 2 &&
           env.elements["mz-status"].textContent.includes("Go back"),
-          "interstitial sync empty url: should stop with status");
+          `interstitial sync refused resume: status=` +
+          env.elements["mz-status"].textContent);
   }
 
   // Old tabs without seq never schedule polling.
   {
     const env = makeInterstitialEnv({
-      search: "?site=bank.example&url=" + encodeURIComponent(SYNC_TARGET),
+      search: "?site=bank.example",
     });
     check(env.timers.length === 0 && env.sent.length === 0,
           "interstitial sync: tab without seq scheduled polling");
@@ -648,7 +720,7 @@ async function testInterstitialSyncBlockAndCleared() {
     });
     env.fireTimer();
     await tick();
-    check(env.navigated() === "about:blank",
+    check(env.navigated() === "about:blank" && env.sent.length === 1,
           `interstitial sync block: nav=${env.navigated()}`);
     check(env.elements["mz-status"].textContent.includes("Blocked"),
           "interstitial sync block: missing status");
@@ -661,7 +733,7 @@ async function testInterstitialSyncBlockAndCleared() {
     });
     env.fireTimer();
     await tick();
-    check(env.navigated() === null,
+    check(env.navigated() === null && env.sent.length === 1,
           `interstitial sync cleared: navigated=${env.navigated()}`);
     check(env.elements["mz-status"].textContent.includes("cleared"),
           `interstitial sync cleared: status=` +
@@ -721,9 +793,11 @@ async function testInterstitialSyncAsyncAndStale() {
     });
     env.fireTimer();
     await tick();
-    check(env.navs.length === 1 && env.navs[0] === SYNC_TARGET &&
-          env.sent.length === 1,
-          `interstitial sync duplicate: navs=${JSON.stringify(env.navs)}`);
+    check(env.sent.length === 2 &&
+          env.sent[0].mz === "mismatch-state" &&
+          env.sent[1].mz === "interstitial-resume" &&
+          env.navs.length === 0,
+          `interstitial sync duplicate: msgs=${JSON.stringify(env.sent)}`);
   }
   // Stale sequence or stale site: explain and stop without navigating.
   for (const [label, reply] of [
@@ -736,7 +810,8 @@ async function testInterstitialSyncAsyncAndStale() {
     });
     env.fireTimer();
     await tick();
-    check(env.navigated() === null && env.timers.length === 0,
+    check(env.navigated() === null && env.timers.length === 0 &&
+          env.sent.length === 1,
           `interstitial sync stale ${label}: nav=${env.navigated()}`);
     check(env.elements["mz-status"].textContent.includes("out of date"),
           `interstitial sync stale ${label}: status=` +
@@ -789,9 +864,11 @@ async function testInterstitialActionPausesPolling() {
           "interstitial action in flight: polling not paused");
     resolveAction({ id: 21, ok: 1 });
     await tick();
-    check(env.navigated() === SYNC_TARGET && env.timers.length === 0 &&
-          env.sent.length === 1,
-          `interstitial action success: nav=${env.navigated()}`);
+    check(env.navigated() === null && env.timers.length === 0 &&
+          env.sent.length === 2 &&
+          env.sent[1].mz === "interstitial-resume" &&
+          env.sent[1].site === "bank.example",
+          `interstitial action success: msgs=${JSON.stringify(env.sent)}`);
   }
 }
 

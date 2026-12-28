@@ -110,6 +110,11 @@ if (Test-Path -LiteralPath $ExeHost -PathType Leaf) {
     if ($LASTEXITCODE -ne 0) {
         Write-Warning "Native-host unregistration reported an error; check HKCU NativeMessagingHosts entries."
     }
+    if ($Purge -and (Test-Path -LiteralPath $userData)) {
+        Invoke-Tool $ExeHost @("--purge-user-data")
+    }
+} elseif ($Purge -and (Test-Path -LiteralPath $userData)) {
+    throw "Cannot safely purge per-user data because the native host helper is missing; remove $userData manually only if it contains no reparse points."
 }
 
 if ($null -ne $svc) {
@@ -162,10 +167,6 @@ if (Test-Path -LiteralPath $InstallDir) {
     Remove-Item -LiteralPath $InstallDir -Recurse -Force
 }
 if ($Purge) {
-    if (Test-Path -LiteralPath $userData) {
-        Assert-NotReparseTree $userData
-        Remove-Item -LiteralPath $userData -Recurse -Force
-    }
     if (Test-Path -LiteralPath $DataDir) {
         Assert-NotReparseTree $DataDir
         Remove-Item -LiteralPath $DataDir -Recurse -Force

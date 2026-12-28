@@ -8,8 +8,9 @@ two unsigned preview downloads:
   `.sha256` sidecar
   ([download setup](https://github.com/MB-PieSec/SteadiPie/releases/download/v0.4.0/SteadiPie-0.4.0-windows-x64-setup.exe) ·
   [SHA-256 sidecar](https://github.com/MB-PieSec/SteadiPie/releases/download/v0.4.0/SteadiPie-0.4.0-windows-x64-setup.exe.sha256)).
-  The NSIS wrapper requests elevation, unpacks the same package payload to a
-  temporary folder and runs its bundled `install.ps1` with default options.
+  The NSIS wrapper requests elevation, unpacks the same package payload into
+  an administrators-only Program Files staging folder and runs its bundled
+  `install.ps1` with default options (the staging folder is removed after).
 - **ZIP:** `SteadiPie-0.4.0-windows-x64.zip` with a sibling `.sha256` sidecar
   and `SHA256SUMS.txt` inside the archive
   ([download ZIP](https://github.com/MB-PieSec/SteadiPie/releases/download/v0.4.0/SteadiPie-0.4.0-windows-x64.zip) ·
@@ -89,8 +90,11 @@ protected IPC commands; edit it from an elevated prompt, not as a normal user.
    installation is restored where possible; firewall rules remain disarmed and
    must be re-armed manually.
 
-Options: `-UserSid S-1-5-...`, `-NoServiceStart`, `-NoNativeHost`. Paths are
-fixed to `%ProgramFiles%\SteadiPie` and `%ProgramData%\steadipie`. By default
+Options: `-UserSid S-1-5-...`, `-NoServiceStart`, `-NoNativeHost`. Privileged
+daemon commands (reconnect settings/run, service stop, timezone, DNS and geo
+settings) require an elevated Windows administrator token; the allowlisted
+desktop user still handles ordinary settings and status. Paths are fixed to
+`%ProgramFiles%\SteadiPie` and `%ProgramData%\steadipie`. By default
 the installing (elevated) user is added to `users.conf`; to allow another
 interactive user, pass that user's SID with `-UserSid` or edit the private
 `users.conf` from an elevated prompt and restart the service.

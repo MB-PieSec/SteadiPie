@@ -2488,6 +2488,7 @@ int main(int argc, char **argv)
             MW_CHECK(strstr(saved, "ui_reduce_motion = 1") != NULL);
             MW_CHECK(strstr(saved, "ks_pin0 = 198.51.100.1:51820") != NULL);
             MW_CHECK(strstr(saved, "ks_pin1 = [2001:db8::5]:443") != NULL);
+            MW_CHECK(strstr(saved, "reconnect_authorized = 1") != NULL);
             MW_CHECK(strstr(saved, "reconnect_enabled = 1") != NULL);
             MW_CHECK(strstr(saved, "reconnect_arg1 = wg-test") != NULL);
             MW_CHECK(strstr(saved, "reputation_enabled = 1") != NULL);
@@ -3049,6 +3050,7 @@ int main(int argc, char **argv)
                            "dns_upstream = 127.0.0.1:9\n"
                            "dns_mode = 1junk\n"
                            "ks_auto_resume = 12junk\n"
+                           "reconnect_authorized = 1\n"
                            "reconnect_enabled = 1\n"
                            "reconnect_argc = 2\n"
                            "reconnect_arg0 = /bin/true\n"
@@ -3283,6 +3285,167 @@ int main(int argc, char **argv)
     (void)kill(pid, SIGTERM);
     MW_CHECK(waitpid(pid, &status_code, 0) == pid);
     MW_CHECK(WIFEXITED(status_code) && WEXITSTATUS(status_code) == 0);
+
+    /* VF-001 upgrade migration: a legacy allowlisted-user reconnect command
+     * without the authorization marker must not load or run. */
+    {
+        char leg_cfg[512], leg_buf[4096];
+        long leg_len;
+        uint64_t value = 0;
+        FILE *cf;
+
+        MW_CHECK(snprintf(leg_cfg, sizeof leg_cfg, "%s/legacy.conf", dir) >
+                 0);
+        (void)unlink(leg_cfg);
+        cf = fopen(leg_cfg, "w");
+        MW_CHECK(cf != NULL);
+        if (cf) {
+            MW_CHECK(fputs("interval = 5\n"
+                           "reconnect_enabled = 1\n"
+                           "reconnect_argc = 2\n"
+                           "reconnect_arg0 = /bin/true\n"
+                           "reconnect_arg1 = --legacy\n", cf) >= 0);
+            MW_CHECK(fclose(cf) == 0);
+        }
+        (void)unlink(socket_path);
+        pid = start_daemon_with_config(socket_path, log_path, profiles_path,
+                                       rules_path, apps_path, history_path,
+                                       leg_cfg);
+        MW_CHECK(pid > 0);
+        if (pid > 0) {
+            MW_CHECK(wait_listen(socket_path));
+            MW_CHECK(send_json(socket_path,
+                               "{\"id\":35,\"cmd\":\"reconnect-settings\"}",
+                               35, &reply) == 1);
+            MW_CHECK(mw_json_uint(&reply, "enabled", &value) && value == 0);
+            MW_CHECK(mw_json_uint(&reply, "argc", &value) && value == 0);
+            /* Any later save drops the unmarked legacy command. */
+            MW_CHECK(send_json(socket_path,
+                               "{\"id\":40,\"cmd\":\"set-settings\","
+                               "\"interval\":9,\"endpoint_count\":0}",
+                               40, &reply) == 1);
+            leg_len = read_file(leg_cfg, leg_buf, sizeof leg_buf);
+            MW_CHECK(leg_len > 0);
+            if (leg_len > 0) {
+                MW_CHECK(strstr(leg_buf, "reconnect_authorized") == NULL);
+                MW_CHECK(strstr(leg_buf, "reconnect_enabled = 0") != NULL);
+                MW_CHECK(strstr(leg_buf, "reconnect_arg0") == NULL);
+                MW_CHECK(strstr(leg_buf, "reconnect_arg1") == NULL);
+            }
+            (void)kill(pid, SIGTERM);
+            MW_CHECK(waitpid(pid, &status_code, 0) == pid);
+            MW_CHECK(WIFEXITED(status_code) && WEXITSTATUS(status_code) == 0);
+        }
+        (void)unlink(leg_cfg);
+    }
+
+    /* Timezone transaction rollback: when saving settings fails pre-commit,
+     * tz-set must restore the live zone and tz-settings must restore its
+     * in-memory flags rather than reporting a partial change. */
+    {
+        char tf_sock[512], tf_log[512], tf_dir[512], tf_cfg[512];
+        char tf_tz[512], tf_fail[512], tf_buf[256];
+        const char *old_tz_file = getenv("MW_TZ_MOCK_FILE");
+        const char *old_tz_fail = getenv("MW_TZ_MOCK_FAIL_FILE");
+        char old_tz_file_val[512] = "", old_tz_fail_val[512] = "";
+        int had_tz_file = old_tz_file != NULL;
+        int had_tz_fail = old_tz_fail != NULL;
+        uint64_t value = 0;
+        pid_t tf_pid;
+        int tf_status = 0;
+        long tf_len;
+        FILE *cf;
+
+        if (had_tz_file)
+            (void)snprintf(old_tz_file_val, sizeof old_tz_file_val, "%s",
+                           old_tz_file);
+        if (had_tz_fail)
+            (void)snprintf(old_tz_fail_val, sizeof old_tz_fail_val, "%s",
+                           old_tz_fail);
+        MW_CHECK(snprintf(tf_sock, sizeof tf_sock, "%s/tzfail.sock", dir) >
+                 0);
+        MW_CHECK(snprintf(tf_log, sizeof tf_log, "%s/tzfail.log", dir) > 0);
+        MW_CHECK(snprintf(tf_dir, sizeof tf_dir, "%s/tzfail-missing", dir) >
+                 0);
+        MW_CHECK(snprintf(tf_cfg, sizeof tf_cfg, "%s/settings.conf", tf_dir) >
+                 0);
+        MW_CHECK(snprintf(tf_tz, sizeof tf_tz, "%s/tzfail.tz", dir) > 0);
+        MW_CHECK(snprintf(tf_fail, sizeof tf_fail, "%s/tzfail.fail", dir) >
+                 0);
+        (void)unlink(tf_sock);
+        (void)unlink(tf_log);
+        (void)unlink(tf_cfg);
+        (void)unlink(tf_tz);
+        (void)unlink(tf_fail);
+        cf = fopen(tf_tz, "w");
+        MW_CHECK(cf != NULL);
+        if (cf) {
+            MW_CHECK(fputs("UTC\n", cf) >= 0);
+            MW_CHECK(fclose(cf) == 0);
+        }
+        MW_CHECK(setenv("MW_TZ_MOCK_FILE", tf_tz, 1) == 0);
+        MW_CHECK(setenv("MW_TZ_MOCK_FAIL_FILE", tf_fail, 1) == 0);
+        tf_pid = fork();
+        if (tf_pid == 0) {
+            execl(MW_DAEMON_PATH, MW_DAEMON_PATH, "--socket", tf_sock,
+                  "--log", tf_log, "--profiles", profiles_path, "--rules",
+                  rules_path, "--apps", apps_path, "--history", history_path,
+                  "--config", tf_cfg, "--tz-backend", "mock",
+                  "--fw-backend", "mock", (char *)NULL);
+            _exit(127);
+        }
+        MW_CHECK(tf_pid > 0);
+        if (tf_pid > 0) {
+            MW_CHECK(wait_listen(tf_sock));
+            MW_CHECK(send_json(tf_sock,
+                               "{\"id\":23,\"cmd\":\"tz-set\","
+                               "\"zone\":\"Europe/Berlin\"}",
+                               23, &reply) == -1);
+            MW_CHECK_STR(mw_json_str(&reply, "error"),
+                         "cannot save settings");
+            MW_CHECK(send_json(tf_sock,
+                               "{\"id\":22,\"cmd\":\"tz-status\"}",
+                               22, &reply) == 1);
+            MW_CHECK(mw_json_uint(&reply, "changed", &value) && value == 0);
+            MW_CHECK(mw_json_uint(&reply, "revert_on_exit", &value) &&
+                     value == 1);
+            MW_CHECK_STR(mw_json_str(&reply, "original"), "UTC");
+            MW_CHECK_STR(mw_json_str(&reply, "applied"), "");
+            MW_CHECK_STR(mw_json_str(&reply, "current"), "UTC");
+            tf_len = read_file(tf_tz, tf_buf, sizeof tf_buf);
+            MW_CHECK(tf_len > 0 && strstr(tf_buf, "UTC") != NULL &&
+                     strstr(tf_buf, "Berlin") == NULL);
+
+            MW_CHECK(send_json(tf_sock,
+                               "{\"id\":25,\"cmd\":\"tz-settings\","
+                               "\"revert_on_exit\":0}",
+                               25, &reply) == -1);
+            MW_CHECK_STR(mw_json_str(&reply, "error"),
+                         "cannot save settings");
+            MW_CHECK(send_json(tf_sock,
+                               "{\"id\":22,\"cmd\":\"tz-status\"}",
+                               22, &reply) == 1);
+            MW_CHECK(mw_json_uint(&reply, "revert_on_exit", &value) &&
+                     value == 1);
+            (void)kill(tf_pid, SIGTERM);
+            MW_CHECK(waitpid(tf_pid, &tf_status, 0) == tf_pid);
+            MW_CHECK(WIFEXITED(tf_status) &&
+                     WEXITSTATUS(tf_status) == 0);
+        }
+        (void)unlink(tf_sock);
+        (void)unlink(tf_log);
+        (void)unlink(tf_cfg);
+        (void)unlink(tf_tz);
+        (void)unlink(tf_fail);
+        if (had_tz_file)
+            (void)setenv("MW_TZ_MOCK_FILE", old_tz_file_val, 1);
+        else
+            (void)unsetenv("MW_TZ_MOCK_FILE");
+        if (had_tz_fail)
+            (void)setenv("MW_TZ_MOCK_FAIL_FILE", old_tz_fail_val, 1);
+        else
+            (void)unsetenv("MW_TZ_MOCK_FAIL_FILE");
+    }
 
     /* Pipelined requests with pending output (BUG-018): a non-subscriber gets
      * one reply. Seed 64 long app rules so the rules reply exceeds the bounded
@@ -3893,6 +4056,7 @@ int main(int argc, char **argv)
     {
         char sf_cfg[512], sf_log[512], sf_buf[8192];
         long len2;
+        uint64_t value = 0;
 
         MW_CHECK(snprintf(sf_cfg, sizeof sf_cfg, "%s/missing/settings.conf",
                           dir) > 0);
@@ -3920,6 +4084,18 @@ int main(int argc, char **argv)
                                "{\"id\":42,\"cmd\":\"set-reconnect\","
                                "\"enabled\":0,\"argc\":0}",
                                42, &reply) == -1);
+            MW_CHECK(send_json(socket_path,
+                               "{\"id\":42,\"cmd\":\"set-reconnect\","
+                               "\"enabled\":1,\"argc\":1,"
+                               "\"arg0\":\"/bin/true\"}",
+                               42, &reply) == -1);
+            MW_CHECK_STR(mw_json_str(&reply, "error"),
+                         "cannot save settings");
+            MW_CHECK(send_json(socket_path,
+                               "{\"id\":35,\"cmd\":\"reconnect-settings\"}",
+                               35, &reply) == 1);
+            MW_CHECK(mw_json_uint(&reply, "enabled", &value) && value == 0);
+            MW_CHECK(mw_json_uint(&reply, "argc", &value) && value == 0);
             MW_CHECK(send_json(socket_path,
                                "{\"id\":44,\"cmd\":\"set-geo\","
                                "\"mode\":0,\"url\":\"\",\"path\":\"\"}",

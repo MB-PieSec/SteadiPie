@@ -132,6 +132,46 @@ async function testBackgroundRelay() {
   check(ffHosts.includes("<all_urls>"),
         "manifest: firefox lacks host_permissions <all_urls>");
 
+  // VF-005/006: all frames + about-blank/origin-fallback, scripting injection
+  // instead of a page-visible MAIN-world handoff.
+  const chromiumScripts = Array.isArray(chromiumManifest.content_scripts)
+    ? chromiumManifest.content_scripts : [];
+  const ffScripts = Array.isArray(ffManifest.content_scripts)
+    ? ffManifest.content_scripts : [];
+  for (const [name, manifest, scripts] of [
+    ["chromium", chromiumManifest, chromiumScripts],
+    ["firefox", ffManifest, ffScripts],
+  ]) {
+    check(Array.isArray(manifest.permissions) &&
+          manifest.permissions.includes("scripting"),
+          `manifest: ${name} lacks scripting permission`);
+    check(scripts.length === 1 && scripts[0].js &&
+          scripts[0].js.includes("content.js") &&
+          scripts[0].all_frames === true &&
+          scripts[0].match_about_blank === true &&
+          scripts[0].match_origin_as_fallback === true,
+          `manifest: ${name} content script not all_frames/about:blank/` +
+          `origin-fallback: ${JSON.stringify(scripts)}`);
+    check(!scripts.some((cs) => cs.world === "MAIN" ||
+          (Array.isArray(cs.js) && cs.js.includes("overrides-main.js"))),
+          `manifest: ${name} still declares page-visible MAIN handoff`);
+    check(!manifest.web_accessible_resources ||
+          !JSON.stringify(manifest.web_accessible_resources)
+            .includes("overrides.js"),
+          `manifest: ${name} still exposes overrides.js to pages`);
+  }
+  const ffGecko = ffManifest.browser_specific_settings &&
+    ffManifest.browser_specific_settings.gecko;
+  check(ffGecko && ffGecko.strict_min_version === "128.0",
+        "manifest: firefox must require 128+ for origin fallback");
+  const ffBackground = ffManifest.background &&
+    Array.isArray(ffManifest.background.scripts)
+    ? ffManifest.background.scripts : [];
+  check(ffBackground.includes("overrides.js") &&
+        ffBackground.includes("background.js"),
+        `manifest: firefox background scripts wrong: ` +
+        JSON.stringify(ffBackground));
+
   const warnings = [];
   let failListener = null;
   const sandbox2 = {
@@ -242,7 +282,6 @@ async function testBackgroundRelay() {
 
 /* ---- content script --------------------------------------------------- */
 async function testContentScript() {
-  const injected = [];
   const contentWarnings = [];
   const delivered = [];
   const sandbox = {
@@ -250,32 +289,23 @@ async function testContentScript() {
                log: () => {}, error: () => {} },
     setTimeout,
     navigator: {},
-    location: { hostname: "bank.example" },
+    location: { hostname: "bank.example",
+                href: "https://bank.example/login?x=1" },
     document: {
-      createElement: () => {
-        const el = {
-          textContent: "",
-          remove: () => {},
-        };
-        return el;
-      },
+      referrer: "",
+      createElement: () => { throw new Error("content must not inject script"); },
       documentElement: {
-        appendChild: (el) => {
-          injected.push(el.textContent);
-          vm.runInContext(el.textContent, sandbox);
-        },
+        appendChild: () => { throw new Error("content must not append script"); },
+        getAttribute: (name) => (name === "data-mz-main" ? "1" : null),
       },
       head: { appendChild: () => {} },
     },
-    fetch: async (url) => {
-      check(String(url).includes("overrides.js"), `content: fetched ${url}`);
-      return { text: async () => extFile("overrides.js") };
-    },
+    fetch: async () => { throw new Error("content must not fetch overrides"); },
     chrome: {
       runtime: {
         getURL: (p) => "chrome-extension://x/" + p,
         sendMessage: (msg, cb) => {
-          delivered.push(msg.mz);
+          delivered.push(msg);
           check(msg.host === "bank.example",
                 `content: asked wrong thing: ${JSON.stringify(msg)}`);
           const reply = msg.mz === "visit"
@@ -290,83 +320,96 @@ async function testContentScript() {
   };
   sandbox.globalThis = sandbox;
   sandbox.window = sandbox;
+  sandbox.top = sandbox;
+  sandbox.__mzMainReady = true;
+  sandbox.__mzApply = () => { throw new Error("page callback must not run"); };
   sandbox.document.defaultView = sandbox;
-  // Make sendMessage callback-style (no promise) to exercise that branch.
+  // Page-set DOM marker and page globals must be ignored; callback-style
+  // sendMessage is still exercised.
   vm.createContext(sandbox);
   vm.runInContext(extFile("content.js.in"), sandbox);
   await tick();
-  check(JSON.stringify(delivered) === JSON.stringify(["visit", "context"]),
-        `content: callback mode delivered wrong times: ` +
+  check(JSON.stringify(delivered.map((m) => m.mz)) ===
+        JSON.stringify(["visit", "context"]),
+        `content: callback mode delivered wrong messages: ` +
         `${JSON.stringify(delivered)}`);
-  check(injected.length === 1, `content: ${injected.length} scripts injected`);
-  if (injected.length === 1) {
-    const text = injected[0];
-    check(text.includes('"tz":"Europe/Berlin"'), "content: tz not embedded");
-    check(text.includes('"lat":52.52'), "content: lat not parsed to number");
-    check(text.includes("__mzApply"), "content: apply call missing");
-  }
-  check(sandbox.__mzCfg && sandbox.__mzCfg.tz === "Europe/Berlin",
-        "content: appended script did not execute __mzApply cfg");
-  check(!contentWarnings.some((w) => w.includes("injection blocked")),
-        `content: false CSP warning when script executed: ${JSON.stringify(contentWarnings)}`);
+  check(delivered[0].url === "https://bank.example/login?x=1",
+        `content: visit URL missing: ${JSON.stringify(delivered[0])}`);
+  check(delivered[1].host === "bank.example",
+        `content: context lookup not per-host: ${JSON.stringify(delivered[1])}`);
+  check(!("url" in delivered[1]),
+        "content: context message leaked full URL");
+  check(sandbox.__mzCfg === undefined,
+        "content: __mzCfg global was set");
+  check(contentWarnings.length === 0,
+        `content: unexpected warnings: ${JSON.stringify(contentWarnings)}`);
 }
 
-async function testContentCspBlocked() {
-  const injected = [];
-  const warnings = [];
-  const sandbox = {
-    console: { warn: (...a) => warnings.push(a.join(" ")),
-               log: () => {}, error: () => {} },
-    setTimeout,
-    location: { hostname: "bank.example" },
-    document: {
-      createElement: () => ({ textContent: "", remove: () => {} }),
-      documentElement: {
-        appendChild: (el) => { injected.push(el.textContent); },
+async function testContentSubframes() {
+  for (const variant of [
+    { name: "referrer", referrer: "https://frame.example/page",
+      parentHost: "", host: "frame.example", ancestors: [] },
+    { name: "ancestor origins", referrer: "", parentHost: "",
+      host: "ancestor.example", ancestors: ["https://ancestor.example"] },
+    { name: "parent origin", referrer: "", parentHost: "parent.example",
+      host: "parent.example", ancestors: [] },
+  ]) {
+    const delivered = [];
+    const warnings = [];
+    const sandbox = {
+      URL,
+      console: { warn: (...a) => warnings.push(a.join(" ")),
+                 log: () => {}, error: () => {} },
+      setTimeout,
+      location: { hostname: "", href: "about:blank",
+                  ancestorOrigins: variant.ancestors },
+      document: {
+        referrer: variant.referrer,
+        documentElement: {},
       },
-      head: { appendChild: () => {} },
-    },
-    fetch: async () => ({ text: async () => extFile("overrides.js") }),
-    chrome: { runtime: {
-      getURL: (p) => "chrome-extension://x/" + p,
-      sendMessage: (msg, cb) => {
-        const reply = msg.mz === "visit"
-          ? { id: 33, ok: 1, blocked: 0, checked: 1 }
-          : { id: 32, ok: 1, tz: "Europe/Berlin" };
-        if (cb) { cb(reply); return; }
-        return Promise.resolve(reply);
+      chrome: {
+        runtime: {
+          sendMessage: (msg, cb) => {
+            delivered.push(msg);
+            if (cb) { cb({ id: 32, ok: 1, tz: "Europe/Berlin" }); return; }
+            return Promise.resolve({ id: 32, ok: 1, tz: "Europe/Berlin" });
+          },
+        },
       },
-    } },
-  };
-  sandbox.globalThis = sandbox;
-  sandbox.window = sandbox;
-  sandbox.document.defaultView = sandbox; // defaultView exists but no __mzCfg
-  vm.createContext(sandbox);
-  vm.runInContext(extFile("content.js.in"), sandbox);
-  await tick();
-  check(injected.length === 1, "content CSP: script not attempted");
-  check(!sandbox.__mzCfg,
-        "content CSP: cfg unexpectedly set when script was blocked");
-  check(warnings.some((w) => w.includes("injection blocked")),
-        `content CSP: missing blocked warning: ${JSON.stringify(warnings)}`);
+    };
+    sandbox.globalThis = sandbox;
+    sandbox.window = sandbox;
+    sandbox.top = { notTheSameWindow: true };
+    sandbox.parent = {
+      location: variant.parentHost
+        ? { hostname: variant.parentHost }
+        : { hostname: "" },
+    };
+    vm.createContext(sandbox);
+    vm.runInContext(extFile("content.js.in"), sandbox);
+    await tick();
+    check(delivered.length === 1 && delivered[0].mz === "context" &&
+          delivered[0].host === variant.host,
+          `content subframe ${variant.name}: wrong messages ` +
+          JSON.stringify(delivered));
+    check(warnings.length === 0,
+          `content subframe ${variant.name}: warnings ${JSON.stringify(warnings)}`);
+  }
 }
 
 async function testContentPromiseStyle() {
   // Promise-style sendMessage success (modern Chrome/Firefox).
-  const injected = [];
   let sent = 0;
   const sandbox = {
     console: { warn: () => {}, log: () => {}, error: () => {} },
     setTimeout,
-    location: { hostname: "bank.example" },
+    location: { hostname: "bank.example", href: "https://bank.example/" },
     document: {
-      createElement: () => ({ textContent: "", remove: () => {} }),
-      documentElement: { appendChild: (el) => injected.push(el.textContent) },
-      head: { appendChild: () => {} },
+      referrer: "",
+      createElement: () => { throw new Error("no script injection"); },
+      documentElement: {},
     },
-    fetch: async () => ({ text: async () => extFile("overrides.js") }),
     chrome: { runtime: {
-      getURL: (p) => "chrome-extension://x/" + p,
       sendMessage: (msg) => {
         sent++;
         return Promise.resolve(msg.mz === "visit"
@@ -377,141 +420,160 @@ async function testContentPromiseStyle() {
     } },
   };
   sandbox.globalThis = sandbox;
+  sandbox.window = sandbox;
+  sandbox.top = sandbox;
   vm.createContext(sandbox);
   vm.runInContext(extFile("content.js.in"), sandbox);
   await tick();
   check(sent === 2, `content promise: expected visit+context, got ${sent}`);
-  check(injected.length === 1,
-        `content promise: injected ${injected.length} scripts`);
 
-  // Firefox rejecting promise ("no receiver") must fail closed: no injection
-  // and a warning from each lookup instead of an unhandled rejection.
-  const injectedRejected = [];
+  // Rejecting promise ("no receiver") warns from each lookup instead of an
+  // unhandled rejection; overrides are left to the background path.
   const warnings = [];
   const sandbox2 = {
     console: { warn: (...a) => warnings.push(a.join(" ")),
                log: () => {}, error: () => {} },
     setTimeout,
-    location: { hostname: "bank.example" },
-    document: {
-      createElement: () => ({ textContent: "", remove: () => {} }),
-      documentElement: {
-        appendChild: (el) => injectedRejected.push(el.textContent),
-      },
-      head: { appendChild: () => {} },
-    },
-    fetch: async () => ({ text: async () => extFile("overrides.js") }),
+    location: { hostname: "bank.example", href: "https://bank.example/" },
+    document: { referrer: "", documentElement: {} },
     chrome: { runtime: {
-      getURL: (p) => "chrome-extension://x/" + p,
       sendMessage: () => Promise.reject(
         new Error("Could not establish connection. Receiving end does not exist.")),
     } },
   };
   sandbox2.globalThis = sandbox2;
+  sandbox2.window = sandbox2;
+  sandbox2.top = sandbox2;
   vm.createContext(sandbox2);
   vm.runInContext(extFile("content.js.in"), sandbox2);
   await tick();
-  check(injectedRejected.length === 0,
-        "content rejected promise: injected overrides anyway");
   check(warnings.some((w) => w.includes("site-visit report failed")),
         `content rejected promise: missing visit warning ${JSON.stringify(warnings)}`);
   check(warnings.some((w) => w.includes("browser-context lookup failed")),
         `content rejected promise: missing context warning ${JSON.stringify(warnings)}`);
 }
 
-async function testContentMainBridge() {
-  for (const variant of [
-    { name: "global", global: true, attr: null },
-    { name: "DOM attribute", global: false, attr: "1" },
-  ]) {
-    const events = [];
-    const injected = [];
-    const sandbox = {
-      console: { warn: () => {}, log: () => {}, error: () => {} },
-      setTimeout,
-      location: { hostname: "bank.example" },
-      document: {
-        createElement: () => ({ textContent: "", remove: () => {} }),
-        documentElement: {
-          appendChild: (el) => injected.push(el.textContent),
-          getAttribute: (name) => (name === "data-mz-main" ? variant.attr : null),
-        },
-        head: { appendChild: () => {} },
+async function testBackgroundOverrideInjection() {
+  const applied = [];
+  const calls = [];
+  const warnings = [];
+  const posted = [];
+  let listener = null;
+  function openPort() {
+    const p = {
+      postMessage: (msg) => {
+        posted.push(msg);
+        let reply;
+        if (msg.cmd === "browser-status") {
+          reply = { id: 34, ok: 1, mode: 1 };
+        } else if (msg.host === "frame.example") {
+          reply = { id: 32, ok: 1, tz: "America/New_York",
+                    locale: "fr_FR.UTF-8", lat: "", lon: "", seed: 7,
+                    mode: 1 };
+        } else if (msg.host === "off.example") {
+          reply = { id: 32, ok: 1, tz: "Europe/Berlin", locale: "",
+                    lat: "", lon: "", seed: null, mode: 0 };
+        } else if (msg.host === "hard.example") {
+          reply = { id: 32, ok: 1, tz: "Europe/Berlin", locale: "",
+                    lat: "", lon: "", seed: null, mode: 2 };
+        } else {
+          reply = { id: 32, ok: 1, tz: "Europe/Berlin",
+                    locale: "de_DE.UTF-8", lat: "52.5200", lon: "13.4050",
+                    seed: 12345, mode: 1 };
+        }
+        setTimeout(() => { if (p.onMsg) p.onMsg(reply); }, 0);
       },
-      fetch: async () => { throw new Error("fetch must not run on MAIN path"); },
-      CustomEvent: class {
-        constructor(type, init) { this.type = type; this.detail = init.detail; }
-      },
-      chrome: { runtime: {
-        getURL: (fp) => "chrome-extension://x/" + fp,
-        sendMessage: (msg, cb) => {
-          const reply = msg.mz === "visit"
-            ? { id: 33, ok: 1, blocked: 0, checked: 1 }
-            : { id: 32, ok: 1, tz: "Europe/Berlin", locale: "",
-                lat: "", lon: "" };
-          if (cb) { cb(reply); return undefined; }
-          return Promise.resolve(reply);
-        },
-      } },
+      disconnect: () => {},
+      onMessage: { addListener: (fn) => { p.onMsg = fn; } },
+      onDisconnect: { addListener: (fn) => { p.onDisc = fn; } },
     };
-    sandbox.window = sandbox;
-    sandbox.__mzMainReady = variant.global;
-    sandbox.dispatchEvent = (e) => { events.push(e); return true; };
-    sandbox.globalThis = sandbox;
-    vm.createContext(sandbox);
-    vm.runInContext(extFile("content.js.in"), sandbox);
-    await tick();
-    check(events.length === 1 && events[0].type === "mz:cfg" &&
-          events[0].detail.tz === "Europe/Berlin",
-          `content MAIN ${variant.name}: wrong bridge event ${JSON.stringify(events)}`);
-    check(injected.length === 0,
-          `content MAIN ${variant.name}: script element injected anyway`);
+    return p;
   }
-}
+  const sandbox = {
+    setTimeout, clearTimeout,
+    console: { warn: (...a) => warnings.push(a.join(" ")),
+               log: () => {}, error: () => {} },
+    mwApplyOverrides: function (cfg) { applied.push(cfg); },
+    chrome: {
+      privacy: { network: { webRTCIPHandlingPolicy: {
+        get: async () => ({ value: "disable_non_proxied_udp",
+                            levelOfControl: "controlled_by_this_extension" }),
+        set: async () => {},
+      } } },
+      runtime: {
+        onInstalled: { addListener: () => {} },
+        onStartup: { addListener: () => {} },
+        onMessage: { addListener: (fn) => { listener = fn; } },
+        connectNative: () => openPort(),
+      },
+      scripting: {
+        executeScript: async (arg) => {
+          calls.push(arg);
+          if (typeof arg.func === "function") arg.func(...arg.args);
+        },
+      },
+      tabs: { update: async () => {}, onRemoved: { addListener: () => {} } },
+    },
+  };
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(extFile("background.js.in"), sandbox);
+  await tick();
 
-/* Mode gating (M10.7): context mode 0 (off) and 2 (hardened-only)
- * suppress overrides entirely; mode 3 applies as before. */
-async function testContentModeGate() {
-  for (const mode of [0, 2]) {
-    const events = [];
-    const sandbox = {
-      console: { warn: () => {}, log: () => {}, error: () => {} },
-      setTimeout,
-      location: { hostname: "bank.example",
-                  href: "https://bank.example/" },
-      document: {
-        createElement: () => ({ textContent: "", remove: () => {} }),
-        documentElement: { appendChild: () => {}, getAttribute: () => "1" },
-        head: { appendChild: () => {} },
-      },
-      fetch: async () => { throw new Error("must not fetch when gated"); },
-      CustomEvent: class {
-        constructor(type, init) { this.type = type; this.detail = init.detail; }
-      },
-      chrome: {
-        runtime: {
-          getURL: (fp) => "chrome-extension://x/" + fp,
-          sendMessage: (msg, cb) => {
-            const reply = msg.mz === "visit"
-              ? { id: 33, ok: 1, blocked: 0, checked: 1 }
-              : { id: 32, ok: 1, tz: "Europe/Berlin", locale: "",
-                  lat: "", lon: "", seed: 7, mode };
-            if (cb) { cb(reply); return undefined; }
-            return Promise.resolve(reply);
-          },
-        },
-      },
-    };
-    sandbox.window = sandbox;
-    sandbox.__mzMainReady = true;
-    sandbox.dispatchEvent = (e) => { events.push(e); return true; };
-    sandbox.globalThis = sandbox;
-    vm.createContext(sandbox);
-    vm.runInContext(extFile("content.js.in"), sandbox);
-    await tick();
-    check(events.length === 0,
-          `content mode ${mode}: overrides dispatched despite gate`);
+  // Top frame + a separate frame lookup: each gets its own config and the
+  // executeScript target names that frame explicitly.
+  await listener({ mz: "context", host: "bank.example" },
+                 { tab: { id: 7 }, frameId: 3 }, () => {});
+  await listener({ mz: "context", host: "frame.example" },
+                 { tab: { id: 7 }, frameId: 9 }, () => {});
+  await tick();
+  check(calls.length === 2, `bg inject: expected 2 calls, got ${calls.length}`);
+  if (calls.length === 2) {
+    check(calls[0].target.tabId === 7 &&
+          JSON.stringify(calls[0].target.frameIds) === JSON.stringify([3]) &&
+          calls[1].target.tabId === 7 &&
+          JSON.stringify(calls[1].target.frameIds) === JSON.stringify([9]),
+          `bg inject: wrong frame targets ${JSON.stringify(calls.map((c) => c.target))}`);
+    check(calls[0].world === "MAIN" && calls[1].world === "MAIN",
+          "bg inject: not MAIN world");
+    check(calls[0].func === sandbox.mwApplyOverrides,
+          "bg inject: function not passed directly to scripting API");
+    check(calls[0].args[0].tz === "Europe/Berlin" &&
+          calls[0].args[0].locale === "de_DE.UTF-8" &&
+          calls[0].args[0].lat === 52.52 &&
+          calls[0].args[0].lon === 13.405 &&
+          calls[0].args[0].seed === 12345,
+          `bg inject: sanitized cfg wrong ${JSON.stringify(calls[0].args)}`);
+    check(calls[1].args[0].tz === "America/New_York" &&
+          calls[1].args[0].locale === "fr_FR.UTF-8" &&
+          calls[1].args[0].seed === 7,
+          `bg inject: per-frame cfg wrong ${JSON.stringify(calls[1].args)}`);
+    check(applied.length === 2 &&
+          applied[0].tz === "Europe/Berlin" &&
+          applied[1].tz === "America/New_York",
+          `bg inject: applied via function wrong ${JSON.stringify(applied)}`);
   }
+  check(!posted.some((m) => m.cmd === "site-visit"),
+        "bg inject: content should be the only visit sender");
+
+  // Mode 0/2 suppress injection; mode 3 still applies.
+  await listener({ mz: "context", host: "off.example" },
+                 { tab: { id: 7 }, frameId: 1 }, () => {});
+  await listener({ mz: "context", host: "hard.example" },
+                 { tab: { id: 7 }, frameId: 1 }, () => {});
+  check(calls.length === 2,
+        `bg inject: gated mode still injected: ${calls.length}`);
+  await listener({ mz: "context", host: "both.example" },
+                 { tab: { id: 7 }, frameId: 1 }, () => {});
+  check(calls.length === 3, "bg inject: mode 3 did not inject");
+
+  // No sender tab (e.g. test/extension page) just relays the reply.
+  const reply = await listener({ mz: "context", host: "bank.example" }, {},
+                               () => {});
+  check(reply && reply.ok === 1 && calls.length === 3,
+        "bg inject: no-tab lookup injected unexpectedly");
+  check(warnings.length === 0,
+        `bg inject: unexpected warnings ${JSON.stringify(warnings)}`);
 }
 
 /* ---- page-world overrides ---------------------------------------------- */
@@ -531,7 +593,18 @@ function testOverrides() {
   sandbox.window = sandbox;
   vm.createContext(sandbox);
   vm.runInContext(extFile("overrides.js"), sandbox);
-  check(typeof sandbox.__mzApply === "function", "overrides: __mzApply missing");
+  check(typeof sandbox.mwApplyOverrides === "function",
+        "overrides: mwApplyOverrides missing");
+  check(sandbox.__mzApply === undefined,
+        "overrides: page-visible __mzApply was exposed");
+  const RealDateRef = vm.runInContext("Date", sandbox);
+  const realIntlRefs = vm.runInContext(
+    "({ DateTimeFormat: Intl.DateTimeFormat," +
+    " NumberFormat: Intl.NumberFormat, Collator: Intl.Collator })", sandbox);
+  const realGetTimezoneOffset =
+    vm.runInContext("Date.prototype.getTimezoneOffset", sandbox);
+  const realLanguageGetter =
+    Object.getOwnPropertyDescriptor(navProto, "language").get;
 
   // Expected hour from the real clock outside the sandbox (the sandbox
   // Date is the fake one by the time we compare). Bracket each sample with
@@ -541,8 +614,8 @@ function testOverrides() {
   }).formatToParts(new Date(ms)).find((p) => p.type === "hour").value);
   const berlinHourNow = () => berlinHourAt(Date.now());
 
-  sandbox.__mzApply({ tz: "Europe/Berlin", locale: "de_DE.UTF-8",
-                      lat: 52.52, lon: 13.405 });
+  sandbox.mwApplyOverrides({ tz: "Europe/Berlin", locale: "de_DE.UTF-8",
+                              lat: 52.52, lon: 13.405 });
 
   check(sandbox.navigator.language === "de-DE" &&
         Object.prototype.hasOwnProperty.call(sandbox.navigator, "language"),
@@ -550,8 +623,22 @@ function testOverrides() {
   check(JSON.stringify(sandbox.navigator.languages) ===
         JSON.stringify(["de-DE", "de"]),
         `overrides: languages=${JSON.stringify(sandbox.navigator.languages)}`);
+  // VF-007: Navigator.prototype getters are patched too.
+  check(Object.getOwnPropertyDescriptor(navProto, "language").get.call(
+          sandbox.navigator) === "de-DE" &&
+        Object.getOwnPropertyDescriptor(navProto, "language").get !==
+          realLanguageGetter,
+        "overrides: Navigator.prototype language getter still leaks real value");
+  check(JSON.stringify(
+          Object.getOwnPropertyDescriptor(navProto, "languages").get.call(
+            sandbox.navigator)) === JSON.stringify(["de-DE", "de"]),
+        "overrides: Navigator.prototype languages getter still leaks");
   check(typeof sandbox.navigator.geolocation.getCurrentPosition === "function",
         "overrides: geolocation not installed");
+  check(Object.getOwnPropertyDescriptor(navProto, "geolocation").get.call(
+          sandbox.navigator).getCurrentPosition ===
+        sandbox.navigator.geolocation.getCurrentPosition,
+        "overrides: Navigator.prototype geolocation getter still leaks");
 
   let pos = null;
   sandbox.navigator.geolocation.getCurrentPosition((p) => { pos = p; });
@@ -580,6 +667,21 @@ function testOverrides() {
         "overrides: Date.UTC static missing or wrong");
   check(typeof sandbox.Date.parse === "function",
         "overrides: Date.parse static missing");
+  // VF-007: the original Date constructor/prototype chain must not be
+  // reachable through the replacement constructor.
+  check(sandbox.Date !== RealDateRef,
+        "overrides: Date constructor not replaced");
+  check(Object.getPrototypeOf(sandbox.Date) !== RealDateRef,
+        "overrides: Object.getPrototypeOf(Date) exposes real Date");
+  check(Object.getOwnPropertyDescriptor(sandbox.Date.prototype,
+          "constructor").value === sandbox.Date,
+        "overrides: Date.prototype.constructor exposes real Date");
+  const patchedOffset = Object.getOwnPropertyDescriptor(
+    sandbox.Date.prototype, "getTimezoneOffset").value;
+  check(patchedOffset !== realGetTimezoneOffset,
+        "overrides: Date.prototype.getTimezoneOffset not patched");
+  check(patchedOffset.call(new sandbox.Date(Date.UTC(2026, 0, 15, 12))) === -60,
+        "overrides: patched prototype getTimezoneOffset wrong");
 
   const fakeHourBefore = berlinHourNow();
   const hourViaFakeDate = new sandbox.Date().getHours();
@@ -664,6 +766,31 @@ function testOverrides() {
     "new Intl.NumberFormat().resolvedOptions().locale", sandbox);
   check(localeDefault.startsWith("de"),
         `overrides: Intl default locale=${localeDefault}`);
+  // Intl constructors must not expose the original constructors through
+  // their prototype `.constructor` property.
+  for (const name of ["DateTimeFormat", "NumberFormat", "Collator"]) {
+    check(vm.runInContext(`Intl.${name}`, sandbox) !== realIntlRefs[name],
+          `overrides: Intl.${name} constructor not replaced`);
+    check(vm.runInContext(
+            `Object.getOwnPropertyDescriptor(Intl.${name}.prototype,` +
+            ` "constructor").value === Intl.${name}`, sandbox),
+          `overrides: Intl.${name}.prototype.constructor leaks original`);
+    check(vm.runInContext(
+            `new Intl.${name}().constructor === Intl.${name}`, sandbox),
+          `overrides: Intl.${name} instance constructor leaks original`);
+  }
+  check(vm.runInContext(
+    "new (new Intl.DateTimeFormat().constructor)().resolvedOptions().timeZone",
+    sandbox) === "Europe/Berlin",
+    "overrides: recovered Intl.DateTimeFormat leaks real timezone");
+  check(vm.runInContext(
+    "new (Intl.NumberFormat.prototype.constructor)().resolvedOptions().locale",
+    sandbox).startsWith("de"),
+    "overrides: recovered Intl.NumberFormat leaks real locale");
+  check(vm.runInContext(
+    "new (Intl.Collator.prototype.constructor)().resolvedOptions().locale",
+    sandbox).startsWith("de"),
+    "overrides: recovered Intl.Collator leaks real locale");
 
   // Fingerprint consistency (M10.6): seeded canvas/audio perturbation,
   // screen coherence and UA version pinning, stable across "sessions"
@@ -724,11 +851,12 @@ function testOverrides() {
       sb.window = sb;
       vm.createContext(sb);
       vm.runInContext(extFile("overrides.js"), sb);
-      return { sb, FakeCanvas, FakeAudioBuffer };
+      return { sb, FakeCanvas, FakeAudioBuffer, screenProto, navProto };
     };
 
     const a = makeFpSandbox();
-    a.sb.__mzApply({ tz: "", locale: "", lat: null, lon: null, seed: 99991 });
+    a.sb.mwApplyOverrides({ tz: "", locale: "", lat: null, lon: null,
+                            seed: 99991 });
     check([1920, 1536, 2560, 1366, 1440, 1680].includes(a.sb.screen.width),
           `fp: screen width ${a.sb.screen.width} not a listed resolution`);
     check(a.sb.screen.colorDepth === 24, "fp: colorDepth not 24");
@@ -750,6 +878,15 @@ function testOverrides() {
     check(Object.prototype.hasOwnProperty.call(a.sb.screen, "width") &&
           Object.prototype.hasOwnProperty.call(a.sb.navigator, "userAgent"),
           "fp: overrides were not defined as own properties over prototypes");
+    // VF-007: Screen/Navigator prototype getters no longer return real values.
+    check(Object.getOwnPropertyDescriptor(a.screenProto, "width").get.call(
+            a.sb.screen) === a.sb.screen.width &&
+          Object.getOwnPropertyDescriptor(a.screenProto, "colorDepth").get.call(
+            a.sb.screen) === 24,
+          "fp: Screen.prototype getters still return real values");
+    check(Object.getOwnPropertyDescriptor(a.navProto, "userAgent").get.call(
+            a.sb.navigator) === a.sb.navigator.userAgent,
+          "fp: Navigator.prototype userAgent getter still returns real value");
     const tainted = new a.FakeCanvas();
     tainted._tainted = true;
     check(tainted.toDataURL() === "url-" + tainted._id,
@@ -765,7 +902,8 @@ function testOverrides() {
 
     // Same seed in a fresh "session" presents identically.
     const b = makeFpSandbox();
-    b.sb.__mzApply({ tz: "", locale: "", lat: null, lon: null, seed: 99991 });
+    b.sb.mwApplyOverrides({ tz: "", locale: "", lat: null, lon: null,
+                            seed: 99991 });
     check(b.sb.screen.width === a.sb.screen.width &&
           b.sb.navigator.userAgent === a.sb.navigator.userAgent,
           "fp: same seed presented differently across sessions");
@@ -774,61 +912,58 @@ function testOverrides() {
           "fp: canvas noise differs across sessions for same seed");
   }
 
-  // The generated MAIN-world file (overrides core + bridge) must listen
-  // for the mz:cfg event and apply the config it carries. Compare it against
-  // the current source core and CMake bridge so a stale generated copy cannot
-  // satisfy the test.
-  const mainPath = path.join(__dirname, "..", "extension", "chromium",
-                             "overrides-main.js");
-  const cmakeText = fs.readFileSync(
-    path.join(__dirname, "..", "CMakeLists.txt"), "utf8");
-  const bridgeOpen = "set(MZ_OVERRIDES_MAIN_BRIDGE [=[";
-  const bridgeClose = "]=])";
-  const bridgeAt = cmakeText.indexOf(bridgeOpen);
-  const bridgeEnd = bridgeAt < 0 ? -1 :
-    cmakeText.indexOf(bridgeClose, bridgeAt + bridgeOpen.length);
-  const bridge = bridgeAt >= 0 && bridgeEnd >= 0
-    ? cmakeText.slice(bridgeAt + bridgeOpen.length, bridgeEnd)
-        .replace(/^\n/, "")
-    : "";
-  const mainManifest = extJson("manifest.chromium.json.in");
-  const scripts = Array.isArray(mainManifest.content_scripts)
-    ? mainManifest.content_scripts : [];
-  check(scripts.some((cs) => cs && cs.world === "MAIN" &&
-        Array.isArray(cs.js) && cs.js.includes("overrides-main.js")),
-        "manifest: chromium lacks MAIN world overrides-main.js content script");
-  if (!fs.existsSync(mainPath)) {
-    check(false, "overrides-main.js missing (run cmake configure first)");
-  } else {
-    const mainSource = fs.readFileSync(mainPath, "utf8");
-    check(bridge.length > 0 &&
-          mainSource === extFile("overrides.js") + bridge,
-          "bridge: overrides-main.js is stale or differs from " +
-          "overrides.js + CMake bridge");
-    const listeners = {};
-    const markerAttrs = {};
+  // VF-006: overrides.js must not expose a page-visible apply callback,
+  // event channel, or DOM marker; invoking the self-contained function still
+  // works when the page has planted those names.
+  {
+    const source = extFile("overrides.js");
+    check(!source.includes("window.__mzApply") &&
+          !source.includes("__mzCfg") &&
+          !source.includes("mz:cfg") &&
+          !source.includes("data-mz-main"),
+          "overrides: page-visible handoff contract still present");
+    const warnWords = [];
     const sandbox3 = {
-      console, navigator: {},
-      document: {
-        documentElement: {
-          setAttribute: (k, v) => { markerAttrs[k] = v; },
-        },
-      },
+      console: { warn: (...a) => warnWords.push(a.join(" ")),
+                 log: () => {}, error: () => {} },
+      navigator: {},
+      document: { documentElement: { getAttribute: () => "1" } },
     };
     sandbox3.window = sandbox3;
-    sandbox3.addEventListener = (type, fn) => { listeners[type] = fn; };
+    sandbox3.__mzMainReady = true;
+    const pageApply = () => { throw new Error("page callback ran"); };
+    sandbox3.__mzApply = pageApply;
     vm.createContext(sandbox3);
-    vm.runInContext(mainSource, sandbox3);
-    check(sandbox3.__mzMainReady === true, "bridge: __mzMainReady not set");
-    check(markerAttrs["data-mz-main"] === "1",
-          "bridge: DOM marker attribute not set (isolated world cannot see globals)");
-    check(typeof listeners["mz:cfg"] === "function", "bridge: no mz:cfg listener");
-    listeners["mz:cfg"]({ detail: { tz: "Europe/Berlin",
-                                     locale: "de_DE.UTF-8",
-                                     lat: 52.52, lon: 13.405 } });
+    vm.runInContext(source, sandbox3);
+    sandbox3.mwApplyOverrides({ tz: "Europe/Berlin",
+                                locale: "de_DE.UTF-8", lat: null, lon: null });
     check(sandbox3.navigator.language === "de-DE",
-          "bridge: config from event not applied");
+          "overrides: page globals suppressed private apply");
+    check(sandbox3.__mzApply === pageApply,
+          "overrides: apply function unexpectedly replaced page global");
+    check(sandbox3.__mzCfg === undefined,
+          "overrides: config leaked to page global");
+    check(warnWords.length === 0, "overrides: unexpected warnings");
+
+    // The function background passes to scripting.executeScript must be
+    // fully self-contained when only its source is injected into a page.
+    const fnSource = sandbox3.mwApplyOverrides.toString();
+    const standalone = { console, navigator: {} };
+    standalone.window = standalone;
+    vm.createContext(standalone);
+    vm.runInContext(fnSource, standalone);
+    standalone.mwApplyOverrides({ tz: "Europe/Berlin",
+                                  locale: "de_DE.UTF-8",
+                                  lat: null, lon: null });
+    check(standalone.navigator.language === "de-DE" &&
+          new standalone.Date(Date.UTC(2026, 0, 15, 12)).getHours() === 13,
+          "overrides: serialized function is not self-contained");
   }
+
+  // README explicitly documents the worker leak path (VF-005 scope).
+  check(/workers?/i.test(fs.readFileSync(
+    path.join(__dirname, "..", "extension", "README.md"), "utf8")),
+    "README: worker leak limitation not documented");
 
   // An unknown tz must be refused, not spoofed.
   const sandbox2 = { console, navigator: {} };
@@ -836,7 +971,8 @@ function testOverrides() {
   vm.createContext(sandbox2);
   vm.runInContext(extFile("overrides.js"), sandbox2);
   const RealDate2 = vm.runInContext("Date", sandbox2);
-  sandbox2.__mzApply({ tz: "Mars/Olympus", locale: "", lat: null, lon: null });
+  sandbox2.mwApplyOverrides({ tz: "Mars/Olympus", locale: "", lat: null,
+                              lon: null });
   check(vm.runInContext("Date", sandbox2) === RealDate2,
         "overrides: bogus tz replaced Date anyway");
 }
@@ -844,10 +980,9 @@ function testOverrides() {
 (async () => {
   await testBackgroundRelay();
   await testContentScript();
-  await testContentCspBlocked();
+  await testContentSubframes();
   await testContentPromiseStyle();
-  await testContentMainBridge();
-  await testContentModeGate();
+  await testBackgroundOverrideInjection();
   testOverrides();
   if (failures > 0) {
     console.error(`extension context: ${failures} check(s) failed`);

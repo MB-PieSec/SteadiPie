@@ -19,6 +19,10 @@ run_ctl() {
 }
 
 if [ "$count" = "0" ]; then
+    # If the daemon already crashed, recover resolver state before stopping
+    # systemd removes its runtime directory; while it is alive the lock makes
+    # this a harmless no-op and the clean stop restores everything itself.
+    run_ctl dns-restore
     if command -v systemctl >/dev/null 2>&1; then
         systemctl stop "$unit" >/dev/null 2>&1 || true
     fi

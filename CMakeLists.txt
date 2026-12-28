@@ -224,7 +224,7 @@ set(CUI_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(CUI_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 FetchContent_Declare(cui
     GIT_REPOSITORY https://github.com/yappologistic/CUI.git
-    GIT_TAG v1.5.0
+    GIT_TAG f9597a30d3bba4f7ef3e0f918e31c28bdcd4d2a3 # v1.5.0
 )
 FetchContent_MakeAvailable(cui)
 set_target_properties(cui PROPERTIES C_EXTENSIONS ON
@@ -474,26 +474,6 @@ if(WIN32)
     configure_file(
         extension/README.md
         ${CMAKE_BINARY_DIR}/extension/README.md COPYONLY)
-    file(READ ${CMAKE_BINARY_DIR}/extension/chromium/overrides.js
-         MZ_OVERRIDES_CORE_WIN)
-    set(MZ_OVERRIDES_MAIN_BRIDGE_WIN [=[
-;(function () {
-  window.__mzMainReady = true;
-  try {
-    document.documentElement.setAttribute("data-mz-main", "1");
-  } catch (err) {}
-  window.addEventListener("mz:cfg", function (e) {
-    try { window.__mzApply(e.detail); } catch (err) {}
-  });
-  if (window.__mzCfg) {
-    try { window.__mzApply(window.__mzCfg); } catch (err) {}
-  }
-})();
-]=])
-    file(WRITE ${CMAKE_BINARY_DIR}/extension/chromium/overrides-main.js
-        "${MZ_OVERRIDES_CORE_WIN}${MZ_OVERRIDES_MAIN_BRIDGE_WIN}")
-    file(WRITE ${CMAKE_SOURCE_DIR}/extension/chromium/overrides-main.js
-        "${MZ_OVERRIDES_CORE_WIN}${MZ_OVERRIDES_MAIN_BRIDGE_WIN}")
     if(CMAKE_CROSSCOMPILING)
         string(REPLACE "/" "\\" _mw_win_bin_path "${CMAKE_BINARY_DIR}")
         set(MW_WIN_NATIVE_HOST_PATH
@@ -605,6 +585,22 @@ if(WIN32)
         target_link_libraries(${MW_PRODUCT_SLUG}-win-test-ui PRIVATE
             mw_win_common mw_win_fw mw_win_hardening cui::cui)
 
+        add_executable(${MW_PRODUCT_SLUG}-win-native-host-test
+            src/native_host/main.c
+            src/native_host/win_register.c)
+        target_include_directories(${MW_PRODUCT_SLUG}-win-native-host-test
+            PRIVATE
+            ${CMAKE_BINARY_DIR}/include
+            ${CMAKE_SOURCE_DIR}/include)
+        target_compile_definitions(${MW_PRODUCT_SLUG}-win-native-host-test
+            PRIVATE
+            _WIN32_WINNT=0x0A00 WIN32_LEAN_AND_MEAN
+            MW_NATIVE_HOST_TESTING
+            MW_CHROMIUM_EXTENSION_ID="${MW_CHROMIUM_EXTENSION_ID}"
+            MW_FIREFOX_EXTENSION_ID="${MW_FIREFOX_EXTENSION_ID}")
+        target_link_libraries(${MW_PRODUCT_SLUG}-win-native-host-test PRIVATE
+            mw_win_common mw_win_hardening)
+
         add_executable(${MW_PRODUCT_SLUG}-win-test-native-host
             tests/test_win_native_host.c)
         target_include_directories(${MW_PRODUCT_SLUG}-win-test-native-host
@@ -616,7 +612,7 @@ if(WIN32)
         target_link_libraries(${MW_PRODUCT_SLUG}-win-test-native-host PRIVATE
             mw_win_common mw_win_hardening)
         add_dependencies(${MW_PRODUCT_SLUG}-win-test-native-host
-            ${MW_PRODUCT_SLUG}-win-native-host)
+            ${MW_PRODUCT_SLUG}-win-native-host-test)
 
         add_executable(${MW_PRODUCT_SLUG}-win-test-http
             tests/test_win_http.c)
@@ -1033,29 +1029,6 @@ foreach(_mark logo-mark-dark logo-mark-light)
         ${CMAKE_SOURCE_DIR}/extension/firefox/${_mark}.svg @ONLY)
 endforeach()
 
-# overrides-main.js (Chromium MAIN world, M10.3 revision 4): the shared
-# overrides core plus a small bridge that waits for the config event the
-# isolated content script dispatches. Generated, like background.js.
-file(READ ${CMAKE_BINARY_DIR}/extension/chromium/overrides.js MZ_OVERRIDES_CORE)
-set(MZ_OVERRIDES_MAIN_BRIDGE [=[
-;(function () {
-  window.__mzMainReady = true;
-  try {
-    document.documentElement.setAttribute("data-mz-main", "1");
-  } catch (err) {}
-  window.addEventListener("mz:cfg", function (e) {
-    try { window.__mzApply(e.detail); } catch (err) {}
-  });
-  if (window.__mzCfg) {
-    try { window.__mzApply(window.__mzCfg); } catch (err) {}
-  }
-})();
-]=])
-file(WRITE ${CMAKE_BINARY_DIR}/extension/chromium/overrides-main.js
-  "${MZ_OVERRIDES_CORE}${MZ_OVERRIDES_MAIN_BRIDGE}")
-file(WRITE ${CMAKE_SOURCE_DIR}/extension/chromium/overrides-main.js
-  "${MZ_OVERRIDES_CORE}${MZ_OVERRIDES_MAIN_BRIDGE}")
-
 # Install layout (M13.2). The generated systemd unit and native-messaging
 # manifests embed CMAKE_INSTALL_FULL_* paths, so packaging builds must
 # configure with -DCMAKE_INSTALL_PREFIX=/usr. Everything below is in the
@@ -1272,7 +1245,8 @@ foreach(_lib IN LISTS MW_DEB_LINKED_LIBS)
 endforeach()
 list(REMOVE_DUPLICATES MW_RPM_RUNTIME_REQUIRES)
 # gawk: postinstall parses/appends users.conf with awk.
-list(APPEND MW_RPM_RUNTIME_REQUIRES gawk nftables systemd)
+# coreutils: postinstall and the systemd unit invoke stat/id/mktemp/mkdir/etc.
+list(APPEND MW_RPM_RUNTIME_REQUIRES coreutils gawk nftables systemd)
 list(SORT MW_RPM_RUNTIME_REQUIRES)
 string(REPLACE ";" ", " MW_RPM_REQUIRES_DEFAULT "${MW_RPM_RUNTIME_REQUIRES}")
 

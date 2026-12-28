@@ -347,8 +347,14 @@ Related: [firewall and kill switch](FIREWALL.md) · [DNS](DNS.md) ·
   reading a request: SYSTEM, an enabled Administrators group, or an
   enabled INTERACTIVE group SID (S-1-5-4) are admitted (interactive-user
   parity); disabled or deny-only entries do not count and token query failures
-  fail closed. The pipe DACL still limits local access to
-  SYSTEM/Administrators/interactive users and rejects remote clients.
+  fail closed. Restricted commands additionally require the peer SID to be
+  allowlisted (`users.conf`). Reconnect, service-stop, timezone, DNS and geo
+  commands require an enabled Administrators token, so an allowlisted
+  medium-integrity user cannot configure or execute privileged daemon
+  operations. Clients verify the pipe server token is LocalSystem (or same
+  process in unit tests) before trusting replies. The pipe DACL still limits
+  local access to SYSTEM/Administrators/interactive users and rejects remote
+  clients.
 - The daemon takes an exclusive lock on the product-wide fixed path
   `/run/<slug>/daemon.lock` before opening DNS, initializing firewall state,
   capturing or changing timezone state, applying rules, or binding the IPC
@@ -612,7 +618,12 @@ Related: [firewall and kill switch](FIREWALL.md) · [DNS](DNS.md) ·
 - VPN reconnect command: the owner may store one command (up to 8
   arguments, one per line) that the daemon runs without a shell when the
   kill switch newly blocks, at most once a minute and killed after 15
-  seconds. While blocked, the firewall still only allows loopback and the
+  seconds. When the daemon runs as root, only a root IPC peer can configure
+  or trigger it (root-owned config or root client); allowlisted desktop
+  users cannot. A persisted command is loaded only when the root/admin-written
+  `reconnect_authorized = 1` marker is present; legacy unmarked reconnect
+  values are ignored on upgrade until re-authorized. While blocked, the
+  firewall still only allows loopback and the
   pinned endpoints, so the command can only bring the tunnel back to a
   pinned server. "Run now" on the same tab runs the saved command on
   request. Every run and setting change is logged with its result. What
@@ -885,12 +896,14 @@ Related: [firewall and kill switch](FIREWALL.md) · [DNS](DNS.md) ·
   the shape check), the clock/NTP are never touched, the original zone is
   captured before any change and restored on stop. What this does not cover:
   the SCM install/start/stop path and live timezone setting were not run on
-  a real Windows machine (MinGW compile + Wine pipe/timezone tests only),
-  and interactive-user access to the pipe means any local interactive
-  process can ask for a timezone change; unlike the Linux daemon there is no
-  per-uid IPC allow-list on Windows yet, so the pipe DACL is the
-  current boundary, not a boundary against malware already running as the
-  user.
+  a real Windows machine (MinGW compile + Wine pipe/timezone tests only).
+  Interactive users can send read-only queries/panic, but state-changing
+  commands require an allowlisted SID (`users.conf`), and reconnect,
+  service-stop, timezone, DNS and geo commands additionally require an
+  elevated Administrators token. IPC clients verify the pipe server runs as
+  LocalSystem. This keeps allowlisted medium-integrity processes from
+  executing privileged daemon operations; it is not a boundary against
+  malware already running as the same elevated administrator.
 - Security review pass (historical note): no forbidden functions
   (`gets`, `strcpy`, `strcat`, `sprintf`, `system`, `popen`) in `src/`;
   randomness is libsodium `randombytes_buf`; the libFuzzer harnesses ran clean

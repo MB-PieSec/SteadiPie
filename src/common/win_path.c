@@ -173,7 +173,11 @@ mw_err mw_win_path_mkdir_private(const char *path)
         return MW_ERR_IO;
     }
     rc = mw_win_handle_owner_trusted(h);
-    if (rc == MW_OK)
+    /* Never widen the ACL of an existing directory (for example the
+     * SYSTEM/Administrators-only ProgramData tree) just because an admin
+     * invoked a tool against it. Only newly created directories get the
+     * private creator ACL. */
+    if (rc == MW_OK && created)
         rc = mw_win_set_private_dacl(h, 1);
     if (rc == MW_OK)
         rc = mw_win_handle_dacl_safe(h);

@@ -121,6 +121,7 @@ struct mw_win_daemon {
     int64_t ks_retry_at;
 
     mw_reconnect reconnect;
+    int reconnect_authorized; /* persisted marker for post-VF-001 config */
 
     char dns_listen_text[MW_IPC_DNS_LISTEN_MAX];
     char dns_upstream_text[MW_IPC_DNS_UPSTREAM_MAX];

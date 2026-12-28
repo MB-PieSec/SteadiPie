@@ -6,9 +6,6 @@ on:
   pull_request:
   workflow_dispatch:
 
-permissions:
-  contents: read
-
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -17,8 +14,12 @@ jobs:
   linux-debug:
     name: Linux Debug (ASan + UBSan)
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
       - name: Install build dependencies
         run: |
           sudo apt-get update
@@ -45,8 +46,12 @@ jobs:
   release-packaging:
     name: Linux Release (packaging checks)
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
       - name: Install build dependencies
         run: |
           sudo apt-get update
@@ -64,12 +69,16 @@ jobs:
   windows-msys2:
     name: Windows x64 (MSYS2 MinGW-w64)
     runs-on: windows-latest
+    permissions:
+      contents: read
     defaults:
       run:
         shell: msys2 {0}
     steps:
-      - uses: actions/checkout@v5
-      - uses: msys2/setup-msys2@v2
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e # v2
         with:
           msystem: MINGW64
           update: true
@@ -84,10 +93,14 @@ jobs:
             curl
       - name: Install mingw packages missing from pacman database
         run: |
-          for pkg in mingw-w64-x86_64-libsodium mingw-w64-x86_64-libmaxminddb; do
-            file=$(curl -fsSL https://repo.msys2.org/mingw/mingw64/ | grep -oE "${pkg}-[^\"<]+\.pkg\.tar\.zst" | sort -V | tail -n1)
-            test -n "$file"
-            pacman -U --noconfirm "https://repo.msys2.org/mingw/mingw64/$file"
+          for entry in \
+            "mingw-w64-x86_64-libsodium-1.0.22-3-any.pkg.tar.zst e8d8bc169fa122eccfc3e4252615937a62fa0bd6ca21ed4912bac48d6ed2f870" \
+            "mingw-w64-x86_64-libmaxminddb-1.12.2-2-any.pkg.tar.zst f982de475e0b20948ebcab45cc7916973ff027968dd1ea40ec042113b10948cc"; do
+            set -- $entry
+            curl -fsSL -o "$1" "https://repo.msys2.org/mingw/mingw64/$1"
+            echo "$2  $1" | sha256sum -c -
+            pacman -U --noconfirm "$1"
+            rm -f "$1"
           done
       - name: Configure
         run: cmake -S . -B build-win -G Ninja -DCMAKE_BUILD_TYPE=Release
@@ -99,8 +112,12 @@ jobs:
   windows-cross-wine:
     name: Windows cross-build (MinGW-w64) + Wine tests
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
       - name: Install cross-build and Wine dependencies
         run: |
           sudo apt-get update

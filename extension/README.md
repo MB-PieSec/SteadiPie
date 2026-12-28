@@ -67,18 +67,21 @@ browser refuses the bridge).
 |---|---|
 | `privacy` | Required to read/write `privacy.network.webRTCIPHandlingPolicy`. Nothing else in the privacy API is touched. |
 | `nativeMessaging` | Required by `runtime.connectNative` to reach the native messaging host and daemon for browser context, site visits, interstitial actions, browser status/identity, read-only rules and mismatch state polling. |
+| `scripting` | Required for `scripting.executeScript` with `world: "MAIN"` to inject the self-contained override function into each sender tab/frame with the context config as an argument. This replaces the old page-visible MAIN-world handoff. |
 | `declarativeNetRequestWithHostAccess` (Chromium only) | Sets the `Accept-Language` request header per host from the profile locale. The plain `declarativeNetRequest` permission is **not** enough on Chromium: header-modifying rules silently never apply without the WithHostAccess variant (verified live in Brave). |
 | `declarativeNetRequest` (Firefox) | Firefox uses the regular declarativeNetRequest permission plus `<all_urls>` host permission for the same per-host `Accept-Language` header rules. |
-| Host access to all sites (`<all_urls>`) | The `document_start` content script must run on every site to fetch that site's browser context and inject overrides before page scripts. It reads only `location.hostname` and injects nothing when the daemon has no context for the host. Firefox also needs it for header-modifying declarativeNetRequest rules. |
+| Host access to all sites (`<all_urls>`) | The `document_start` content script runs on every top-level page and subframe (`all_frames`, `match_about_blank`, and `match_origin_as_fallback`; Firefox 128+) to ask for each frame's browser context and for top-level site visits. It reads the frame hostname (falling back to referrer/origin/parent origin for about:blank/data frames) and nothing when the daemon has no context for the host. Firefox also needs it for header-modifying declarativeNetRequest rules. |
 
 Hostname reporting and the interstitial needed **no new
 permission**: reporting rides on the existing host access and the
 content script's hostname, and the interstitial redirect uses
-`tabs.update` on the sender's own tab id.
+`tabs.update` on the sender's own tab id. The interstitial resume
+message also uses `tabs.update` on the sender tab.
 
-`overrides.js` is a web-accessible resource so the content script can load
-it into the page; the file contains no secrets or user data, just the
-override code.
+`overrides.js` defines one self-contained `mwApplyOverrides(cfg)` function.
+The background loads it (`importScripts` on Chromium, background script list
+on Firefox) and passes it to `scripting.executeScript`; it is not a
+web-accessible resource and nothing is exposed on the page's `window`.
 
 ## WebRTC policy
 
@@ -97,26 +100,37 @@ self-test checks the actual ICE candidates afterwards.
 
 ## Geolocation, timezone, locale overrides
 
-For each page, the content script asks the background script for the
-host's *browser context* from the daemon (via the native host,
+For each frame, the content script asks the background script for that
+frame's host *browser context* from the daemon (via the native host,
 `browser-context`): the profile a matching site rule names — or the
 profile matching the current IP — plus that profile's timezone mode
 resolved (custom zone, geo-derived zone for `follow-ip`, none for
 `system`), its locale, and city-level coordinates from the geo lookup
-with a small deterministic per-profile jitter. Delivery into the page's
-main world differs per browser: Chromium/Brave declare
-`overrides-main.js` as a MAIN-world content script (browser-injected
-extension scripts bypass page CSP) and the isolated content script hands
-it the config via a `mz:cfg` window event; Firefox uses the content
-script to inject `overrides.js` as a `<script>` element, which page CSP
-can block. The overrides themselves:
+with a small deterministic per-profile jitter. The background then calls
+`scripting.executeScript` with `target: {tabId, frameIds: [sender.frameId]}`,
+`world: "MAIN"`, `func: mwApplyOverrides`, and `args: [cfg]` on both
+Chromium and Firefox. The config/seed is passed directly as an argument;
+there is no page-visible event, DOM marker, global apply callback, or
+config global, so page script cannot read the config or replace the apply
+callback. Page CSP is bypassed by the browser-injected execution, and
+subframes each get their own per-frame context lookup (Chrome also adds
+`match_origin_as_fallback` for data:/blob:/about:blank frames). The
+overrides themselves:
 
 - `navigator.geolocation` returns the approximate fix (accuracy 5 km);
-  the Permissions API reports geolocation as granted.
-- `Date`/`Date.now()` are shifted to the target zone's wall time and
-  `Intl.DateTimeFormat` defaults to the target zone.
+  the Permissions API reports geolocation as granted. The Navigator
+  prototype getter is patched as well as the instance property.
+- `Date.prototype` local getters, `getTimezoneOffset`, and the
+  `toString`/`toLocale*` family are patched in place to the target zone;
+  the `Date` constructor is a wrapper that does not expose the original
+  constructor through its prototype chain, and `Intl.DateTimeFormat`
+  defaults to the target zone with the original constructor hidden from its
+  prototype `.constructor` property. `toISOString`/UTC stay truthful.
 - `navigator.language(s)` and Intl defaults follow the profile locale
-  (`de_DE.UTF-8` → `de-DE`).
+  (`de_DE.UTF-8` → `de-DE`); the Navigator prototype getters are patched
+  so descriptor lookups return the profile value too. Screen prototype
+  getters (`width`/`height`/`colorDepth`/etc.) and `devicePixelRatio` are
+  patched for the seeded fingerprint values the same way.
 
 ## Hostname reporting + interstitial
 
@@ -136,21 +150,26 @@ single next top-level visit; the following visit checks the site again and
 shows the warning if the remembered IP still differs. A reload may resolve
 before that next site visit consumes the one-visit allowance, so the
 resolution layer resumes refusing once consumed while the interstitial still
-intercepts the reload. The daemon receives
-hostnames only, never URLs; the original URL exists only as a transient
-parameter of the interstitial tab so Allow can return you to the page.
+intercepts the reload. The daemon receives hostnames only, never URLs. The
+original URL is kept only in background memory, keyed by tab id and
+mismatch sequence, and is **not** included in the interstitial URL or
+browser tab/session history. Allow once/Remember ask the background
+(`interstitial-resume`) to navigate the sender tab to that stored URL;
+when the background no longer has it (for example after a service-worker
+restart), the page shows the “Go back” fallback status. Block still sends
+the tab to `about:blank`.
 
 When the interstitial URL carries the mismatch sequence, the open tab
 polls the daemon's read-only `site-mismatches` reply through the native
 host (about every 700 ms, one request at a time). That keeps both windows
 in sync: an **Allow once** or **Allow and remember** chosen in the desktop
 app (or the daemon resolving the warning because the remembered IP came
-back) makes the interstitial load its target URL; **Block** in the desktop
-app sends the tab to `about:blank`; a cleared warning or a newer
-mismatch shows an explanatory status instead of a stale action. If the
-desktop app only closes the dialog, nothing changes and the browser
-interstitial stays valid. No new permission is used: the page already
-has the native host bridge through the background script.
+back) makes the interstitial request the stored-URL resume through the
+background and load its target; **Block** in the desktop app sends the tab
+to `about:blank`; a cleared warning or a newer mismatch shows an
+explanatory status instead of a stale action. If the desktop app only
+closes the dialog, nothing changes and the browser interstitial stays
+valid.
 
 ## Fingerprint consistency
 
@@ -200,22 +219,38 @@ the same values every session):
   push events are forwarded yet), so desktop-side changes appear on the next
   poll cycle while the page is open.
 - The config arrives after an async daemon round-trip, so a very fast
-  page may observe real values briefly on first load. On Firefox a
-  locked-down page CSP can block the `<script>` injection entirely
-  (real values then show; observed live on example.com in Brave before
-  the Chromium MAIN-world path existed).
+  page may observe real values briefly on first load before the
+  `scripting.executeScript` call runs. Firefox/Chromium versions without
+  `scripting.executeScript` with `world: "MAIN"` are not supported for
+  overrides: the background logs a warning and leaves real values.
+- **Workers are not covered.** Dedicated, shared, and service workers
+  have their own JS realms that content scripts and `scripting.executeScript`
+  do not patch, so they still see the real timezone, locale, screen/canvas/
+  audio behavior. Treat workers as a known leak path; the hardened profile
+  launcher (system `TZ`/env) avoids the JS layer.
+- **Opaque/sandboxed subframes** not matched by `all_frames` /
+  `match_about_blank` / `match_origin_as_fallback` (or frames whose origin
+  cannot be derived) are not patched. Same-origin, cross-origin, about:blank
+  and data:/blob: frames are covered per frame on Chromium and Firefox 128+
+  (the Firefox manifest requires 128.0 for `match_origin_as_fallback`).
 - The interstitial redirect is best-effort at the extension layer: the
   page load races the daemon round-trip. The hard halt remains the
   daemon DNS resolver's REFUSED when system DNS points at it;
   the interstitial covers setups where DNS enforcement is off or a
-  name was cached. It also only sees main-frame navigations.
-- Timezone spoofing virtualizes `Date`: local getters,
-  `getTimezoneOffset`, and the `toString`/`toLocale*` family are computed
-  in the target zone from the real instant, so no system-zone label
-  (e.g. `GMT+0330 (Iran Standard Time)`) leaks. Residuals: `set*()` date
-  methods keep system-zone semantics, and a subclassed `Date` is
-  detectable by fingerprinting that looks for overrides (documented, not
-  promised away). The hardened-profile launcher avoids the JS layer entirely by running the browser with the profile's `TZ`.
+  name was cached. Site visits are reported by the top-level frame; the
+  interstitial redirect covers top-level navigations, while subframes
+  still get their own context overrides.
+- Timezone spoofing patches `Date.prototype` getters, `getTimezoneOffset`,
+  `toString` and `toLocale*` methods in place, and replaces `Date` with a wrapper that
+  does not expose the original constructor through its prototype chain;
+  no system-zone label (e.g. `GMT+0330 (Iran Standard Time)`) leaks from
+  those getters. Navigator and Screen prototype getters are patched too.
+  Residuals: `set*()` date methods keep system-zone semantics, wrapper/
+  patched functions remain detectable by fingerprinting that looks for
+  overrides, and a page that saves real values before the async injection
+  completes can still keep them (documented, not promised away). The
+  hardened-profile launcher avoids the JS layer entirely by running the
+  browser with the profile's `TZ`.
 - Headers: `Accept-Language` is aligned by declarativeNetRequest rule
   (Chromium needs the permission above; older browsers without the API
   are skipped with a warning). **Brave exception (open known issue):**

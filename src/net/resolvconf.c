@@ -234,6 +234,36 @@ static void sweep_stale_temps(int dir_fd)
     (void)closedir(dir);
 }
 
+/* Sets just the requested mode/owner on an open file while staying valid
+ * under the daemon's reduced capability set (CAP_CHOWN but no CAP_FOWNER):
+ * chmod while the file is still owned by root, then chown it back to the
+ * recorded owner. The reverse order needs CAP_FOWNER after ownership moves
+ * away from root. */
+static int set_regular_owner_mode(int fd, mode_t mode, uid_t uid, gid_t gid)
+{
+    struct stat st;
+    int mode_ok, owner_ok;
+
+    if (fstat(fd, &st) != 0)
+        return 0;
+    mode_ok = (st.st_mode & 07777) == (mode & 07777);
+    owner_ok = st.st_uid == uid && st.st_gid == gid;
+    if (mode_ok && owner_ok)
+        return 1;
+    if (!owner_ok && uid == geteuid() && st.st_uid != geteuid()) {
+        /* Taking ownership of a non-root-owned file: chown first so the
+         * daemon owns it for the following chmod. */
+        if (fchown(fd, uid, gid) != 0)
+            return 0;
+        return mode_ok || fchmod(fd, mode) == 0;
+    }
+    if (!mode_ok && fchmod(fd, mode) != 0)
+        return 0;
+    if (!owner_ok && fchown(fd, uid, gid) != 0)
+        return 0;
+    return 1;
+}
+
 /* Writes through an already-open regular fd and syncs the directory. Checking
  * fstat on that same fd closes the check-then-open/hardlink race. */
 static mw_err write_regular_fd(int dir_fd, int fd, const void *data, size_t len,
@@ -265,13 +295,32 @@ static mw_err write_regular_fd(int dir_fd, int fd, const void *data, size_t len,
             break;
         off += (size_t)n;
     }
-    ok = off == len && fchown(fd, (uid_t)uid, (gid_t)gid) == 0 &&
-         fchmod(fd, (mode_t)(mode & 07777)) == 0 && fsync(fd) == 0;
+    ok = off == len &&
+         set_regular_owner_mode(fd, (mode_t)(mode & 07777), (uid_t)uid,
+                                (gid_t)gid) &&
+         fsync(fd) == 0;
     if (close(fd) != 0)
         ok = 0;
     if (!ok)
         return MW_ERR_IO;
     return fsync_dir(dir_fd);
+}
+
+static mw_err write_temp_regular_at(int dir_fd, const char *name,
+                                    const void *data, size_t len,
+                                    unsigned mode, unsigned uid,
+                                    unsigned gid);
+
+/* A regular file owned by another user may be unwritable by the root daemon
+ * once CAP_DAC_OVERRIDE is dropped. Replacing that entry via rename is the
+ * only way to update it without broadening the capability set; bind mounts
+ * reject the rename and still fail closed. */
+static int foreign_regular_at(int dir_fd, const char *name)
+{
+    struct stat st;
+
+    return fstatat(dir_fd, name, &st, AT_SYMLINK_NOFOLLOW) == 0 &&
+           S_ISREG(st.st_mode) && st.st_uid != geteuid();
 }
 
 /* Writes a regular file in place under dir_fd. O_NOFOLLOW rejects a swapped
@@ -284,8 +333,12 @@ static mw_err write_regular_at(int dir_fd, const char *name, const void *data,
                     O_WRONLY | O_CREAT | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK,
                     0600);
 
-    if (fd < 0)
+    if (fd < 0) {
+        if (errno == EACCES && foreign_regular_at(dir_fd, name))
+            return write_temp_regular_at(dir_fd, name, data, len, mode, uid,
+                                         gid);
         return errno == ELOOP || errno == EISDIR ? MW_ERR_INVALID : MW_ERR_IO;
+    }
     return write_regular_fd(dir_fd, fd, data, len, mode, uid, gid);
 }
 
@@ -332,8 +385,10 @@ static mw_err write_temp_regular_at(int dir_fd, const char *name,
                 break;
             off += (size_t)n;
         }
-        ok = off == len && fchown(fd, (uid_t)uid, (gid_t)gid) == 0 &&
-             fchmod(fd, (mode_t)(mode & 07777)) == 0 && fsync(fd) == 0;
+        ok = off == len &&
+             set_regular_owner_mode(fd, (mode_t)(mode & 07777), (uid_t)uid,
+                                    (gid_t)gid) &&
+             fsync(fd) == 0;
         if (close(fd) != 0)
             ok = 0;
         if (!ok) {
@@ -693,7 +748,8 @@ static mw_err write_marker_fd(int dir_fd, const char *name, const char *data,
     if (fd >= 0)
         return write_regular_fd(dir_fd, fd, data, len, 0644,
                                 (unsigned)geteuid(), (unsigned)getegid());
-    if (errno == ENOENT || errno == ELOOP)
+    if (errno == ENOENT || errno == ELOOP ||
+        (errno == EACCES && foreign_regular_at(dir_fd, name)))
         return write_temp_regular_at(dir_fd, name, data, len, 0644,
                                      (unsigned)geteuid(), (unsigned)getegid());
     return errno == EISDIR ? MW_ERR_INVALID : MW_ERR_IO;

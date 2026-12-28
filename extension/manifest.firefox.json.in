@@ -19,16 +19,23 @@
       "128": "icons/icon128.png"
     }
   },
-  "permissions": ["privacy", "nativeMessaging", "declarativeNetRequest"],
+  "permissions": ["privacy", "nativeMessaging", "scripting", "declarativeNetRequest"],
   "host_permissions": ["<all_urls>"],
-  "background": { "scripts": ["background.js"], "persistent": false },
+  "background": { "scripts": ["overrides.js", "background.js"], "persistent": false },
   "content_scripts": [
-    { "matches": ["<all_urls>"], "js": ["content.js"], "run_at": "document_start" }
-  ],
-  "web_accessible_resources": [
-    { "resources": ["overrides.js"], "matches": ["<all_urls>"] }
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content.js"],
+      "run_at": "document_start",
+      "all_frames": true,
+      "match_about_blank": true,
+      "match_origin_as_fallback": true
+    }
   ],
   "browser_specific_settings": {
-    "gecko": { "id": "@MW_FIREFOX_EXTENSION_ID@" }
+    "gecko": {
+      "id": "@MW_FIREFOX_EXTENSION_ID@",
+      "strict_min_version": "128.0"
+    }
   }
 }

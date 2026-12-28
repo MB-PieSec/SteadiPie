@@ -174,7 +174,11 @@ def main():
                         capture_output=True, text=True)
                     check(seven.returncode == 0,
                           "7z could not unpack setup .exe")
-                    packed = ex / "$PLUGINSDIR" / "package"
+                    scripts = list(ex.rglob("install.ps1"))
+                    check(len(scripts) == 1,
+                          "setup .exe payload install.ps1 not found")
+                    packed = (scripts[0].parent if len(scripts) == 1
+                              else ex)
                     expected = f"{name}-{version}-windows-x64"
                     with zipfile.ZipFile(zip_path) as zf:
                         zipped = sorted(

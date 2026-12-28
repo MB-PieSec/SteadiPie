@@ -9,6 +9,7 @@
 #include <mw/ipc.h>
 #include <mw/json.h>
 #include <mw/nft_rules.h>
+#include <mw/resolved.h>
 #include <mw/resolvconf.h>
 #include <mw/tz.h>
 #include <errno.h>
@@ -350,18 +351,59 @@ static int fw_cmd(int argc, char **argv)
     return 2;
 }
 
+/* Restores any saved systemd-resolved per-link DNS lists. Returns 1 when a
+ * state file was reverted, 0 when none existed, -1 on an error. */
+static int dns_restore_resolved(void)
+{
+    char dir[128];
+    struct stat st;
+    mw_resolved *r = NULL;
+    mw_err rc;
+    size_t count;
+    int dfd, n;
+
+    n = snprintf(dir, sizeof dir, "/run/%s", MW_PRODUCT_SLUG);
+    if (n < 0 || (size_t)n >= sizeof dir)
+        return -1;
+    dfd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+    if (dfd < 0)
+        return errno == ENOENT ? 0 : -1;
+    if (fstat(dfd, &st) != 0 || !S_ISDIR(st.st_mode) ||
+        (st.st_uid != 0 && st.st_uid != geteuid()) ||
+        (st.st_mode & 0022) != 0) {
+        (void)close(dfd);
+        return -1;
+    }
+    rc = mw_resolved_open("127.0.0.1", &r);
+    if (rc == MW_OK)
+        rc = mw_resolved_bind_state(r, dfd);
+    (void)close(dfd);
+    if (rc != MW_OK) {
+        mw_resolved_close(r);
+        return -1;
+    }
+    count = mw_resolved_link_count(r);
+    if (count > 0 && mw_resolved_revert(r) != MW_OK) {
+        mw_resolved_close(r);
+        return -1;
+    }
+    mw_resolved_close(r);
+    return count > 0 ? 1 : 0;
+}
+
 /* Emergency local path: never talks to the daemon, so it works when the
  * daemon is dead or was never started. */
 /* Undoes a DNS takeover without the daemon: restores the resolv.conf backup
  * a crash left behind and, for the default invocation, also the product
- * NetworkManager drop-in/marker, or is a no-op when there is none. The
- * fallback when the daemon cannot start again or before package removal. */
+ * NetworkManager drop-in/marker and any saved systemd-resolved per-link DNS,
+ * or is a no-op when there is none. The fallback when the daemon cannot start
+ * again or before package removal. */
 static int dns_restore_cmd(int argc, char **argv)
 {
     int explicit_path = argc == 1;
     const char *path = explicit_path ? argv[0] : MW_RC_DEFAULT_PATH;
     mw_err err;
-    int recovered = 0, nm_recovered = 0;
+    int recovered = 0, nm_recovered = 0, resolved_recovered = 0;
     int lock_fd = -1;
 
     if (argc == 1 && (strcmp(argv[0], "-h") == 0 ||
@@ -389,6 +431,13 @@ static int dns_restore_cmd(int argc, char **argv)
         return 1;
     }
     if (!explicit_path) {
+        resolved_recovered = dns_restore_resolved();
+        if (resolved_recovered < 0) {
+            mw_rc_lock_release(lock_fd);
+            fprintf(stderr, "%sctl: cannot restore systemd-resolved "
+                    "per-link DNS\n", MW_PRODUCT_SLUG);
+            return 1;
+        }
         err = mw_nm_recover_locked(NULL, &nm_recovered);
         if (err != MW_OK) {
             mw_rc_lock_release(lock_fd);
@@ -402,6 +451,8 @@ static int dns_restore_cmd(int argc, char **argv)
         printf("%s restored\n", path);
     else
         printf("%s unchanged (no takeover backup)\n", path);
+    if (resolved_recovered > 0)
+        printf("systemd-resolved per-link DNS restored\n");
     if (nm_recovered)
         printf("NetworkManager DNS drop-in restored\n");
     return 0;

@@ -216,6 +216,14 @@ def first_paragraph(body):
     return re.sub(r"\s+", " ", text).strip()
 
 
+PLACEHOLDER_RE = re.compile(r"@[A-Z][A-Z0-9_]+@")
+
+
+def substitute_placeholders(text, fields):
+    return PLACEHOLDER_RE.sub(
+        lambda match: fields.get(match.group(0), match.group(0)), text)
+
+
 def build_docs(out, product, version, license_id, replacements, doc_ver):
     template = (ROOT / "site" / "docs_page.html.in").read_text()
     docs_out = out / "docs"
@@ -249,9 +257,7 @@ def build_docs(out, product, version, license_id, replacements, doc_ver):
             "@DOC_PAGER@": pager_html(index, doc_ver),
             "@DOC_CONTENT@": body,
         }
-        page = template
-        for key, value in fields.items():
-            page = page.replace(key, value)
+        page = substitute_placeholders(template, fields)
         page = page.replace('href="index.html"', f'href="index.html?v={doc_ver}"')
         page = page.replace(
             'href="../styles.css"',
@@ -262,7 +268,7 @@ def build_docs(out, product, version, license_id, replacements, doc_ver):
         page = page.replace(
             'src="../site.js"',
             f'src="../site.js?v={asset_version(ROOT / "site" / "site.js")}"')
-        leftover = re.search(r"@[A-Z][A-Z0-9_]+@", page)
+        leftover = PLACEHOLDER_RE.search(page)
         if leftover:
             raise SystemExit(f"build_site: unresolved docs placeholder {leftover.group(0)} in {rel_path}")
         (docs_out / f"{slug}.html").write_text(page)
@@ -305,10 +311,9 @@ def main():
     }
 
     doc_ver = docs_version()
-    html_text = (ROOT / "site" / "index.html.in").read_text()
-    for key, value in replacements.items():
-        html_text = html_text.replace(key, value)
-    leftover = re.search(r"@[A-Z][A-Z0-9_]+@", html_text)
+    html_text = substitute_placeholders(
+        (ROOT / "site" / "index.html.in").read_text(), replacements)
+    leftover = PLACEHOLDER_RE.search(html_text)
     if leftover:
         raise SystemExit(f"build_site: unresolved placeholder {leftover.group(0)}")
     html_text = html_text.replace(
@@ -324,7 +329,7 @@ def main():
     (out / "index.html").write_text(html_text)
 
     logo = (ROOT / "packaging" / "desktop" / "logo-mark-light.svg.in").read_text()
-    logo = logo.replace("@MW_PRODUCT_NAME@", product)
+    logo = substitute_placeholders(logo, {"@MW_PRODUCT_NAME@": product})
     assets = out / "assets"
     assets.mkdir(exist_ok=True)
     (assets / "logo-mark.svg").write_text(logo)

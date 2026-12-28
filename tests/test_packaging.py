@@ -8,6 +8,7 @@ Exits nonzero with FAIL lines when a check does not hold.
 """
 import base64
 import hashlib
+import importlib.util
 import json
 import os
 import pathlib
@@ -99,6 +100,7 @@ def main():
     # BUG-074/D7: sandbox + directory provisioning and watchdog/restart policy.
     for line in ("StateDirectory=steadipie", "StateDirectoryMode=0700",
                  "RuntimeDirectory=steadipie", "RuntimeDirectoryMode=0755",
+                 "RuntimeDirectoryPreserve=restart",
                  "ConfigurationDirectory=steadipie",
                  "ConfigurationDirectoryMode=0755",
                  "ProtectSystem=yes", "ProtectHome=yes", "PrivateTmp=yes",
@@ -107,6 +109,15 @@ def main():
               f"unit must declare {line}")
     check(re.search(r"^ProtectControlGroups=yes$", unit, re.M) is None,
           "unit must not set ProtectControlGroups=yes (cgroup tree)")
+    after_line = re.search(r"^After=(.*)$", unit, re.M)
+    wants_line = re.search(r"^Wants=(.*)$", unit, re.M)
+    after_units = after_line.group(1).split() if after_line else []
+    wants_units = wants_line.group(1).split() if wants_line else []
+    check("dbus.socket" in after_units and "dbus.socket" in wants_units and
+          "network-pre.target" in wants_units and
+          "local-fs.target" in after_units,
+          "unit must wait for dbus.socket before early-boot timezone restore "
+          "while still ordering before network-pre.target")
     check(re.search(r"^Restart=on-failure$", unit, re.M) is not None,
           "unit must declare Restart=on-failure")
     check(re.search(r"^WatchdogSec=[0-9]+$", unit, re.M) is not None,
@@ -738,6 +749,10 @@ def main():
     check("POSITION_INDEPENDENT_CODE ON" in cmake_text,
           "CUI static library must be position-independent for PIE links "
           "on Fedora/Arch toolchains")
+    check(re.search(
+        r"FetchContent_Declare\(cui\b.*?\bGIT_TAG\s+[0-9a-f]{40}\b",
+        cmake_text, re.S) is not None,
+        "CUI FetchContent must pin an immutable full commit SHA")
     toolchain_text = (repo / "cmake" /
                       "mingw-w64-x86_64.toolchain.cmake").read_text()
     check(cmake_text.count("_WIN32_WINNT=0x0A00") >= 2 and
@@ -789,9 +804,78 @@ def main():
     fetch_script = repo / "scripts" / "fetch_windows_cross_deps.py"
     fetch_text = fetch_script.read_text() if fetch_script.is_file() else ""
     check(fetch_script.is_file() and os.access(fetch_script, os.X_OK) and
-          "mingw64.db.tar.zst" in fetch_text and "SHA256SUM" in fetch_text and
+          "PACKAGES" in fetch_text and "SHA256_RE" in fetch_text and
           "zstd" in fetch_text,
-          "scripts/fetch_windows_cross_deps.py must fetch/verify MSYS2 packages")
+          "scripts/fetch_windows_cross_deps.py must fetch pinned MSYS2 packages")
+    if fetch_script.is_file():
+        spec = importlib.util.spec_from_file_location(
+            "fetch_windows_cross_deps", fetch_script)
+        fetch_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(fetch_mod)
+        packages = fetch_mod.PACKAGES
+        check(len(packages) >= 4 and all(
+            isinstance(name, str) and isinstance(digest, str) and
+            re.fullmatch(r"[0-9a-f]{64}", digest) and
+            fetch_mod.package_filename_ok(name)
+            for name, digest in packages.items()),
+            "fetch_windows_cross_deps.py must pin filenames and SHA-256 for every package")
+        bad_names = (
+            "../mingw-w64-x86_64-curl-8.24.0-1-any.pkg.tar.zst",
+            "/tmp/mingw-w64-x86_64-curl-8.24.0-1-any.pkg.tar.zst",
+            "sub/mingw-w64-x86_64-curl-8.24.0-1-any.pkg.tar.zst",
+            "mingw-w64-x86_64-curl-8.24.0-1-any.pkg.tar.zst/../x",
+            "packages/mingw-w64-x86_64-curl-8.24.0-1-any.pkg.tar.zst",
+        )
+        check(all(not fetch_mod.package_filename_ok(name) for name in bad_names),
+              "fetch_windows_cross_deps.py must reject non-basename package paths")
+        with tempfile.TemporaryDirectory() as td:
+            bad_parent = pathlib.Path(td) / "msys2"
+            bad_parent.mkdir()
+            bad_parent.chmod(0o777)
+            run = subprocess.run(
+                [sys.executable, str(fetch_script), "--prefix",
+                 str(bad_parent / "mingw64")],
+                capture_output=True, text=True)
+            check(run.returncode != 0 and
+                  "group/world-writable" in run.stderr,
+                  "fetch_windows_cross_deps.py must reject group/world-writable prefix parent")
+            link_parent = pathlib.Path(td) / "link"
+            link_parent.symlink_to(bad_parent)
+            run = subprocess.run(
+                [sys.executable, str(fetch_script), "--prefix",
+                 str(link_parent / "mingw64")],
+                capture_output=True, text=True)
+            check(run.returncode != 0 and "symlink" in run.stderr,
+                  "fetch_windows_cross_deps.py must reject a symlink prefix parent")
+    for wf_path in sorted((repo / ".github" / "workflows").glob("*.yml")):
+        wf_text = wf_path.read_text()
+        for use in re.findall(r"uses:\s+([^\s#]+)", wf_text):
+            check(re.fullmatch(r"[^@]+@[0-9a-f]{40}", use) is not None,
+                  f"{wf_path.name}: action ref must be pinned to a full commit SHA: {use}")
+        check(re.search(r"^permissions:", wf_text, re.M) is None,
+              f"{wf_path.name}: permissions must be scoped per job, not workflow-wide")
+        check(re.search(r"persist-credentials:\s*true", wf_text) is None,
+              f"{wf_path.name}: checkout must not persist credentials")
+    linux_packages_text = (repo / ".github" / "workflows" /
+                           "linux-packages.yml").read_text()
+    linux_builds, linux_publish = linux_packages_text.split("  publish:\n", 1)
+    check("contents: write" not in linux_builds and
+          "contents: write" in linux_publish and
+          "contents: read" in linux_builds,
+          "linux-packages.yml must grant contents:write only to publish")
+    pages_workflow_text = (repo / ".github" / "workflows" / "pages.yml").read_text()
+    pages_build, pages_deploy = pages_workflow_text.split("  deploy:\n", 1)
+    check("pages: write" not in pages_build and
+          "id-token: write" not in pages_build and
+          "pages: write" in pages_deploy and
+          "id-token: write" in pages_deploy,
+          "pages.yml must grant pages/id-token write only to deploy")
+    for cmd_name, ps_name in (("install.cmd.in", "install.ps1"),
+                              ("uninstall.cmd.in", "uninstall.ps1")):
+        cmd_text = (repo / "packaging" / "windows" / cmd_name).read_text()
+        check('"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"'
+              in cmd_text and ps_name in cmd_text,
+              f"{cmd_name} must invoke PowerShell by absolute System32 path")
     tests_cmake = (repo / "tests" / "CMakeLists.txt").read_text()
     check("MW_FORTIFY_SOURCE_FLAG" in cmake_text and
           "MW_FORTIFY_SOURCE_FLAG" in tests_cmake and
@@ -860,8 +944,8 @@ def main():
           "Recommends on CMake < 4.1")
 
     default_rpm_requires = ", ".join(sorted((
-        "gawk", "libcurl", "openssl-libs", "libsodium", "libmaxminddb",
-        "libX11", "nftables", "systemd")))
+        "coreutils", "gawk", "libcurl", "openssl-libs", "libsodium",
+        "libmaxminddb", "libX11", "nftables", "systemd")))
     default_rpm_recommends = (
         "ca-certificates, logrotate, (systemd-resolved or NetworkManager), "
         "polkit")
@@ -882,8 +966,9 @@ def main():
           f"MW_RPM_PACKAGE_RECOMMENDS ({configured_recommends!r}, got "
           f"{rpm_recommends!r})")
     if configured_requires == default_rpm_requires:
-        for req in ("gawk", "libcurl", "openssl-libs", "libsodium",
-                    "libmaxminddb", "libX11", "nftables", "systemd"):
+        for req in ("coreutils", "gawk", "libcurl", "openssl-libs",
+                    "libsodium", "libmaxminddb", "libX11", "nftables",
+                    "systemd"):
             check(re.search(rf'(^|,\s*){re.escape(req)}(\s*,|$)',
                             rpm_requires) is not None,
                   f"CPACK_RPM_PACKAGE_REQUIRES must include {req}")

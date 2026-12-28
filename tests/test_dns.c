@@ -856,6 +856,175 @@ int main(void)
                         "match") == 0);
     }
 
+    /* Async worker path: mw_dns_handle queues upstream work and returns
+     * without blocking; completion wakes the event fd and mw_dns_async_poll
+     * sends the reply from the caller thread. */
+    {
+        mw_dns *adns = NULL;
+        int aclient;
+        unsigned aport = 0;
+        char aspec[64];
+        unsigned char aq[512], areply[512];
+        struct sockaddr_in ato;
+        struct pollfd apfd;
+        size_t aqlen;
+        pid_t apid;
+        ssize_t an;
+
+        aclient = open_udp(&aport);
+        MW_CHECK(aclient >= 0);
+        (void)snprintf(aspec, sizeof aspec, "127.0.0.1:%u", up_port);
+        MW_CHECK(mw_dns_open("127.0.0.1:0", aspec, &adns) == MW_OK);
+        if (adns) {
+            MW_CHECK(mw_dns_enable_async(adns) == MW_OK);
+            MW_CHECK(mw_dns_event_fd(adns) >= 0);
+            memset(&ato, 0, sizeof ato);
+            ato.sin_family = AF_INET;
+            ato.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            ato.sin_port = htons((uint16_t)mw_dns_port(adns));
+            aqlen = make_query(aq, 0xbeef);
+            MW_CHECK(sendto(aclient, aq, aqlen, 0,
+                            (struct sockaddr *)&ato, sizeof ato) ==
+                     (ssize_t)aqlen);
+            apid = fake_upstream(up, 0);
+            MW_CHECK(mw_dns_handle(adns) == MW_OK);
+            apfd.fd = mw_dns_event_fd(adns);
+            apfd.events = POLLIN;
+            apfd.revents = 0;
+            MW_CHECK(poll(&apfd, 1, 3000) == 1);
+            MW_CHECK(mw_dns_async_poll(adns) == MW_OK);
+            an = recv(aclient, areply, sizeof areply, MSG_DONTWAIT);
+            MW_CHECK(an == (ssize_t)aqlen);
+            if (an == (ssize_t)aqlen)
+                MW_CHECK((areply[2] & 0x80) != 0);
+            MW_CHECK(wait_ok(apid));
+            mw_dns_close(adns);
+        }
+        close(aclient);
+    }
+
+    /* Async site recording: a successful lookup reports the IP captured at
+     * queue time; a failed upstream reply does not record a visit. */
+    {
+        mw_dns *sdns = NULL;
+        mw_history shist;
+        site_log alog;
+        char spath[256];
+        int sclient;
+        unsigned sport = 0;
+        char sspec[64];
+        unsigned char sq[512], sreply[512];
+        struct sockaddr_in sto;
+        struct pollfd spfd;
+        size_t sqlen;
+        pid_t spid;
+        ssize_t sn;
+
+        memset(&alog, 0, sizeof alog);
+        (void)snprintf(spath, sizeof spath, "%s/test_dns_async_hist-%ld.bin",
+                       MW_TEST_TMP_DIR, (long)getpid());
+        (void)unlink(spath);
+        MW_CHECK(mw_history_open(&shist, spath) == MW_OK);
+        MW_CHECK(mw_history_create(&shist, "test passphrase") == MW_OK);
+        sclient = open_udp(&sport);
+        MW_CHECK(sclient >= 0);
+        (void)snprintf(sspec, sizeof sspec, "127.0.0.1:%u", up_port);
+        MW_CHECK(mw_dns_open("127.0.0.1:0", sspec, &sdns) == MW_OK);
+        if (sdns) {
+            MW_CHECK(mw_dns_enable_async(sdns) == MW_OK);
+            MW_CHECK(mw_dns_set_history(sdns, &shist, note_site, &alog) ==
+                     MW_OK);
+            MW_CHECK(mw_dns_set_rules(sdns, NULL, NULL, "203.0.113.9", "") ==
+                     MW_OK);
+            memset(&sto, 0, sizeof sto);
+            sto.sin_family = AF_INET;
+            sto.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            sto.sin_port = htons((uint16_t)mw_dns_port(sdns));
+            spfd.fd = mw_dns_event_fd(sdns);
+            spfd.events = POLLIN;
+            spfd.revents = 0;
+
+            sqlen = make_named_query(sq, 0x9001, "async-ok.test");
+            MW_CHECK(sendto(sclient, sq, sqlen, 0,
+                            (struct sockaddr *)&sto, sizeof sto) ==
+                     (ssize_t)sqlen);
+            spid = fake_upstream(up, 0);
+            MW_CHECK(mw_dns_handle(sdns) == MW_OK);
+            MW_CHECK(poll(&spfd, 1, 3000) == 1);
+            /* Identity changes while the upstream reply is in flight: the
+             * callback must still use the IP captured with the query. */
+            MW_CHECK(mw_dns_set_rules(sdns, NULL, NULL, "198.51.100.2", "") ==
+                     MW_OK);
+            MW_CHECK(mw_dns_async_poll(sdns) == MW_OK);
+            sn = recv(sclient, sreply, sizeof sreply, MSG_DONTWAIT);
+            MW_CHECK(sn == (ssize_t)sqlen);
+            MW_CHECK(alog.visits == 1 && alog.mismatches == 0);
+            MW_CHECK(strcmp(alog.site, "async-ok.test") == 0);
+            MW_CHECK(strcmp(alog.now_ip, "203.0.113.9") == 0);
+            MW_CHECK(wait_ok(spid));
+
+            /* Malformed upstream reply: no visit recorded for the failed
+             * lookup even though the query named a new site. */
+            memset(&alog, 0, sizeof alog);
+            sqlen = make_named_query(sq, 0x9002, "async-fail.test");
+            MW_CHECK(sendto(sclient, sq, sqlen, 0,
+                            (struct sockaddr *)&sto, sizeof sto) ==
+                     (ssize_t)sqlen);
+            spid = fake_upstream(up, 3);
+            MW_CHECK(mw_dns_handle(sdns) == MW_OK);
+            MW_CHECK(poll(&spfd, 1, 3000) == 1);
+            MW_CHECK(mw_dns_async_poll(sdns) == MW_ERR_PARSE);
+            sn = recv(sclient, sreply, sizeof sreply, MSG_DONTWAIT);
+            MW_CHECK(sn < 0 && (errno == EAGAIN || errno == EWOULDBLOCK));
+            MW_CHECK(alog.visits == 0 && alog.mismatches == 0);
+            MW_CHECK(wait_ok(spid));
+            mw_dns_close(sdns);
+            sdns = NULL;
+        }
+        close(sclient);
+        (void)unlink(spath);
+    }
+
+    /* Async queue bound and shutdown: a burst against a silent upstream must
+     * not leave hundreds of abandoned jobs to drain on close. */
+    {
+        mw_dns *qdns = NULL;
+        int qclient;
+        unsigned qport = 0;
+        char qspec[64];
+        unsigned char qq[512];
+        struct sockaddr_in qto;
+        unsigned long long start, elapsed;
+        size_t qlen;
+        int qi;
+
+        qclient = open_udp(&qport);
+        MW_CHECK(qclient >= 0);
+        (void)snprintf(qspec, sizeof qspec, "127.0.0.1:%u", up_port);
+        MW_CHECK(mw_dns_open("127.0.0.1:0", qspec, &qdns) == MW_OK);
+        if (qdns) {
+            MW_CHECK(mw_dns_enable_async(qdns) == MW_OK);
+            memset(&qto, 0, sizeof qto);
+            qto.sin_family = AF_INET;
+            qto.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            qto.sin_port = htons((uint16_t)mw_dns_port(qdns));
+            qlen = make_query(qq, 0x9100);
+            for (qi = 0; qi < 400; qi++) {
+                qq[0] = (unsigned char)(0x91 + (qi >> 8));
+                qq[1] = (unsigned char)qi;
+                MW_CHECK(sendto(qclient, qq, qlen, 0,
+                                (struct sockaddr *)&qto, sizeof qto) ==
+                         (ssize_t)qlen);
+                MW_CHECK(mw_dns_handle(qdns) == MW_OK);
+            }
+            start = mono_ms();
+            mw_dns_close(qdns);
+            elapsed = mono_ms() - start;
+            MW_CHECK(elapsed < 4000);
+        }
+        close(qclient);
+    }
+
     mw_dns_close(dns);
     close(up);
     close(client);

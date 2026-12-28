@@ -324,7 +324,7 @@ mw_err mw_win_open_verified_dir(const char *path, HANDLE *out)
     return MW_OK;
 }
 
-static mw_err build_private_acl(PACL *acl_out, int inherit)
+static mw_err build_private_acl(PACL *acl_out, int inherit, int include_user)
 {
     PSID user = NULL;
     BYTE sys_buf[SECURITY_MAX_SID_SIZE];
@@ -335,10 +335,10 @@ static mw_err build_private_acl(PACL *acl_out, int inherit)
     PACL acl = NULL;
     DWORD rc;
     mw_err err = MW_OK;
-    int i;
+    size_t count = include_user ? 3 : 2;
 
     *acl_out = NULL;
-    if (current_user_sid_alloc(&user) != MW_OK)
+    if (include_user && current_user_sid_alloc(&user) != MW_OK)
         return MW_ERR_IO;
     if (!CreateWellKnownSid(WinLocalSystemSid, NULL, (PSID)sys_buf,
                             &sys_len) ||
@@ -348,16 +348,19 @@ static mw_err build_private_acl(PACL *acl_out, int inherit)
         return MW_ERR_IO;
     }
     memset(ea, 0, sizeof ea);
-    BuildTrusteeWithSidW(&ea[0].Trustee, user);
-    BuildTrusteeWithSidW(&ea[1].Trustee, (PSID)sys_buf);
-    BuildTrusteeWithSidW(&ea[2].Trustee, (PSID)adm_buf);
-    for (i = 0; i < 3; i++) {
+    BuildTrusteeWithSidW(&ea[0].Trustee, include_user ? user
+                                                      : (PSID)sys_buf);
+    BuildTrusteeWithSidW(&ea[1].Trustee,
+                         include_user ? (PSID)sys_buf : (PSID)adm_buf);
+    if (include_user)
+        BuildTrusteeWithSidW(&ea[2].Trustee, (PSID)adm_buf);
+    for (size_t i = 0; i < count; i++) {
         ea[i].grfAccessPermissions = GENERIC_ALL;
         ea[i].grfAccessMode = SET_ACCESS;
         ea[i].grfInheritance = inherit ? SUB_CONTAINERS_AND_OBJECTS_INHERIT
                                        : NO_INHERITANCE;
     }
-    rc = SetEntriesInAclW(3, ea, NULL, &acl);
+    rc = SetEntriesInAclW((ULONG)count, ea, NULL, &acl);
     if (rc != ERROR_SUCCESS)
         err = MW_ERR_IO;
     free(user);
@@ -375,13 +378,42 @@ mw_err mw_win_set_private_dacl(HANDLE h, int inherit)
 
     if (!h || h == INVALID_HANDLE_VALUE)
         return MW_ERR_INVALID;
-    err = build_private_acl(&acl, inherit);
+    err = build_private_acl(&acl, inherit, 1);
     if (err != MW_OK)
         return err;
     rc = SetSecurityInfo(h, SE_FILE_OBJECT,
                          DACL_SECURITY_INFORMATION |
                              PROTECTED_DACL_SECURITY_INFORMATION,
                          NULL, NULL, acl, NULL);
+    LocalFree(acl);
+    return rc == ERROR_SUCCESS ? MW_OK : MW_ERR_IO;
+}
+
+/* SYSTEM + Administrators only, owner Administrators: for files written by an
+ * elevated administrator that the LocalSystem service must trust. */
+mw_err mw_win_set_admin_dacl(HANDLE h, int inherit)
+{
+    PACL acl = NULL;
+    BYTE adm_buf[SECURITY_MAX_SID_SIZE];
+    DWORD adm_len = (DWORD)sizeof adm_buf;
+    DWORD rc;
+    mw_err err;
+
+    if (!h || h == INVALID_HANDLE_VALUE)
+        return MW_ERR_INVALID;
+    err = build_private_acl(&acl, inherit, 0);
+    if (err != MW_OK)
+        return err;
+    if (!CreateWellKnownSid(WinBuiltinAdministratorsSid, NULL,
+                            (PSID)adm_buf, &adm_len)) {
+        LocalFree(acl);
+        return MW_ERR_IO;
+    }
+    rc = SetSecurityInfo(h, SE_FILE_OBJECT,
+                         OWNER_SECURITY_INFORMATION |
+                             DACL_SECURITY_INFORMATION |
+                             PROTECTED_DACL_SECURITY_INFORMATION,
+                         (PSID)adm_buf, NULL, acl, NULL);
     LocalFree(acl);
     return rc == ERROR_SUCCESS ? MW_OK : MW_ERR_IO;
 }
@@ -397,7 +429,7 @@ mw_err mw_win_make_private_sd(SECURITY_DESCRIPTOR **sd_out, int inherit)
     if (!sd_out)
         return MW_ERR_INVALID;
     *sd_out = NULL;
-    err = build_private_acl(&acl, inherit);
+    err = build_private_acl(&acl, inherit, 1);
     if (err != MW_OK)
         return err;
     if (!InitializeSecurityDescriptor(&abs_sd, SECURITY_DESCRIPTOR_REVISION) ||

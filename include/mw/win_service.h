@@ -24,8 +24,8 @@ mw_err mw_win_service_clean_stop(const mw_svc_stop_ops *ops, void *ctx,
                                  unsigned *failed_mask);
 
 /* True for service commands that mutate state before clean-stop/firewall
- * actions (currently service-stop, tz-set, tz-restore); those require a
- * SYSTEM/Administrators peer in the minimal service. */
+ * actions (currently service-stop, tz-set, tz-restore, tz-settings); those
+ * require a SYSTEM/Administrators peer in the minimal service. */
 int mw_win_service_cmd_requires_admin(const char *cmd);
 
 /* Ensures %ProgramData%\<slug> and its logs directory exist with private

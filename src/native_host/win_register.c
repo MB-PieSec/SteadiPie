@@ -135,95 +135,185 @@ static int wide_utf8(const char *path, wchar_t *wide, size_t cap)
 static int delete_utf8_file(const char *path)
 {
     wchar_t wide[1400];
-    DWORD err;
+    HANDLE h;
+    BY_HANDLE_FILE_INFORMATION info;
+    FILE_DISPOSITION_INFO di;
+    int ok;
 
     if (!wide_utf8(path, wide, sizeof wide / sizeof wide[0]))
         return 0;
-    if (DeleteFileW(wide))
-        return 1;
-    err = GetLastError();
-    return err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND;
+    h = CreateFileW(wide, DELETE | FILE_READ_ATTRIBUTES,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
+                    FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (h == INVALID_HANDLE_VALUE) {
+        DWORD e = GetLastError();
+
+        return e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND;
+    }
+    if (!GetFileInformationByHandle(h, &info) ||
+        (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 ||
+        (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+        CloseHandle(h);
+        return 0;
+    }
+    di.DeleteFile = TRUE;
+    ok = SetFileInformationByHandle(h, FileDispositionInfo, &di,
+                                    (DWORD)sizeof di) != 0;
+    CloseHandle(h);
+    return ok;
 }
 
-static int wide_path_exists(const wchar_t *path, int *is_reparse)
+/* Open a directory with FILE_FLAG_OPEN_REPARSE_POINT and no DELETE sharing.
+ * While this handle is open no other process can rename or delete the
+ * directory or replace it with a junction, so subsequent path-based child
+ * operations cannot be redirected through a newly swapped reparse point. */
+static HANDLE open_locked_dir_wide(const wchar_t *path, int create)
 {
-    DWORD attrs = GetFileAttributesW(path);
+    HANDLE h;
+    BY_HANDLE_FILE_INFORMATION info;
+    DWORD flags = FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT;
 
-    if (is_reparse)
-        *is_reparse = 0;
-    if (attrs == INVALID_FILE_ATTRIBUTES)
-        return 0;
-    if (is_reparse && (attrs & FILE_ATTRIBUTE_REPARSE_POINT))
-        *is_reparse = 1;
-    return 1;
+    if (create && !CreateDirectoryW(path, NULL)) {
+        DWORD e = GetLastError();
+
+        if (e != ERROR_ALREADY_EXISTS)
+            return INVALID_HANDLE_VALUE;
+    }
+    h = CreateFileW(path,
+                    FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | DELETE |
+                        READ_CONTROL,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
+                    flags, NULL);
+    if (h == INVALID_HANDLE_VALUE)
+        return INVALID_HANDLE_VALUE;
+    if (!GetFileInformationByHandle(h, &info) ||
+        (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 ||
+        (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+        CloseHandle(h);
+        return INVALID_HANDLE_VALUE;
+    }
+    return h;
 }
 
 static int wide_dir_safe(const wchar_t *path)
 {
     char utf8[1400];
-    DWORD attrs = GetFileAttributesW(path);
 
-    if (attrs != INVALID_FILE_ATTRIBUTES &&
-        ((attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0 ||
-         (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0))
-        return 0;
     if (mw_win_wide_to_utf8(path, utf8, sizeof utf8) != MW_OK)
         return 0;
     return mw_win_path_mkdir_private(utf8) == MW_OK;
 }
 
-static int delete_tree_wide(const wchar_t *path)
+static int delete_file_wide(const wchar_t *path)
+{
+    HANDLE h;
+    BY_HANDLE_FILE_INFORMATION info;
+    FILE_DISPOSITION_INFO di;
+    int ok;
+
+    h = CreateFileW(path, DELETE | FILE_READ_ATTRIBUTES,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
+                    FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (h == INVALID_HANDLE_VALUE) {
+        DWORD e = GetLastError();
+
+        return e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND;
+    }
+    if (!GetFileInformationByHandle(h, &info) ||
+        (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 ||
+        (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+        CloseHandle(h);
+        return 0;
+    }
+    di.DeleteFile = TRUE;
+    ok = SetFileInformationByHandle(h, FileDispositionInfo, &di,
+                                    (DWORD)sizeof di) != 0;
+    CloseHandle(h);
+    return ok;
+}
+
+static int delete_tree_under(const wchar_t *path, HANDLE dir)
 {
     wchar_t pattern[4096];
     WIN32_FIND_DATAW fd;
     HANDLE h;
-    DWORD err = ERROR_SUCCESS;
     int ok = 1;
 
     if (swprintf(pattern, sizeof pattern / sizeof pattern[0], L"%ls\\*",
                  path) < 0)
         return 0;
     h = FindFirstFileW(pattern, &fd);
-    if (h == INVALID_HANDLE_VALUE)
-        err = GetLastError();
-    else {
-        do {
-            wchar_t child[4096];
+    if (h == INVALID_HANDLE_VALUE) {
+        DWORD e = GetLastError();
 
-            if (wcscmp(fd.cFileName, L".") == 0 ||
-                wcscmp(fd.cFileName, L"..") == 0)
-                continue;
-            if (swprintf(child, sizeof child / sizeof child[0], L"%ls\\%ls",
-                         path, fd.cFileName) < 0) {
+        return e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND;
+    }
+    do {
+        wchar_t child[4096];
+
+        if (wcscmp(fd.cFileName, L".") == 0 ||
+            wcscmp(fd.cFileName, L"..") == 0)
+            continue;
+        if (swprintf(child, sizeof child / sizeof child[0], L"%ls\\%ls",
+                     path, fd.cFileName) < 0) {
+            ok = 0;
+            break;
+        }
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) {
+            ok = 0;
+            break;
+        }
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            HANDLE sub = open_locked_dir_wide(child, 0);
+
+            if (sub == INVALID_HANDLE_VALUE) {
                 ok = 0;
                 break;
             }
-            if (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) {
+            if (!delete_tree_under(child, sub))
                 ok = 0;
-                break;
-            }
-            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-                if (!delete_tree_wide(child))
-                    ok = 0;
-                else if (!RemoveDirectoryW(child))
-                    ok = 0;
-            } else if (!DeleteFileW(child)) {
-                ok = 0;
-            }
-        } while (FindNextFileW(h, &fd));
-        if (ok && GetLastError() != ERROR_NO_MORE_FILES)
-            ok = 0;
-        FindClose(h);
-    }
-    if (err != ERROR_FILE_NOT_FOUND && err != ERROR_PATH_NOT_FOUND &&
-        h == INVALID_HANDLE_VALUE)
-        return 0;
-    if (ok && !RemoveDirectoryW(path)) {
-        DWORD rm = GetLastError();
+            else {
+                FILE_DISPOSITION_INFO di;
 
-        if (rm != ERROR_FILE_NOT_FOUND && rm != ERROR_PATH_NOT_FOUND)
+                di.DeleteFile = TRUE;
+                if (!SetFileInformationByHandle(sub, FileDispositionInfo,
+                                                &di, (DWORD)sizeof di))
+                    ok = 0;
+            }
+            CloseHandle(sub);
+            if (!ok)
+                break;
+        } else if (!delete_file_wide(child)) {
+            ok = 0;
+            break;
+        }
+    } while (FindNextFileW(h, &fd));
+    if (ok && GetLastError() != ERROR_NO_MORE_FILES)
+        ok = 0;
+    FindClose(h);
+    if (ok) {
+        FILE_DISPOSITION_INFO di;
+
+        di.DeleteFile = TRUE;
+        if (!SetFileInformationByHandle(dir, FileDispositionInfo, &di,
+                                        (DWORD)sizeof di))
             ok = 0;
     }
+    return ok;
+}
+
+static int delete_tree_wide(const wchar_t *path)
+{
+    HANDLE root = open_locked_dir_wide(path, 0);
+    int ok;
+
+    if (root == INVALID_HANDLE_VALUE) {
+        DWORD e = GetLastError();
+
+        return e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND;
+    }
+    ok = delete_tree_under(path, root);
+    CloseHandle(root);
     return ok;
 }
 
@@ -236,18 +326,95 @@ static int delete_tree_utf8(const char *path)
     return delete_tree_wide(wide);
 }
 
-static int copy_tree(const wchar_t *src, const wchar_t *dst, int depth,
-                     unsigned *files)
+static int copy_file_locked(const wchar_t *src_path, const wchar_t *dst_path)
+{
+    HANDLE src = INVALID_HANDLE_VALUE, dst = INVALID_HANDLE_VALUE;
+    BY_HANDLE_FILE_INFORMATION info;
+    wchar_t tmp[4096];
+    unsigned char buf[16384];
+    DWORD seed = GetCurrentProcessId() ^ GetTickCount();
+    int attempt, ok = 0;
+
+    src = CreateFileW(src_path, GENERIC_READ | FILE_READ_ATTRIBUTES,
+                      FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
+                      FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (src == INVALID_HANDLE_VALUE)
+        return 0;
+    if (!GetFileInformationByHandle(src, &info) ||
+        (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 ||
+        (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+        CloseHandle(src);
+        return 0;
+    }
+    for (attempt = 0; attempt < 16 && dst == INVALID_HANDLE_VALUE; attempt++) {
+        if (swprintf(tmp, sizeof tmp / sizeof tmp[0],
+                     L"%ls.tmp.%lu.%d", dst_path, (unsigned long)seed,
+                     attempt) < 0)
+            break;
+        dst = CreateFileW(tmp, GENERIC_WRITE, 0, NULL, CREATE_NEW,
+                          FILE_ATTRIBUTE_NORMAL, NULL);
+        if (dst == INVALID_HANDLE_VALUE &&
+            GetLastError() != ERROR_FILE_EXISTS)
+            break;
+    }
+    if (dst == INVALID_HANDLE_VALUE) {
+        CloseHandle(src);
+        return 0;
+    }
+    for (;;) {
+        DWORD got = 0, wrote = 0;
+
+        if (!ReadFile(src, buf, (DWORD)sizeof buf, &got, NULL)) {
+            ok = 0;
+            break;
+        }
+        if (got == 0) {
+            ok = 1;
+            break;
+        }
+        while (wrote < got) {
+            DWORD n = 0;
+
+            if (!WriteFile(dst, buf + wrote, got - wrote, &n, NULL) ||
+                n == 0) {
+                ok = 0;
+                break;
+            }
+            wrote += n;
+        }
+        if (!ok)
+            break;
+    }
+    CloseHandle(src);
+    if (!CloseHandle(dst))
+        ok = 0;
+    if (!ok) {
+        (void)DeleteFileW(tmp);
+        return 0;
+    }
+    if (GetFileAttributesW(dst_path) != INVALID_FILE_ATTRIBUTES &&
+        !delete_file_wide(dst_path)) {
+        (void)DeleteFileW(tmp);
+        return 0;
+    }
+    if (!MoveFileExW(tmp, dst_path, MOVEFILE_REPLACE_EXISTING)) {
+        (void)DeleteFileW(tmp);
+        return 0;
+    }
+    return 1;
+}
+
+static int copy_dir_contents(const wchar_t *src, const wchar_t *dst,
+                             HANDLE src_h, HANDLE dst_h, int depth,
+                             unsigned *files)
 {
     wchar_t pattern[4096];
     WIN32_FIND_DATAW fd;
     HANDLE h;
-    size_t slen = wcslen(src), dlen = wcslen(dst);
+    int ok = 1;
 
-    if (depth > 8 || slen + 3 >= 4096 || dlen + 3 >= 4096)
-        return 0;
-    if (!wide_dir_safe(dst))
-        return 0;
+    (void)src_h;
+    (void)dst_h;
     if (swprintf(pattern, sizeof pattern / sizeof pattern[0], L"%ls\\*",
                  src) < 0)
         return 0;
@@ -261,48 +428,78 @@ static int copy_tree(const wchar_t *src, const wchar_t *dst, int depth,
             wcscmp(fd.cFileName, L"..") == 0)
             continue;
         if ((*files)++ > 2048u) {
-            FindClose(h);
-            return 0;
+            ok = 0;
+            break;
         }
         if (swprintf(spath, sizeof spath / sizeof spath[0], L"%ls\\%ls",
                      src, fd.cFileName) < 0 ||
             swprintf(dpath, sizeof dpath / sizeof dpath[0], L"%ls\\%ls",
                      dst, fd.cFileName) < 0) {
-            FindClose(h);
-            return 0;
+            ok = 0;
+            break;
         }
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) {
-            FindClose(h);
-            return 0;
+            ok = 0;
+            break;
         }
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-            if (!copy_tree(spath, dpath, depth + 1, files)) {
-                FindClose(h);
-                return 0;
-            }
-        } else {
-            int reparse = 0;
+            HANDLE sh, dh;
 
-            if (wide_path_exists(dpath, &reparse)) {
-                if (reparse || !DeleteFileW(dpath)) {
-                    FindClose(h);
-                    return 0;
-                }
+            if (depth >= 8 || !wide_dir_safe(dpath)) {
+                ok = 0;
+                break;
             }
-            if (!CopyFileW(spath, dpath, FALSE)) {
-                FindClose(h);
-                return 0;
+            sh = open_locked_dir_wide(spath, 0);
+            dh = open_locked_dir_wide(dpath, 1);
+            if (sh == INVALID_HANDLE_VALUE || dh == INVALID_HANDLE_VALUE) {
+                if (sh != INVALID_HANDLE_VALUE)
+                    CloseHandle(sh);
+                if (dh != INVALID_HANDLE_VALUE)
+                    CloseHandle(dh);
+                ok = 0;
+                break;
             }
+            if (!copy_dir_contents(spath, dpath, sh, dh, depth + 1, files))
+                ok = 0;
+            CloseHandle(dh);
+            CloseHandle(sh);
+            if (!ok)
+                break;
+        } else if (!copy_file_locked(spath, dpath)) {
+            ok = 0;
+            break;
         }
     } while (FindNextFileW(h, &fd));
-    {
-        DWORD err = GetLastError();
+    if (ok && GetLastError() != ERROR_NO_MORE_FILES)
+        ok = 0;
+    FindClose(h);
+    return ok;
+}
 
-        FindClose(h);
-        if (err != ERROR_NO_MORE_FILES)
-            return 0;
+static int copy_tree(const wchar_t *src, const wchar_t *dst, int depth,
+                     unsigned *files)
+{
+    size_t slen = wcslen(src), dlen = wcslen(dst);
+    HANDLE sh, dh;
+    int ok;
+
+    if (depth > 8 || slen + 3 >= 4096 || dlen + 3 >= 4096)
+        return 0;
+    if (!wide_dir_safe(dst))
+        return 0;
+    sh = open_locked_dir_wide(src, 0);
+    dh = open_locked_dir_wide(dst, 1);
+    if (sh == INVALID_HANDLE_VALUE || dh == INVALID_HANDLE_VALUE) {
+        if (sh != INVALID_HANDLE_VALUE)
+            CloseHandle(sh);
+        if (dh != INVALID_HANDLE_VALUE)
+            CloseHandle(dh);
+        return 0;
     }
-    return 1;
+    ok = copy_dir_contents(src, dst, sh, dh, depth, files);
+    CloseHandle(dh);
+    CloseHandle(sh);
+    return ok;
 }
 
 static int copy_extension_to(const char *dest_root)
@@ -549,7 +746,11 @@ int mw_native_host_win_register(int unregister)
         "\\BraveSoftware\\Brave-Browser\\NativeMessagingHosts\\" MW_NH_HOST,
         "\\Mozilla\\NativeMessagingHosts\\" MW_NH_HOST,
     };
+#ifdef MW_NATIVE_HOST_TESTING
     const char *test_root = getenv("MW_NATIVE_HOST_TEST_ROOT");
+#else
+    const char *test_root = NULL;
+#endif
     char prefix[256] = "Software";
     char keys[5][512];
     const char *key_ptrs[5];
@@ -596,84 +797,148 @@ int mw_native_host_win_register(int unregister)
         key_ptrs[i] = keys[i];
     }
     if (unregister) {
+        wchar_t wbase[1400], wdir[1400];
+        HANDLE base_h = INVALID_HANDLE_VALUE, dir_h = INVALID_HANDLE_VALUE;
+
+        if (wide_utf8(base, wbase, sizeof wbase / sizeof wbase[0])) {
+            base_h = open_locked_dir_wide(wbase, 0);
+            if (base_h != INVALID_HANDLE_VALUE &&
+                wide_utf8(dir, wdir, sizeof wdir / sizeof wdir[0]))
+                dir_h = open_locked_dir_wide(wdir, 0);
+        }
         for (i = 0; i < 5; i++)
             if (!unregister_one(keys[i]))
                 ok = 0;
-        if (!ok)
-            return 1; /* keep manifests while a key still points at them */
-        if (!delete_utf8_file(chromium) || !delete_utf8_file(firefox))
-            return 1;
-        return 0;
+        if (ok) {
+            if (!delete_utf8_file(chromium) && dir_h != INVALID_HANDLE_VALUE)
+                ok = 0;
+            if (!delete_utf8_file(firefox) && dir_h != INVALID_HANDLE_VALUE)
+                ok = 0;
+        }
+        if (dir_h != INVALID_HANDLE_VALUE)
+            CloseHandle(dir_h);
+        if (base_h != INVALID_HANDLE_VALUE)
+            CloseHandle(base_h);
+        return ok ? 0 : 1;
     }
     if (mw_win_path_mkdir_private(base) != MW_OK ||
         mw_win_path_mkdir_private(dir) != MW_OK)
         return 1;
-    for (i = 0; i < 5; i++) {
-        if (!snapshot_registry_one(keys[i], prev[i],
-                                   sizeof prev[i] / sizeof prev[i][0],
-                                   &had[i]))
-            return 1;
-    }
-    if (!snapshot_manifest(chromium, &ms[0]) ||
-        !snapshot_manifest(firefox, &ms[1])) {
-        free_snapshot(&ms[0]);
-        free_snapshot(&ms[1]);
-        return 1;
-    }
-    if (copy_extension_to(staging) != 1) {
-        fprintf(stderr, "%s-native-host: extension bundle staging failed\n",
-                MW_PRODUCT_SLUG);
-        (void)delete_tree_utf8(staging);
-        free_snapshot(&ms[0]);
-        free_snapshot(&ms[1]);
-        return 1;
-    }
-    if (!write_manifest(chromium, exe, 0) ||
-        !write_manifest(firefox, exe, 1))
-        goto rollback;
-    for (i = 0; i < 5; i++) {
-        const char *manifest = i == 4 ? firefox : chromium;
-
-        if (!register_one(keys[i], manifest)) {
-            ok = 0;
-            break;
-        }
-    }
-    if (!ok)
-        goto rollback;
     {
-        wchar_t w_live[1400], w_stage[1400], w_backup[1400];
-        DWORD live_attr;
+        wchar_t wbase[1400], wdir[1400];
+        HANDLE base_h, dir_h;
 
-        if (!wide_utf8(live, w_live, sizeof w_live / sizeof w_live[0]) ||
-            !wide_utf8(staging, w_stage, sizeof w_stage / sizeof w_stage[0]) ||
-            !wide_utf8(backup, w_backup, sizeof w_backup / sizeof w_backup[0]))
-            goto rollback;
-        live_attr = GetFileAttributesW(w_live);
-        if (live_attr != INVALID_FILE_ATTRIBUTES) {
-            if ((live_attr & FILE_ATTRIBUTE_REPARSE_POINT) != 0 ||
-                (live_attr & FILE_ATTRIBUTE_DIRECTORY) == 0 ||
-                !MoveFileExW(w_live, w_backup, 0))
-                goto rollback;
-            moved_old = 1;
+        if (!wide_utf8(base, wbase, sizeof wbase / sizeof wbase[0]) ||
+            !wide_utf8(dir, wdir, sizeof wdir / sizeof wdir[0]))
+            return 1;
+        base_h = open_locked_dir_wide(wbase, 1);
+        dir_h = open_locked_dir_wide(wdir, 1);
+        if (base_h == INVALID_HANDLE_VALUE ||
+            dir_h == INVALID_HANDLE_VALUE) {
+            if (base_h != INVALID_HANDLE_VALUE)
+                CloseHandle(base_h);
+            if (dir_h != INVALID_HANDLE_VALUE)
+                CloseHandle(dir_h);
+            return 1;
         }
-        if (!MoveFileExW(w_stage, w_live, 0))
-            goto rollback;
-        moved_new = 1;
-        if (moved_old) {
-            (void)delete_tree_utf8(backup);
-            moved_old = 0;
+        for (i = 0; i < 5; i++) {
+            if (!snapshot_registry_one(keys[i], prev[i],
+                                       sizeof prev[i] / sizeof prev[i][0],
+                                       &had[i])) {
+                CloseHandle(dir_h);
+                CloseHandle(base_h);
+                return 1;
+            }
         }
+        if (!snapshot_manifest(chromium, &ms[0]) ||
+            !snapshot_manifest(firefox, &ms[1])) {
+            free_snapshot(&ms[0]);
+            free_snapshot(&ms[1]);
+            CloseHandle(dir_h);
+            CloseHandle(base_h);
+            return 1;
+        }
+        if (copy_extension_to(staging) != 1) {
+            fprintf(stderr,
+                    "%s-native-host: extension bundle staging failed\n",
+                    MW_PRODUCT_SLUG);
+            (void)delete_tree_utf8(staging);
+            free_snapshot(&ms[0]);
+            free_snapshot(&ms[1]);
+            CloseHandle(dir_h);
+            CloseHandle(base_h);
+            return 1;
+        }
+        if (!write_manifest(chromium, exe, 0) ||
+            !write_manifest(firefox, exe, 1)) {
+            ok = 0;
+            goto rollback_locked;
+        }
+        /* keep directory locks held through registry and rename steps */
+        for (i = 0; i < 5; i++) {
+            const char *manifest = i == 4 ? firefox : chromium;
+
+            if (!register_one(keys[i], manifest)) {
+                ok = 0;
+                break;
+            }
+        }
+        if (!ok)
+            goto rollback_locked;
+        {
+            wchar_t w_live[1400], w_stage[1400], w_backup[1400];
+            HANDLE check;
+
+            if (!wide_utf8(live, w_live, sizeof w_live / sizeof w_live[0]) ||
+                !wide_utf8(staging, w_stage,
+                           sizeof w_stage / sizeof w_stage[0]) ||
+                !wide_utf8(backup, w_backup,
+                           sizeof w_backup / sizeof w_backup[0])) {
+                ok = 0;
+                goto rollback_locked;
+            }
+            check = open_locked_dir_wide(w_live, 0);
+            if (check != INVALID_HANDLE_VALUE) {
+                CloseHandle(check);
+                if (!MoveFileExW(w_live, w_backup, 0)) {
+                    ok = 0;
+                    goto rollback_locked;
+                }
+                moved_old = 1;
+            }
+            if (!MoveFileExW(w_stage, w_live, 0)) {
+                ok = 0;
+                goto rollback_locked;
+            }
+            moved_new = 1;
+            /* Verify the published directory is still a plain directory,
+             * not a junction swapped in during the rename. */
+            check = open_locked_dir_wide(w_live, 0);
+            if (check == INVALID_HANDLE_VALUE) {
+                ok = 0;
+                goto rollback_locked;
+            }
+            CloseHandle(check);
+            if (moved_old) {
+                (void)delete_tree_utf8(backup);
+                moved_old = 0;
+            }
+        }
+        CloseHandle(dir_h);
+        CloseHandle(base_h);
+        free_snapshot(&ms[0]);
+        free_snapshot(&ms[1]);
+        fprintf(stderr,
+                "%s-native-host: registered for Chrome/Chromium/Edge/Brave/Firefox"
+                " (%s); extension bundle at %s\n",
+                MW_PRODUCT_SLUG, dir, live);
+        return 0;
+
+rollback_locked:
+        CloseHandle(dir_h);
+        CloseHandle(base_h);
     }
-    free_snapshot(&ms[0]);
-    free_snapshot(&ms[1]);
-    fprintf(stderr,
-            "%s-native-host: registered for Chrome/Chromium/Edge/Brave/Firefox"
-            " (%s); extension bundle at %s\n",
-            MW_PRODUCT_SLUG, dir, live);
-    return 0;
 
-rollback:
     if (!rollback_registration(key_ptrs, prev, had, chromium, firefox, ms,
                                staging, live, backup, moved_old, moved_new))
         fprintf(stderr, "%s-native-host: registration rollback incomplete\n",
@@ -681,4 +946,16 @@ rollback:
     free_snapshot(&ms[0]);
     free_snapshot(&ms[1]);
     return 1;
+}
+
+
+int mw_native_host_win_purge_user_data(void)
+{
+    char base[1400];
+    wchar_t wbase[1400];
+
+    if (mw_win_paths_user_data(base, sizeof base) != MW_OK ||
+        !wide_utf8(base, wbase, sizeof wbase / sizeof wbase[0]))
+        return 1;
+    return delete_tree_wide(wbase) ? 0 : 1;
 }

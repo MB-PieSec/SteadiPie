@@ -264,6 +264,7 @@ static void check_after_restart(void)
         "ks_pin_count = 2", "ks_pin0 = 198.51.100.1:51820",
         "ks_pin1 = [2001:db8::5]:443",
         "ks_exempt_count = 2", "ks_exempt0 = eth9", "ks_exempt1 = wg9",
+        "reconnect_authorized = 1",
         "reconnect_enabled = 1", "reconnect_argc = 2",
         "reconnect_arg0 = /bin/true", "reconnect_arg1 = arg-one",
     };

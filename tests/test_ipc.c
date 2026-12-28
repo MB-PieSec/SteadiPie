@@ -94,7 +94,8 @@ static int count_dir_entries(const char *path)
     if (!d)
         return -1;
     while ((ent = readdir(d)) != NULL) {
-        if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0)
+        if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0 ||
+            strcmp(ent->d_name, ".steadipie.ipc.lock") == 0)
             continue;
         n++;
     }
@@ -570,14 +571,15 @@ int main(void)
             }
 
             /* Close must not unlink while another open file description
-             * holds the parent-directory flock (dirfd path). */
+             * holds the socket lock file (dirfd path). */
             {
                 struct stat before, after;
                 int lockfd;
 
                 MW_CHECK(mw_ipc_server_open_at(dfd, "daemon.sock", shown,
                                                &server5) == MW_OK);
-                lockfd = open(dpath, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+                lockfd = openat(dfd, ".steadipie.ipc.lock",
+                                O_RDWR | O_CLOEXEC);
                 MW_CHECK(lockfd >= 0);
                 if (lockfd >= 0) {
                     MW_CHECK(flock(lockfd, LOCK_EX | LOCK_NB) == 0);
@@ -624,6 +626,12 @@ int main(void)
                 MW_CHECK(unlink(legacy_path) == 0);
             }
             (void)close(dfd);
+            {
+                char lockpath[1024];
+                (void)snprintf(lockpath, sizeof lockpath,
+                               "%s/.steadipie.ipc.lock", dpath);
+                (void)unlink(lockpath);
+            }
             MW_CHECK(rmdir(dpath) == 0);
         }
     }

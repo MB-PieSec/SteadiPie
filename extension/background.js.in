@@ -25,6 +25,13 @@
  */
 "use strict";
 
+/* Chromium MV3 loads the override body with importScripts; Firefox lists
+ * overrides.js before this file in the manifest background scripts. */
+if (typeof importScripts === "function" &&
+    typeof mwApplyOverrides !== "function") {
+  importScripts("overrides.js");
+}
+
 const WEBRTC_POLICY = "disable_non_proxied_udp";
 /* Daemon browser mode (M10.7): null = unknown (daemon unreachable at
  * startup; protections default ON), 0 = off (skip WebRTC policy too). */
@@ -359,7 +366,45 @@ function fetchVisit(host) {
   });
 }
 
-function interstitialUrl(reply, originalUrl) {
+/* The original URL is kept only in background memory, keyed by tab and
+ * mismatch sequence. It never goes into the interstitial URL/history. */
+const pendingInterstitials = new Map();
+const MAX_PENDING_INTERSTITIALS = 64;
+function rememberPending(tabId, site, seq, url) {
+  if (typeof url !== "string" || !url) return;
+  if (!pendingInterstitials.has(tabId) &&
+      pendingInterstitials.size >= MAX_PENDING_INTERSTITIALS) {
+    pendingInterstitials.delete(pendingInterstitials.keys().next().value);
+  }
+  pendingInterstitials.set(tabId, { site, seq, url });
+}
+
+function pendingMatches(pending, site, seq) {
+  if (!pending) return false;
+  if (typeof site === "string" && site && pending.site !== site) return false;
+  if (seq !== undefined && seq !== null && seq !== "" &&
+      pending.seq !== undefined && pending.seq !== null &&
+      String(pending.seq) !== String(seq)) return false;
+  return true;
+}
+
+async function resumeInterstitial(tabId, site, seq) {
+  const pending = pendingInterstitials.get(tabId);
+  if (!pendingMatches(pending, site, seq)) return false;
+  if (!api.tabs || typeof api.tabs.update !== "function") return false;
+  try {
+    await api.tabs.update(tabId, { url: pending.url });
+  } catch (err) {
+    console.warn("@MW_PRODUCT_SLUG@: interstitial resume failed", err);
+    return false;
+  }
+  if (pendingInterstitials.get(tabId) === pending) {
+    pendingInterstitials.delete(tabId);
+  }
+  return true;
+}
+
+function interstitialUrl(reply) {
   const q = (k, v) =>
     k + "=" + encodeURIComponent(v === undefined || v === null ? "" : v);
   return api.runtime.getURL("interstitial.html") + "?" + [
@@ -369,8 +414,53 @@ function interstitialUrl(reply, originalUrl) {
     q("now_ip", reply.now_ip),
     q("seen_where", reply.seen_where),
     q("now_where", reply.now_where),
-    q("url", originalUrl),
   ].join("&");
+}
+
+/* Sanitize the daemon's browser-context reply into the override config.
+ * Applied by the background directly into the sender frame's MAIN world
+ * via scripting.executeScript; no page-visible global/event handoff. */
+function pickConfig(ctx) {
+  const cfg = { tz: "", locale: "", lat: null, lon: null, seed: null };
+  if (!ctx || ctx.ok !== 1) return cfg;
+  if (typeof ctx.tz === "string") cfg.tz = ctx.tz;
+  if (typeof ctx.locale === "string") cfg.locale = ctx.locale;
+  if (typeof ctx.seed === "number" && Number.isFinite(ctx.seed)) {
+    cfg.seed = ctx.seed >>> 0;
+  }
+  const lat = parseFloat(ctx.lat);
+  const lon = parseFloat(ctx.lon);
+  if (Number.isFinite(lat) && Number.isFinite(lon)) {
+    cfg.lat = lat;
+    cfg.lon = lon;
+  }
+  return cfg;
+}
+
+async function applyOverridesToFrame(tabId, frameId, cfg) {
+  const scripting = api && api.scripting;
+  if (!scripting || typeof scripting.executeScript !== "function") {
+    console.warn("@MW_PRODUCT_SLUG@: scripting API unavailable; overrides not applied");
+    return false;
+  }
+  if (typeof mwApplyOverrides !== "function") {
+    console.warn("@MW_PRODUCT_SLUG@: override function unavailable");
+    return false;
+  }
+  const target = { tabId };
+  if (typeof frameId === "number") target.frameIds = [frameId];
+  try {
+    await scripting.executeScript({
+      target,
+      world: "MAIN",
+      func: mwApplyOverrides,
+      args: [cfg],
+    });
+    return true;
+  } catch (err) {
+    console.warn("@MW_PRODUCT_SLUG@: override injection failed", err);
+    return false;
+  }
 }
 
 if (api && api.runtime && api.runtime.onMessage) {
@@ -392,6 +482,14 @@ if (api && api.runtime && api.runtime.onMessage) {
           // rule update mid-flight.
           await syncAcceptLanguageRule(msg.host,
                                        suppress ? "" : reply.locale);
+          if (!suppress && sender && sender.tab &&
+              sender.tab.id !== undefined) {
+            const cfg = pickConfig(reply);
+            if (cfg.tz || cfg.locale || cfg.lat !== null ||
+                cfg.seed !== null) {
+              await applyOverridesToFrame(sender.tab.id, sender.frameId, cfg);
+            }
+          }
         }
         return reply;
       });
@@ -400,10 +498,10 @@ if (api && api.runtime && api.runtime.onMessage) {
         if (reply && reply.ok === 1 && reply.blocked === 1 &&
             sender && sender.tab && sender.tab.id !== undefined &&
             api.tabs && api.tabs.update) {
+          rememberPending(sender.tab.id, reply.site, reply.seq, msg.url);
           try {
             const updated = api.tabs.update(
-              sender.tab.id,
-              { url: interstitialUrl(reply, msg.url) });
+              sender.tab.id, { url: interstitialUrl(reply) });
             if (updated && updated.catch) updated.catch(() => {});
           } catch (err) {
             console.warn("@MW_PRODUCT_SLUG@: interstitial redirect failed", err);
@@ -414,9 +512,36 @@ if (api && api.runtime && api.runtime.onMessage) {
     } else if (msg.mz === "site-action" && typeof msg.site === "string" &&
                (msg.mode === 0 || msg.mode === 1 || msg.mode === 2)) {
       work = fetchNative({ id: 21, cmd: "site-action",
-                           site: msg.site, mode: msg.mode });
+                           site: msg.site, mode: msg.mode }).then((reply) => {
+        if (reply && reply.ok === 1 && msg.mode === 2 &&
+            sender && sender.tab && sender.tab.id !== undefined) {
+          pendingInterstitials.delete(sender.tab.id);
+        }
+        return reply;
+      });
+    } else if (msg.mz === "interstitial-resume" &&
+               typeof msg.site === "string" && msg.site) {
+      work = (async () => {
+        const tabId = sender && sender.tab && sender.tab.id;
+        if (tabId === undefined) return { ok: 0 };
+        const ok = await resumeInterstitial(tabId, msg.site, msg.seq);
+        return { ok: ok ? 1 : 0 };
+      })();
     } else if (msg.mz === "mismatch-state") {
-      work = fetchNative({ id: 17, cmd: "site-mismatches" });
+      work = fetchNative({ id: 17, cmd: "site-mismatches" }).then((reply) => {
+        if (reply && reply.ok === 1 && sender && sender.tab &&
+            sender.tab.id !== undefined) {
+          const pending = pendingInterstitials.get(sender.tab.id);
+          const staleSeq = pending && reply.seq !== undefined &&
+            pending.seq !== undefined &&
+            String(pending.seq) !== String(reply.seq);
+          if (reply.outcome === "block" || reply.outcome === "cleared" ||
+              staleSeq) {
+            pendingInterstitials.delete(sender.tab.id);
+          }
+        }
+        return reply;
+      });
     } else if (msg.mz === "popup-status") {
       work = (async () => {
         const reply = await fetchBrowserStatus();
@@ -454,6 +579,12 @@ if (api && api.runtime) {
   }
   if (api.runtime.onStartup) {
     api.runtime.onStartup.addListener(applyWithMode);
+  }
+  if (api.tabs && api.tabs.onRemoved &&
+      typeof api.tabs.onRemoved.addListener === "function") {
+    api.tabs.onRemoved.addListener((tabId) => {
+      pendingInterstitials.delete(tabId);
+    });
   }
 }
 

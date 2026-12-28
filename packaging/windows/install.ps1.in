@@ -372,6 +372,18 @@ try {
     # 6. Start Menu shortcuts and Add/Remove Programs entry. Both uninstall
     #    entry points request elevation so the #Requires admin uninstaller runs.
     New-Item -ItemType Directory -Path $startMenu -Force | Out-Null
+    # COM resolves HKCU\Software\Classes before HKLM. Refuse to instantiate
+    # WScript.Shell if a per-user ProgID/CLSID override could hijack this
+    # elevated process.
+    foreach ($comKey in @(
+        "HKCU:\Software\Classes\WScript.Shell",
+        "HKCU:\Software\Classes\CLSID\{72C24DD5-D70A-438B-8A42-98424B88AFB8}",
+        "HKCU:\Software\Classes\WOW6432Node\CLSID\{72C24DD5-D70A-438B-8A42-98424B88AFB8}"
+    )) {
+        if (Test-Path -LiteralPath $comKey) {
+            throw "Refusing elevated shortcut creation: per-user COM override exists at $comKey"
+        }
+    }
     $wsh = New-Object -ComObject WScript.Shell
     $appLink = Join-Path $startMenu ($ProductName + ".lnk")
     $shortcut = $wsh.CreateShortcut($appLink)

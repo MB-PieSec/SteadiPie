@@ -76,6 +76,16 @@ mw_err mw_dns_nameserver(const mw_dns *dns, char *out, size_t cap);
  * error. */
 mw_err mw_dns_handle(mw_dns *dns);
 
+/* Position-independent asynchronous dispatch for daemons (POSIX): enable a
+ * worker thread for upstream forwarding so a slow upstream never blocks the
+ * caller's event loop. mw_dns_handle()/mw_dns_handle_tcp() then only receive,
+ * validate, apply policy/site checks and queue work; completions are written
+ * to the wake fd and drained by mw_dns_async_poll(). Synchronous callers that
+ * never call this retain the original blocking behaviour. */
+mw_err mw_dns_enable_async(mw_dns *dns);
+int mw_dns_event_fd(const mw_dns *dns);
+mw_err mw_dns_async_poll(mw_dns *dns);
+
 /* Accepts and serves one pending TCP connection: 2-byte length-prefixed DNS
  * query in, same framing out, one query per connection. Returns MW_OK when no
  * connection was pending or an invalid client frame was dropped, upstream

@@ -1,9 +1,11 @@
 /* Interstitial page logic (M10.4). Shows the descriptive mismatch
  * warning and offers the four daemon actions. All values come from the
  * daemon via URL parameters set by the background script, and are only
- * ever inserted as textContent. The original page URL is transient (tab
- * URL only); the daemon itself only ever receives the hostname. When the
- * URL carries a mismatch sequence, the page also polls the daemon's
+ * ever inserted as textContent. The original page URL is not in this
+ * page's URL/history: the background keeps it in memory keyed by tab and
+ * sequence, and this page asks the background to resume navigation after
+ * Allow/Remember. The daemon itself only ever receives the hostname. When
+ * the URL carries a mismatch sequence, the page also polls the daemon's
  * newest-mismatch state through the background so a resolution made in
  * the desktop app updates or clears this tab instead of leaving it stale. */
 "use strict";
@@ -17,7 +19,6 @@ function param(name) {
 }
 
 const site = param("site");
-const targetUrl = param("url");
 const seq = param("seq");
 const seqNum = Number(seq);
 const POLL_MS = 700;
@@ -127,12 +128,17 @@ function pollMismatch() {
       resolved = true;
       stopped = true;
       stopPolling();
-      if (targetUrl) {
-        setStatus("Allowed in the desktop app. Loading the site...");
-        location.href = targetUrl;
-      } else {
+      if (seq === "") {
         setStatus("Allowed in the desktop app. " +
                   "Go back to return to the site.");
+      } else {
+        setStatus("Allowed in the desktop app. Loading the site...");
+        sendOnce({ mz: "interstitial-resume", site, seq }, (res) => {
+          if (!res || res.ok !== 1) {
+            setStatus("Allowed in the desktop app. " +
+                      "Go back to return to the site.");
+          }
+        });
       }
     } else if (outcome === "block") {
       resolved = true;
@@ -158,10 +164,15 @@ function sendAction(mode) {
       stopPolling();
       if (mode === 2) {
         location.href = "about:blank";
-      } else if (targetUrl) {
-        location.href = targetUrl;
-      } else {
+      } else if (seq === "") {
         setStatus("Allowed. Go back to return to the site.");
+      } else {
+        setStatus("Allowed. Returning to the site...");
+        sendOnce({ mz: "interstitial-resume", site, seq }, (res) => {
+          if (!res || res.ok !== 1) {
+            setStatus("Allowed. Go back to return to the site.");
+          }
+        });
       }
       return;
     }
