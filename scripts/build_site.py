@@ -293,6 +293,7 @@ def main():
         raise SystemExit(
             f"build_site: release.sha256 is for {windows_zip}, expected "
             f"{product}-{version}-windows-x64.zip")
+    windows_setup = f"{product}-{version}-windows-x64-setup.exe"
     replacements = {
         "@MW_PRODUCT_NAME@": product,
         "@MW_PRODUCT_SLUG@": slug,
@@ -300,6 +301,7 @@ def main():
         "@MW_PACKAGE_LICENSE@": license_id,
         "@WINDOWS_ZIP_FILE@": windows_zip,
         "@WINDOWS_ZIP_SHA256@": release_match.group(1),
+        "@WINDOWS_SETUP_FILE@": windows_setup,
     }
 
     doc_ver = docs_version()

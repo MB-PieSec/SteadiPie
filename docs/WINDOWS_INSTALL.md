@@ -1,18 +1,32 @@
 # Windows installation and first run
 
-SteadiPie 0.4.0 for Windows 10/11 x64 is distributed as a preview ZIP archive:
-`SteadiPie-0.4.0-windows-x64.zip` with a sibling `.sha256` sidecar (and
-`SHA256SUMS.txt` inside the archive), published as a GitHub Release asset on
-the [0.4.0 release](https://github.com/MB-PieSec/SteadiPie/releases/tag/v0.4.0)
-([download ZIP](https://github.com/MB-PieSec/SteadiPie/releases/download/v0.4.0/SteadiPie-0.4.0-windows-x64.zip) ·
-[SHA-256 sidecar](https://github.com/MB-PieSec/SteadiPie/releases/download/v0.4.0/SteadiPie-0.4.0-windows-x64.zip.sha256)).
-The source repository also tracks the current artifact hash in
-`packaging/windows/release.sha256`. The package is **unsigned**; real elevated
-Windows VM acceptance is still pending, and Windows SmartScreen may warn until
-a release is [Authenticode-signed](https://learn.microsoft.com/en-us/windows/win32/seccrypto/authenticode).
+SteadiPie 0.4.0 for Windows 10/11 x64 is published on the
+[0.4.0 release](https://github.com/MB-PieSec/SteadiPie/releases/tag/v0.4.0) as
+two unsigned preview downloads:
+
+- **Setup .exe:** `SteadiPie-0.4.0-windows-x64-setup.exe` with a sibling
+  `.sha256` sidecar
+  ([download setup](https://github.com/MB-PieSec/SteadiPie/releases/download/v0.4.0/SteadiPie-0.4.0-windows-x64-setup.exe) ·
+  [SHA-256 sidecar](https://github.com/MB-PieSec/SteadiPie/releases/download/v0.4.0/SteadiPie-0.4.0-windows-x64-setup.exe.sha256)).
+  The NSIS wrapper requests elevation, unpacks the same package payload to a
+  temporary folder and runs its bundled `install.ps1` with default options.
+- **ZIP:** `SteadiPie-0.4.0-windows-x64.zip` with a sibling `.sha256` sidecar
+  and `SHA256SUMS.txt` inside the archive
+  ([download ZIP](https://github.com/MB-PieSec/SteadiPie/releases/download/v0.4.0/SteadiPie-0.4.0-windows-x64.zip) ·
+  [SHA-256 sidecar](https://github.com/MB-PieSec/SteadiPie/releases/download/v0.4.0/SteadiPie-0.4.0-windows-x64.zip.sha256)).
+  Use the ZIP for manual extraction or the `install.ps1` options below.
+
+The source repository also tracks the current ZIP hash in
+`packaging/windows/release.sha256`. Both packages and the setup wrapper are
+**unsigned**; real elevated Windows VM acceptance is still pending, and
+Windows SmartScreen may warn until a release is
+[Authenticode-signed](https://learn.microsoft.com/en-us/windows/win32/seccrypto/authenticode).
 Related: [Windows build](WINDOWS.md) · [VM checklist](WINDOWS_VM.md).
 
 ## Package contents
+
+The setup `.exe` embeds this same folder and extracts it to a temporary
+directory before running `install.ps1`:
 
 ```
 SteadiPie-<version>-windows-x64/
@@ -50,23 +64,30 @@ protected IPC commands; edit it from an elevated prompt, not as a normal user.
 ## Install or upgrade
 
 1. Snapshot your VM or choose a disposable Windows 10/11 x64 machine.
-2. Extract the ZIP (do not run from inside the ZIP preview).
-3. Open **PowerShell as Administrator** in the extracted folder and run:
+2. Verify the download against its `.sha256` sidecar (or `SHA256SUMS.txt`).
+3. Install with either:
+   - **Setup .exe:** double-click `SteadiPie-0.4.0-windows-x64-setup.exe`,
+     approve the UAC elevation prompt and follow the wizard. It runs
+     `install.ps1` with default options.
+   - **ZIP:** extract the archive (do not run from inside the ZIP preview),
+     open **PowerShell as Administrator** in the extracted folder and run:
 
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
-```
+     ```powershell
+     powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
+     ```
 
-(or right-click `install.cmd` → **Run as administrator**). The script checks
-every packaged file against `SHA256SUMS.txt` before changing the machine,
-stages and re-hashes the new payload, stops/disarms an existing installation
-before replacing files, runs `steadipie-win-svc.exe install`, locks the
-private ProgramData tree to SYSTEM/Administrators, writes the installing
-user's SID to `%ProgramData%\steadipie\users.conf`, starts the service,
-registers the browser native messaging host for the current user
-(`--register`), creates Start Menu shortcuts and adds the uninstall entry.
-On failure the previous installation is restored where possible; firewall
-rules remain disarmed and must be re-armed manually.
+     (or right-click `install.cmd` → **Run as administrator**).
+
+   The script checks every packaged file against `SHA256SUMS.txt` before
+   changing the machine, stages and re-hashes the new payload, stops/disarms
+   an existing installation before replacing files, runs
+   `steadipie-win-svc.exe install`, locks the private ProgramData tree to
+   SYSTEM/Administrators, writes the installing user's SID to
+   `%ProgramData%\steadipie\users.conf`, starts the service, registers the
+   browser native messaging host for the current user (`--register`), creates
+   Start Menu shortcuts and adds the uninstall entry. On failure the previous
+   installation is restored where possible; firewall rules remain disarmed and
+   must be re-armed manually.
 
 Options: `-UserSid S-1-5-...`, `-NoServiceStart`, `-NoNativeHost`. Paths are
 fixed to `%ProgramFiles%\SteadiPie` and `%ProgramData%\steadipie`. By default
@@ -111,21 +132,26 @@ only.
 
 ## Release artifact and upload
 
-The 0.4.0 Windows preview artifact is published on GitHub Release `v0.4.0` as
-`SteadiPie-0.4.0-windows-x64.zip` and its `.sha256` sidecar. It was uploaded
-unsigned before real-VM acceptance; the landing page and docs label it as an
-unsigned preview requiring a disposable VM. To publish a fully signed release
-after Authenticode signing and real-VM acceptance:
+The 0.4.0 Windows preview artifacts are published on GitHub Release `v0.4.0`:
+`SteadiPie-0.4.0-windows-x64-setup.exe` and
+`SteadiPie-0.4.0-windows-x64.zip`, each with a `.sha256` sidecar. They were
+uploaded unsigned before real-VM acceptance; the landing page and docs label
+them as unsigned previews requiring a disposable VM. To publish a fully signed
+release after Authenticode signing and real-VM acceptance:
 
 ```powershell
 tools\sign.ps1 -Directory C:\path\to\build-win-release -CertificateThumbprint <THUMBPRINT>
 ```
 
 Then rebuild `SteadiPie-0.4.0-windows-x64.zip` with
-`packaging/windows/build_package.py`, verify the sibling `.sha256`, update
+`packaging/windows/build_package.py`, rebuild the setup wrapper with
+`packaging/windows/build_setup.py --zip <zip> --output-dir dist/windows`,
+verify the sibling `.sha256` files, update
 `packaging/windows/release.sha256`, and upload/replace the release assets with
-`gh release upload v0.4.0 --clobber ...`. CI does not sign or publish releases;
-the release workflow only uploads a workflow artifact.
+`gh release upload v0.4.0 --clobber ...`. CI does not sign or publish
+releases; the release workflow only uploads a workflow artifact. The setup
+wrapper itself is not Authenticode-signed either; sign both the executables and
+the setup `.exe` before a signed public release.
 
 ## Uninstall and recovery
 
@@ -160,6 +186,10 @@ Build/packaging from Linux after a Release cross-build:
 python3 packaging/windows/build_package.py \
   --build-dir /path/to/build-win-release \
   --output-dir dist/windows
+python3 packaging/windows/build_setup.py \
+  --zip dist/windows/SteadiPie-0.4.0-windows-x64.zip \
+  --output-dir dist/windows
 ```
 
-See `docs/WINDOWS_VM.md` for the elevated real-Windows acceptance checklist.
+`build_setup.py` requires `makensis` (Ubuntu: `sudo apt install nsis`; MSYS2:
+`mingw-w64-x86_64-nsis`). See `docs/WINDOWS_VM.md` for the elevated real-Windows acceptance checklist.

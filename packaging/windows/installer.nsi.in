@@ -1,0 +1,70 @@
+Unicode true
+!include "MUI2.nsh"
+!include "x64.nsh"
+
+!ifndef PACKAGE_DIR
+  !error "PACKAGE_DIR define is required"
+!endif
+!ifndef OUT_FILE
+  !error "OUT_FILE define is required"
+!endif
+!ifndef OUT_NAME
+  !error "OUT_NAME define is required"
+!endif
+!ifndef ICON_FILE
+  !error "ICON_FILE define is required"
+!endif
+
+Name "@MW_PRODUCT_NAME@ @PROJECT_VERSION@ Setup"
+OutFile "${OUT_FILE}"
+InstallDir "$TEMP"
+RequestExecutionLevel admin
+Icon "${ICON_FILE}"
+BrandingText "@MW_PRODUCT_NAME@ @PROJECT_VERSION@"
+ShowInstDetails show
+SetCompressor /SOLID lzma
+
+VIProductVersion "@PROJECT_VERSION@.0"
+VIAddVersionKey /LANG=1033 "CompanyName" "@MW_PRODUCT_NAME@ contributors"
+VIAddVersionKey /LANG=1033 "FileDescription" "@MW_PRODUCT_NAME@ @PROJECT_VERSION@ Windows setup"
+VIAddVersionKey /LANG=1033 "FileVersion" "@PROJECT_VERSION@"
+VIAddVersionKey /LANG=1033 "InternalName" "@MW_PRODUCT_SLUG@"
+VIAddVersionKey /LANG=1033 "LegalCopyright" "@MW_PRODUCT_NAME@ contributors (GPL-3.0-or-later)"
+VIAddVersionKey /LANG=1033 "OriginalFilename" "${OUT_NAME}"
+VIAddVersionKey /LANG=1033 "ProductName" "@MW_PRODUCT_NAME@"
+VIAddVersionKey /LANG=1033 "ProductVersion" "@PROJECT_VERSION@"
+
+!define MUI_ABORTWARNING
+!define MUI_WELCOMEPAGE_TITLE "@MW_PRODUCT_NAME@ @PROJECT_VERSION@ Setup"
+!define MUI_WELCOMEPAGE_TEXT "This installs @MW_PRODUCT_NAME@ @PROJECT_VERSION@ for Windows 10/11 x64.$\r$\n$\r$\nThe package is unsigned and real elevated Windows VM acceptance is still pending. Use a disposable VM snapshot.$\r$\n$\r$\nThe installer unpacks the same payload as the ZIP and runs its elevated install.ps1 (default options)."
+!define MUI_FINISHPAGE_TITLE "@MW_PRODUCT_NAME@ installed"
+!define MUI_FINISHPAGE_TEXT "@MW_PRODUCT_NAME@ @PROJECT_VERSION@ is installed. Launch it from the Start Menu and configure IP-check endpoints before arming the kill switch."
+
+!insertmacro MUI_PAGE_WELCOME
+!insertmacro MUI_PAGE_INSTFILES
+!insertmacro MUI_PAGE_FINISH
+!insertmacro MUI_LANGUAGE "English"
+
+Function .onInit
+  ${IfNot} ${RunningX64}
+    MessageBox MB_ICONSTOP "This installer requires 64-bit Windows 10 or 11."
+    Quit
+  ${EndIf}
+FunctionEnd
+
+Section "Install" SecInstall
+  InitPluginsDir
+  SetOutPath "$PLUGINSDIR\package"
+  File /r "${PACKAGE_DIR}\*"
+
+  DetailPrint "Running @MW_PRODUCT_NAME@ installer..."
+  StrCpy $0 0
+  ${DisableX64FSRedirection}
+  ExecWait '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\package\install.ps1"' $0
+  ${EnableX64FSRedirection}
+  ${If} $0 != 0
+    MessageBox MB_ICONSTOP "Installation failed (exit code $0). See the PowerShell window for details, or use the ZIP package and run install.ps1 from an elevated prompt."
+    SetErrorLevel $0
+    Quit
+  ${EndIf}
+SectionEnd

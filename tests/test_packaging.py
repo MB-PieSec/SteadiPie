@@ -765,18 +765,22 @@ def main():
     check("windows-msys2:" in ci_text and "windows-cross-wine:" in ci_text,
           "CI must define MSYS2 and Linux-cross/Wine Windows jobs")
     check("msys2/setup-msys2" in ci_text and
-          "scripts/fetch_windows_cross_deps.py" in ci_text,
-          "Windows CI must install MSYS2 deps and fetch cross-build libraries")
+          "scripts/fetch_windows_cross_deps.py" in ci_text and
+          "mingw-w64-x86_64-nsis" in ci_text,
+          "Windows CI must install MSYS2 deps, nsis and fetch cross-build libraries")
     check("xvfb-run" in ci_text and " wine " in ci_text and
-          "wine64" not in ci_text,
-          "Linux-cross Wine CI must install wine, xvfb and run under Xvfb")
+          "wine64" not in ci_text and " nsis" in ci_text,
+          "Linux-cross Wine CI must install wine, xvfb, nsis and run under Xvfb")
     release_wf = (repo / ".github" / "workflows" /
                   "release-windows.yml").read_text()
     check("workflow_dispatch" in release_wf and
           "actions/upload-artifact" in release_wf and
           "build_package.py" in release_wf and
+          "build_setup.py" in release_wf and
+          "nsis" in release_wf and
+          "*-setup.exe" in release_wf and
           "sha256sum -c" in release_wf,
-          "Windows release workflow must build/verify/upload package artifact")
+          "Windows release workflow must build/verify/upload ZIP and setup artifacts")
     pages_text = (repo / ".github" / "workflows" / "pages.yml").read_text()
     check("packaging/windows/release.sha256" in pages_text,
           "Pages workflow paths must include the tracked Windows release hash")

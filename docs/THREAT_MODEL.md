@@ -833,9 +833,12 @@ Related: [firewall and kill switch](FIREWALL.md) · [DNS](DNS.md) ·
   removing binaries, runs the service uninstaller to restore DNS, and removes
   shortcuts/registry/Program Files (ProgramData and LocalAppData kept unless
   `-Purge`, which also rejects reparse-point trees before recursive removal).
-  An elevated PowerShell script installer from the ZIP is used instead of
-  NSIS/WiX/MSI (no installer-toolchain dependency), and `<slug>-win*.exe`
-  names are retained.
+  The elevated PowerShell script installer in the ZIP remains the single
+  install implementation, and an unsigned NSIS setup wrapper embeds the same
+  ZIP payload, requests elevation, extracts to a temporary directory and runs
+  `install.ps1` with default options; `<slug>-win*.exe` names are retained.
+  The setup wrapper adds no new install privileges or checksums beyond the
+  unchanged SHA-256 verification in `install.ps1`.
   `tools/sign.ps1` is an explicit Authenticode signing hook; the current
   cross-built artifact is unsigned. What this does not cover: PowerShell
   scripts and `icacls` ACL/ownership changes were not executed on a real
@@ -850,13 +853,13 @@ Related: [firewall and kill switch](FIREWALL.md) · [DNS](DNS.md) ·
   `.github/workflows/release-windows.yml` builds the Release ZIP, runs package
   checks and verifies the `.sha256` sidecar, but only uploads a workflow
   artifact: it never creates a GitHub Release and holds no secrets.
-  `packaging/windows/release.sha256` tracks the local 0.4.0 Windows artifact
-  hash for the landing page dev-preview row; the site lists Windows
-  install/VM docs and does not link to nonexistent v0.4.0 GitHub assets.
-  What this does not cover: CI workflows were not executed in this local
-  environment, the Windows artifact is unsigned, and real elevated VM
-  acceptance of WFP/DNS/service/installer/desktop paths remains required
-  before publishing a release asset.
+  `packaging/windows/release.sha256` tracks the local 0.4.0 Windows ZIP hash
+  for the landing page dev-preview row; the 0.4.0 GitHub Release publishes the
+  unsigned ZIP and setup `.exe` wrapper plus the Linux packages and SHA-256
+  sidecars/`SHA256SUMS`, and the site links to them and to the install/VM
+  docs. What this does not cover: the Windows artifacts are unsigned, and
+  real elevated VM acceptance of WFP/DNS/service/installer/desktop paths
+  remains required before calling a release signed/accepted.
 - Windows global panic hotkey: `steadipie-win-hotkey.exe` runs as the
   normal user in an interactive desktop session and registers one combo via
   `RegisterHotKey(NULL, ..., MOD_NOREPEAT, ...)`; it has no window or shell,

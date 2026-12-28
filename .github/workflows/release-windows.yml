@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   windows-release-package:
-    name: Build Windows x64 Release ZIP
+    name: Build Windows x64 Release ZIP and Setup
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -20,7 +20,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential cmake git curl ca-certificates zstd python3 \
-            nodejs openssl gcc-mingw-w64-x86-64
+            nodejs openssl gcc-mingw-w64-x86-64 nsis
       - name: Fetch MSYS2 cross-build libraries
         run: python3 scripts/fetch_windows_cross_deps.py --prefix /tmp/msys2/mingw64
       - name: Configure Release
@@ -34,7 +34,11 @@ jobs:
         run: python3 tests/test_windows_package.py --build-dir build-win
       - name: Build ZIP and SHA-256 sidecar
         run: python3 packaging/windows/build_package.py --build-dir build-win --output-dir dist/windows
-      - name: Verify sidecar
+      - name: Build setup .exe and SHA-256 sidecar
+        run: |
+          zip=$(ls dist/windows/*-windows-x64.zip)
+          python3 packaging/windows/build_setup.py --zip "$zip" --output-dir dist/windows
+      - name: Verify sidecars
         run: cd dist/windows && sha256sum -c ./*.sha256
       - name: Upload package artifact
         uses: actions/upload-artifact@v4
@@ -43,4 +47,6 @@ jobs:
           path: |
             dist/windows/*.zip
             dist/windows/*.zip.sha256
+            dist/windows/*-setup.exe
+            dist/windows/*-setup.exe.sha256
           if-no-files-found: error

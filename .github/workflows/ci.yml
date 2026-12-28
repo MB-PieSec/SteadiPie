@@ -79,6 +79,7 @@ jobs:
             mingw-w64-x86_64-cmake
             mingw-w64-x86_64-ninja
             mingw-w64-x86_64-python
+            mingw-w64-x86_64-nsis
             mingw-w64-x86_64-curl
             mingw-w64-x86_64-openssl
             curl
@@ -106,7 +107,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential cmake git curl ca-certificates zstd python3 \
-            nodejs openssl xvfb wine gcc-mingw-w64-x86-64
+            nodejs openssl xvfb wine gcc-mingw-w64-x86-64 nsis
       - name: Fetch MSYS2 cross-build libraries
         run: python3 scripts/fetch_windows_cross_deps.py --prefix /tmp/msys2/mingw64
       - name: Configure

@@ -836,8 +836,12 @@ is not autostarted; the user starts it from Settings or manually.
   libcurl/OpenSSL/libsodium/libmaxminddb build), adds the generated Chromium/
   Firefox extension bundles, CUI and MSYS2 license files, docs, rendered
   PowerShell scripts and a SHA-256 manifest, then writes
-  `SteadiPie-<version>-windows-x64.zip` plus a `.sha256` sidecar. The real
-  cross-compiled Release artifact is written to `dist/windows/` (gitignored).
+  `SteadiPie-<version>-windows-x64.zip` plus a `.sha256` sidecar.
+  `packaging/windows/build_setup.py --zip <zip> --output-dir DIR` wraps that
+  exact ZIP payload in an unsigned NSIS setup executable
+  (`SteadiPie-<version>-windows-x64-setup.exe` plus `.sha256`) using
+  `packaging/windows/installer.nsi.in`; `makensis` is required. The real
+  cross-compiled Release artifacts are written to `dist/windows/` (gitignored).
 - **Install layout:** `%ProgramFiles%\SteadiPie\` holds all six binaries,
   runtime DLLs, `extension\chromium|firefox`, docs/licenses and
   `uninstall.ps1`; `%ProgramData%\steadipie\` is the private service state
@@ -848,10 +852,14 @@ is not autostarted; the user starts it from Settings or manually.
   shortcuts and an `HKLM\...\Uninstall\steadipie` entry are created; both
   uninstall entry points request elevation (the installer script itself
   requires an elevated prompt).
-- **Installer choice:** the package ships an elevated PowerShell script installer
-  from the ZIP instead of NSIS/WiX/MSI, avoiding a new installer toolchain
-  dependency, and keeps the `<slug>-win*.exe` binary names used by
-  the Windows binaries. Fixed per-machine paths are used (`%ProgramFiles%\SteadiPie`,
+- **Installer choice:** the ZIP ships the elevated PowerShell script installer
+  (`install.ps1`/`install.cmd`) as the single install implementation, and an
+  unsigned NSIS wrapper (`SteadiPie-<version>-windows-x64-setup.exe`) embeds
+  the same ZIP payload, requests elevation via its `requireAdministrator`
+  manifest, extracts to a temporary directory and runs `install.ps1` with
+  default options. The wrapper keeps the `<slug>-win*.exe` binary names used
+  by the Windows binaries, and `makensis` is a packaging dependency. Fixed
+  per-machine paths are used (`%ProgramFiles%\SteadiPie`,
   `%ProgramData%\steadipie`); custom `-InstallDir`/`-DataDir` are not options.
 - **Install/upgrade (`install.ps1` / `install.cmd`, elevated):** verifies
   every packaged file against `SHA256SUMS.txt` before any machine change;
@@ -910,37 +918,38 @@ The project version is **0.4.0**. Windows x64 workflow coverage is in
 
 - `windows-msys2` runs a native Windows MSYS2 MinGW-w64 Release configure,
   build and `ctest` (including `win_packaging`).
-- `windows-cross-wine` installs `gcc-mingw-w64-x86-64`, `wine` and `xvfb`,
+- `windows-cross-wine` installs `gcc-mingw-w64-x86-64`, `wine`, `xvfb` and `nsis`,
   fetches the MSYS2 libraries with `scripts/fetch_windows_cross_deps.py`,
   cross-builds Debug, warms the Wine prefix headlessly and runs the Wine CTest
   suite under Xvfb.
 
 `.github/workflows/release-windows.yml` (manual dispatch or `v*` tag) builds
-the Release package with `packaging/windows/build_package.py`, verifies the
-`.sha256` sidecar and uploads the ZIP + sidecar as a workflow artifact. It does
-**not** create or upload a GitHub Release; release publishing remains a manual,
-explicit step after Authenticode signing and the VM checklist.
+the Release ZIP with `packaging/windows/build_package.py`, builds the setup
+`.exe` wrapper with `packaging/windows/build_setup.py`, verifies all `.sha256`
+sidecars and uploads the ZIP, setup `.exe` and sidecars as a workflow artifact.
+It does **not** create or upload a GitHub Release; release publishing remains a
+manual, explicit step after Authenticode signing and the VM checklist.
 
 Tracked release metadata lives in `packaging/windows/release.sha256` (current
 `SteadiPie-0.4.0-windows-x64.zip` hash); `scripts/build_site.py` renders it on
-the landing page as an honest dev-preview artifact. Docs/site now include the
-Windows install guide (`README-Windows.md`/`docs/WINDOWS_INSTALL.md`) and VM
-checklist (`docs/WINDOWS_VM.md`), and the landing page download rows point to
-build/install guides rather than nonexistent v0.4.0 GitHub download links.
-No 0.4.0 GitHub Release asset has been uploaded; when the owner chooses to
-publish, sign the binaries with `tools/sign.ps1`, rebuild the ZIP, verify
-`sha256sum -c`, then:
+the landing page as an honest dev-preview artifact. The 0.4.0 GitHub Release
+publishes the unsigned Windows ZIP, the unsigned setup `.exe` wrapper, the
+Linux DEB/RPM/Arch packages and their SHA-256 sidecars/`SHA256SUMS`; landing
+page, README and docs link to those assets and to the install/VM guides. To
+publish a future signed release, sign the binaries with `tools/sign.ps1`,
+rebuild the ZIP and setup wrapper, verify `sha256sum -c`, then:
 
 ```
-gh release create v0.4.0 --title "SteadiPie 0.4.0 Beta" --notes-file CHANGELOG.md
-gh release upload v0.4.0 SteadiPie-0.4.0-windows-x64.zip \
-  SteadiPie-0.4.0-windows-x64.zip.sha256
+gh release create vX.Y.Z --title "SteadiPie X.Y.Z" --notes-file CHANGELOG.md
+gh release upload vX.Y.Z SteadiPie-X.Y.Z-windows-x64.zip \
+  SteadiPie-X.Y.Z-windows-x64.zip.sha256 \
+  SteadiPie-X.Y.Z-windows-x64-setup.exe \
+  SteadiPie-X.Y.Z-windows-x64-setup.exe.sha256
 ```
 
-(Include the 0.4.0 Linux DEB/RPM/Arch artifacts and aggregate `SHA256SUMS` if
-they are published too.) Real elevated Windows VM acceptance remains pending;
-Wine/CI does not substitute for WFP/DNS/installer/desktop checks on a clean
-Windows VM.
+(Include the Linux DEB/RPM/Arch artifacts and aggregate `SHA256SUMS` too.)
+Real elevated Windows VM acceptance remains pending; Wine/CI does not
+substitute for WFP/DNS/installer/desktop checks on a clean Windows VM.
 
 ## Cross-build from Linux (MinGW-w64)
 
@@ -948,7 +957,7 @@ Windows 10 and Windows 11 x64 are the target floor (`_WIN32_WINNT=0x0A00`).
 Install the toolchain and Wine (Wine runs the Windows tests):
 
 ```
-sudo apt install gcc-mingw-w64-x86-64 wine python3 zstd
+sudo apt install gcc-mingw-w64-x86-64 wine python3 zstd nsis
 ```
 
 The Windows build requires libcurl, OpenSSL, libsodium and libmaxminddb
@@ -958,7 +967,8 @@ cross-built prefix. The needed MSYS2 packages in a MinGW-w64 shell are:
 
 ```
 pacman -S --needed mingw-w64-x86_64-curl mingw-w64-x86_64-openssl \
-  mingw-w64-x86_64-libsodium mingw-w64-x86_64-libmaxminddb
+  mingw-w64-x86_64-libsodium mingw-w64-x86_64-libmaxminddb \
+  mingw-w64-x86_64-nsis
 ```
 
 For a Linux cross-build, fetch those MSYS2 packages into a `mingw64` prefix
@@ -1027,7 +1037,8 @@ dependency packages once:
 pacman -S --needed mingw-w64-x86_64-gcc mingw-w64-x86_64-cmake \
   mingw-w64-x86_64-ninja mingw-w64-x86_64-python \
   mingw-w64-x86_64-git mingw-w64-x86_64-curl mingw-w64-x86_64-openssl \
-  mingw-w64-x86_64-libsodium mingw-w64-x86_64-libmaxminddb
+  mingw-w64-x86_64-libsodium mingw-w64-x86_64-libmaxminddb \
+  mingw-w64-x86_64-nsis
 cmake -S . -B build-win -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build-win
 ctest --test-dir build-win --output-on-failure

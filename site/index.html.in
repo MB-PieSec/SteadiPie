@@ -187,7 +187,7 @@
           <li><strong>WebRTC is restricted, not masked.</strong> The extension applies a browser policy; it does not forge ICE candidates.</li>
           <li><strong>The browser extension is load-unpacked.</strong> There is no web-store listing: use Load unpacked in Chromium or Brave, or Load Temporary Add-on in Firefox.</li>
           <li><strong>DNS rules have limits.</strong> Direct DNS on ports 53 and 853 is dropped during takeover; DoH on port 443 is not blocked.</li>
-          <li><strong>Beta, Linux and Windows preview.</strong> Packages are unsigned and clean-VM install acceptance is still pending; the Windows ZIP uses an unsigned PowerShell installer and still needs real-VM WFP/DNS/installer checks. Try it in a disposable VM first.</li>
+          <li><strong>Beta, Linux and Windows preview.</strong> Packages are unsigned and clean-VM install acceptance is still pending; the Windows setup .exe wraps an unsigned PowerShell installer and still needs real-VM WFP/DNS/installer checks. Try it in a disposable VM first.</li>
         </ul>
       </div>
     </section>
@@ -235,15 +235,15 @@
           <article class="package-row">
             <div class="package-name">
               <h3>Windows 10/11 x64</h3>
-              <p>ZIP · PowerShell installer · preview (unsigned)</p>
+              <p>Setup .exe · preview (unsigned)</p>
             </div>
-            <code>@WINDOWS_ZIP_FILE@</code>
-            <a class="button button-secondary button-small" href="https://github.com/MB-PieSec/@MW_PRODUCT_NAME@/releases/download/v@PROJECT_VERSION@/@WINDOWS_ZIP_FILE@">Download Windows ZIP</a>
+            <code>@WINDOWS_SETUP_FILE@</code>
+            <a class="button button-secondary button-small" href="https://github.com/MB-PieSec/@MW_PRODUCT_NAME@/releases/download/v@PROJECT_VERSION@/@WINDOWS_SETUP_FILE@">Download Windows setup</a>
           </article>
         </div>
 
         <div class="install-notes">
-          <p><strong>@PROJECT_VERSION@ Windows preview:</strong> Unsigned ZIP; real elevated Windows VM acceptance is still pending — use a disposable VM snapshot. See the <a href="docs/windows-install.html">Windows installation guide</a> and <a href="docs/windows-vm.html">VM checklist</a>; verify downloads with the <a href="https://github.com/MB-PieSec/@MW_PRODUCT_NAME@/releases/download/v@PROJECT_VERSION@/@WINDOWS_ZIP_FILE@.sha256">SHA-256 sidecar</a>.</p>
+          <p><strong>@PROJECT_VERSION@ Windows preview:</strong> Unsigned setup .exe or <a href="https://github.com/MB-PieSec/@MW_PRODUCT_NAME@/releases/download/v@PROJECT_VERSION@/@WINDOWS_ZIP_FILE@">ZIP</a>; real elevated Windows VM acceptance is still pending — use a disposable VM snapshot. See the <a href="docs/windows-install.html">Windows installation guide</a> and <a href="docs/windows-vm.html">VM checklist</a>; verify with the <a href="https://github.com/MB-PieSec/@MW_PRODUCT_NAME@/releases/download/v@PROJECT_VERSION@/@WINDOWS_SETUP_FILE@.sha256">setup SHA-256 sidecar</a> or <a href="https://github.com/MB-PieSec/@MW_PRODUCT_NAME@/releases/download/v@PROJECT_VERSION@/@WINDOWS_ZIP_FILE@.sha256">ZIP sidecar</a>.</p>
           <p>Packages are unsigned. Verify downloads against the published SHA256SUMS or sidecar before installing. The service starts disarmed and contacts no endpoint until you choose one in Settings.</p>
           <p>@MW_PRODUCT_NAME@ can change firewall, DNS and timezone state. Read the <a href="docs/recovery.html">recovery guide</a> and the <a href="docs/install-test.html">install checklist</a> first.</p>
         </div>

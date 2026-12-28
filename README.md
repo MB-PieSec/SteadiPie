@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/MB-PieSec/SteadiPie/releases/download/v0.4.0/SteadiPie-0.4.0-windows-x64.zip"><strong>Download 0.4.0 Beta Windows x64 ZIP preview (unsigned)</strong></a><br>
+  <a href="https://github.com/MB-PieSec/SteadiPie/releases/download/v0.4.0/SteadiPie-0.4.0-windows-x64-setup.exe"><strong>Download 0.4.0 Beta Windows x64 setup (.exe, unsigned)</strong></a><br>
   <a href="https://github.com/MB-PieSec/SteadiPie/releases/download/v0.4.0/steadipie_0.4.0_amd64.deb"><strong>Download 0.4.0 Beta Linux .deb (Debian/Ubuntu amd64)</strong></a>
 </p>
 
@@ -59,7 +59,7 @@ SteadiPie works **with** the connection you already use — a VPN tunnel or your
 | Platform | Status |
 |---|---|
 | **Linux** | Primary platform. Full daemon, CUI desktop UI, CLI, launcher, systemd unit, browser extension and packaging definitions for DEB, RPM and Arch. |
-| **Windows** | **Preview port complete (0.4.0).** Shared CUI desktop app, WFP firewall and per-app rules, Windows service, named-pipe IPC, local DNS resolver and takeover, encrypted site history, browser native host, launcher/hardened browser, hotkey helper and PowerShell ZIP installer are implemented and tested locally with MinGW/Wine; CI jobs are wired for native MSYS2 and Linux-cross/Wine. Real elevated Windows VM acceptance and Authenticode signing still remain; see [Windows build](docs/WINDOWS.md), [Windows install](docs/WINDOWS_INSTALL.md) and [VM checklist](docs/WINDOWS_VM.md). |
+| **Windows** | **Preview port complete (0.4.0).** Shared CUI desktop app, WFP firewall and per-app rules, Windows service, named-pipe IPC, local DNS resolver and takeover, encrypted site history, browser native host, launcher/hardened browser, hotkey helper, unsigned NSIS setup .exe wrapper and PowerShell ZIP installer are implemented and tested locally with MinGW/Wine; CI jobs are wired for native MSYS2 and Linux-cross/Wine. Real elevated Windows VM acceptance and Authenticode signing still remain; see [Windows build](docs/WINDOWS.md), [Windows install](docs/WINDOWS_INSTALL.md) and [VM checklist](docs/WINDOWS_VM.md). |
 
 ---
 
@@ -98,14 +98,20 @@ checklist are in [Install and acceptance test](docs/INSTALL_TEST.md).
 
 ### Windows 10/11 x64 — preview
 
-The 0.4.0 Windows artifact `SteadiPie-0.4.0-windows-x64.zip` is published as an
-**unsigned preview GitHub Release asset**:
-[SteadiPie-0.4.0-windows-x64.zip](https://github.com/MB-PieSec/SteadiPie/releases/download/v0.4.0/SteadiPie-0.4.0-windows-x64.zip) ·
-[SHA-256](https://github.com/MB-PieSec/SteadiPie/releases/download/v0.4.0/SteadiPie-0.4.0-windows-x64.zip.sha256).
-The package is unsigned and real elevated Windows VM acceptance is still
-pending; use a disposable VM snapshot. Verify the sidecar with
-`sha256sum -c` before extracting. To build it yourself from Linux, fetch the
-MSYS2 libraries and cross-build with the MinGW-w64 toolchain:
+The 0.4.0 Windows preview is published as **unsigned GitHub Release assets**:
+
+- [SteadiPie-0.4.0-windows-x64-setup.exe](https://github.com/MB-PieSec/SteadiPie/releases/download/v0.4.0/SteadiPie-0.4.0-windows-x64-setup.exe) ·
+  [SHA-256](https://github.com/MB-PieSec/SteadiPie/releases/download/v0.4.0/SteadiPie-0.4.0-windows-x64-setup.exe.sha256)
+- [SteadiPie-0.4.0-windows-x64.zip](https://github.com/MB-PieSec/SteadiPie/releases/download/v0.4.0/SteadiPie-0.4.0-windows-x64.zip) ·
+  [SHA-256](https://github.com/MB-PieSec/SteadiPie/releases/download/v0.4.0/SteadiPie-0.4.0-windows-x64.zip.sha256)
+
+The setup .exe embeds the same ZIP payload, requests elevation, and runs the
+bundled `install.ps1`; the ZIP remains for manual extraction. The packages are
+unsigned and real elevated Windows VM acceptance is still pending; use a
+disposable VM snapshot. Verify sidecars with `sha256sum -c` before running or
+extracting. To build them yourself from Linux (install `nsis` for the setup
+wrapper), fetch the MSYS2 libraries and cross-build with the MinGW-w64
+toolchain:
 
 ```bash
 python3 scripts/fetch_windows_cross_deps.py --prefix "$HOME/msys2/mingw64"
@@ -117,11 +123,14 @@ cmake --build build-win-release -j
 ctest --test-dir build-win-release --output-on-failure
 python3 packaging/windows/build_package.py \
   --build-dir build-win-release --output-dir dist/windows
+python3 packaging/windows/build_setup.py \
+  --zip dist/windows/SteadiPie-0.4.0-windows-x64.zip --output-dir dist/windows
 ```
 
-Verify the sidecar with `(cd dist/windows && sha256sum -c ./*.sha256)`, extract the ZIP on
-a disposable Windows 10/11 x64 VM snapshot, and run `install.ps1` from an
-elevated prompt. Follow [Windows installation](docs/WINDOWS_INSTALL.md) and the
+Verify the sidecars with `(cd dist/windows && sha256sum -c ./*.sha256)`, then run
+the setup `.exe` (or extract the ZIP and run `install.ps1` from an elevated
+prompt) on a disposable Windows 10/11 x64 VM snapshot. Follow
+[Windows installation](docs/WINDOWS_INSTALL.md) and the
 [Windows VM checklist](docs/WINDOWS_VM.md) for install/upgrade/uninstall,
 signing and WFP/DNS/timezone verification.
 
@@ -136,8 +145,8 @@ signing and WFP/DNS/timezone verification.
   `/usr/share/icons/hicolor/scalable/apps`; logrotate snippet under
   `/etc/logrotate.d/`; documentation, `LICENSE` and CUI third-party notices
   under `/usr/share/doc/steadipie/`.
-- No AppImage. Windows uses the elevated PowerShell ZIP installer described in
-  [Windows installation](docs/WINDOWS_INSTALL.md).
+- No AppImage. Windows uses the unsigned NSIS setup `.exe` wrapper around the
+  elevated PowerShell installer described in [Windows installation](docs/WINDOWS_INSTALL.md).
 
 ### Service and configuration
 
@@ -496,7 +505,7 @@ Core concepts are linked where they appear: [public IP](docs/IP_ENDPOINTS.md), [
 #### Windows preview
 
 - [Windows build](docs/WINDOWS.md) — port architecture, WFP/DNS/service/UI/installer, CI and remaining VM checks.
-- [Windows installation](docs/WINDOWS_INSTALL.md) — ZIP layout, elevated PowerShell install/upgrade/uninstall and signing hook.
+- [Windows installation](docs/WINDOWS_INSTALL.md) — setup .exe wrapper, ZIP layout, elevated PowerShell install/upgrade/uninstall and signing hook.
 - [Windows VM checklist](docs/WINDOWS_VM.md) — elevated real-Windows acceptance checklist and read-only smoke check.
 
 #### Project and maintenance

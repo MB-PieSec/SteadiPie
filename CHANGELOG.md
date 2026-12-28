@@ -22,7 +22,10 @@ All notable changes to SteadiPie are recorded here. Versions follow
   bundles, licenses, docs and a full `SHA256SUMS.txt` manifest plus `.sha256`
   sidecar, an elevated PowerShell installer/uninstaller, Authenticode signing
   hook and read-only VM smoke check (`docs/WINDOWS_INSTALL.md`,
-  `docs/WINDOWS_VM.md`).
+  `docs/WINDOWS_VM.md`). An unsigned NSIS setup `.exe` wrapper
+  (`packaging/windows/build_setup.py`) embeds the same ZIP payload, requests
+  elevation and runs the bundled `install.ps1`; the ZIP remains available for
+  manual extraction.
 - CI coverage for Windows x64 native MSYS2 builds and Linux-cross MinGW/Wine
   tests, plus a manual Windows release-package workflow and dependency fetch
   helper (`scripts/fetch_windows_cross_deps.py`).

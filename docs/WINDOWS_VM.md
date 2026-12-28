@@ -9,12 +9,13 @@ after install; it does not apply firewall rules.
 
 ## 1. Package and install
 
-1. Verify the archive hash: `Get-FileHash .\SteadiPie-*-windows-x64.zip -Algorithm SHA256`
-   matches the `.sha256` sidecar. Extract to a local folder.
-2. From an elevated PowerShell run `.\install.ps1` (or `install.cmd` as
-   administrator). Expect every `SHA256SUMS.txt` file verified, `installed
-   steadipie`, service running, Start Menu shortcuts created, and native-host
-   registration succeeded.
+1. Verify the download hash: `Get-FileHash .\SteadiPie-*-windows-x64-setup.exe`
+   and/or `.\SteadiPie-*-windows-x64.zip` matches the `.sha256` sidecar.
+2. Install either by running the setup `.exe` and approving UAC, or by
+   extracting the ZIP and running `.\install.ps1` from an elevated PowerShell
+   (or `install.cmd` as administrator). Expect every `SHA256SUMS.txt` file
+   verified, `installed steadipie`, service running, Start Menu shortcuts
+   created, and native-host registration succeeded.
 3. From the extracted package folder run `tools\vm-check.ps1` (elevated).
    Expect every payload, version resource, extension manifest, service
    running/status, WFP status read, five HKCU native-host keys, `users.conf`
@@ -93,10 +94,11 @@ installed `.exe`, and that `SHA256SUMS.txt` matches the signed files. Unsigned
 VM tests are acceptable for logic/acceptance but public downloads should be
 signed before release.
 
-The 0.4.0 preview artifact is published on GitHub Release `v0.4.0`
-(`SteadiPie-0.4.0-windows-x64.zip` plus `.sha256`; source repo tracks the hash
-in `packaging/windows/release.sha256`). It is unsigned; verify `Get-FileHash`
-matches the sidecar and tracked hash before installing. After signing and VM
-acceptance pass, rebuild, sign, update `packaging/windows/release.sha256`, and
-upload/replace the release assets so the site continues pointing at the tested
-artifact.
+The 0.4.0 preview artifacts are published on GitHub Release `v0.4.0`:
+`SteadiPie-0.4.0-windows-x64-setup.exe` and
+`SteadiPie-0.4.0-windows-x64.zip`, each with a `.sha256` sidecar (the source
+repo tracks the ZIP hash in `packaging/windows/release.sha256`). They are
+unsigned; verify `Get-FileHash` matches the sidecars before running or
+extracting. After signing and VM acceptance pass, rebuild, sign, update
+`packaging/windows/release.sha256`, and upload/replace the release assets so the
+site continues pointing at the tested artifacts.

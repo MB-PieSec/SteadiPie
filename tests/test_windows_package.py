@@ -64,6 +64,10 @@ def main():
         if tpl.name.endswith(".ps1.in"):
             check("@MW_PRODUCT_NAME@" in text and "@MW_PRODUCT_SLUG@" in text,
                   f"template {tpl.name} missing branding placeholders")
+        if tpl.name.endswith(".nsi.in"):
+            check("@MW_PRODUCT_NAME@" in text and "@MW_PRODUCT_SLUG@" in text and
+                  "@PROJECT_VERSION@" in text,
+                  f"template {tpl.name} missing branding/version placeholders")
 
     # Embedded version/icon resources on every production executable.
     objdump = shutil.which("x86_64-w64-mingw32-objdump") or shutil.which("objdump")
@@ -126,6 +130,65 @@ def main():
             check(sidecar.read_text().strip() ==
                   f"{digest}  {zip_path.name}",
                   "zip sidecar hash mismatch")
+
+        # Build the NSIS setup wrapper around the same ZIP payload.
+        setup_py = repo / "packaging" / "windows" / "build_setup.py"
+        makensis = shutil.which("makensis")
+        check(setup_py.is_file(), "packaging/windows/build_setup.py missing")
+        check(makensis is not None,
+              "makensis not found; install nsis to build the setup .exe")
+        if makensis is None:
+            return 1
+        run = subprocess.run(
+            [sys.executable, str(setup_py), "--zip", str(zip_path),
+             "--output-dir", str(out), "--makensis", makensis],
+            capture_output=True, text=True)
+        check(run.returncode == 0,
+              "build_setup.py failed: " + run.stderr.strip()[:400])
+        setup_name = f"{name}-{version}-windows-x64-setup.exe"
+        setup_path = out / setup_name
+        check(setup_path.is_file(), "setup .exe missing")
+        setup_sidecar = out / (setup_name + ".sha256")
+        check(setup_sidecar.is_file(), "setup .exe .sha256 sidecar missing")
+        if setup_path.is_file():
+            setup_data = setup_path.read_bytes()
+            check(setup_data[:2] == b"MZ", "setup .exe is not a PE file")
+            check(b"requireAdministrator" in setup_data,
+                  "setup .exe lacks requireAdministrator manifest")
+            check(name.encode("utf-16le") in setup_data,
+                  "setup .exe lacks embedded product name")
+            check(version.encode("utf-16le") in setup_data,
+                  "setup .exe lacks embedded product version")
+            if setup_sidecar.is_file():
+                digest = hashlib.sha256(setup_data).hexdigest()
+                check(setup_sidecar.read_text().strip() ==
+                      f"{digest}  {setup_name}",
+                      "setup .exe sidecar hash mismatch")
+            sevenzip = shutil.which("7z") or shutil.which("7za")
+            if sevenzip:
+                ex = out / "setup-extracted"
+                ex.mkdir(exist_ok=True)
+                seven = subprocess.run(
+                    [sevenzip, "x", "-y", "-o" + str(ex), str(setup_path)],
+                    capture_output=True, text=True)
+                check(seven.returncode == 0, "7z could not unpack setup .exe")
+                packed = ex / "$PLUGINSDIR" / "package"
+                expected = f"{name}-{version}-windows-x64"
+                with zipfile.ZipFile(zip_path) as zf:
+                    zipped = sorted(
+                        n[len(expected) + 1:] for n in zf.namelist()
+                        if n.startswith(expected + "/"))
+                    actual = sorted(
+                        p.relative_to(packed).as_posix()
+                        for p in packed.rglob("*") if p.is_file())
+                    check(actual == zipped,
+                          "setup .exe payload file list differs from ZIP")
+                    for rel in zipped:
+                        p = packed / rel
+                        if not p.is_file() or p.read_bytes() != zf.read(
+                                f"{expected}/{rel}"):
+                            check(False, f"setup .exe payload mismatch: {rel}")
+                            break
 
         root = f"{name}-{version}-windows-x64"
         with zipfile.ZipFile(zip_path) as zf:

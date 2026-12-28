@@ -14,16 +14,20 @@ steps below: see [Windows VM acceptance checklist](WINDOWS_VM.md) and
    Release (`-DCMAKE_BUILD_TYPE=Release`) and run CTest (under Wine or Windows
    MSYS2); run `python3 tests/test_windows_package.py --build-dir build-win`.
 2. Build `dist/windows/SteadiPie-0.4.0-windows-x64.zip` with
-   `packaging/windows/build_package.py --build-dir build-win --output-dir dist/windows`
-   and verify the `.sha256` sidecar and tracked `packaging/windows/release.sha256`.
-3. On an elevated disposable Windows 10/11 x64 VM snapshot, run `install.ps1`,
-   `tools\vm-check.ps1`, then the WFP `--dev-revert-after` drills, service
-   stop/crash/DNS/timezone checks, UI/tray/launcher/browser/hotkey checks and
-   upgrade/uninstall/purge tests in `WINDOWS_VM.md`.
-4. The 0.4.0 Windows preview ZIP is published as a GitHub Release asset but is
-   **unsigned** and real elevated VM acceptance is still pending. Sign with
-   `tools\sign.ps1`, rebuild and publish a signed release only after the VM
-   run passes.
+   `packaging/windows/build_package.py --build-dir build-win --output-dir dist/windows`,
+   then build `dist/windows/SteadiPie-0.4.0-windows-x64-setup.exe` with
+   `packaging/windows/build_setup.py --zip dist/windows/SteadiPie-0.4.0-windows-x64.zip --output-dir dist/windows`
+   (requires `nsis`), and verify both `.sha256` sidecars and the tracked
+   `packaging/windows/release.sha256`.
+3. On an elevated disposable Windows 10/11 x64 VM snapshot, test both the setup
+   `.exe` and the ZIP `install.ps1`, `tools\vm-check.ps1`, then the WFP
+   `--dev-revert-after` drills, service stop/crash/DNS/timezone checks,
+   UI/tray/launcher/browser/hotkey checks and upgrade/uninstall/purge tests in
+   `WINDOWS_VM.md`.
+4. The 0.4.0 Windows preview setup `.exe` and ZIP are published as GitHub
+   Release assets but are **unsigned** and real elevated VM acceptance is still
+   pending. Sign with `tools\sign.ps1`, rebuild both artifacts and publish a
+   signed release only after the VM run passes.
 
 ## Package build and metadata check
 

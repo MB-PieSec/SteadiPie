@@ -128,9 +128,11 @@ jobs:
           set -euo pipefail
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern 'SteadiPie-*-windows-x64.zip' --dir dist/linux --clobber
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern 'SteadiPie-*-windows-x64.zip.sha256' --dir dist/linux --clobber
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern 'SteadiPie-*-windows-x64-setup.exe' --dir dist/linux --clobber
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern 'SteadiPie-*-windows-x64-setup.exe.sha256' --dir dist/linux --clobber
           cd dist/linux
           ls -l
-          sha256sum *.deb *.rpm *.pkg.tar.zst SteadiPie-*-windows-x64.zip SteadiPie-*-windows-x64.zip.sha256 > SHA256SUMS
+          sha256sum *.deb *.rpm *.pkg.tar.zst SteadiPie-*-windows-x64.zip SteadiPie-*-windows-x64.zip.sha256 SteadiPie-*-windows-x64-setup.exe SteadiPie-*-windows-x64-setup.exe.sha256 > SHA256SUMS
           cat SHA256SUMS
       - name: Upload packages and SHA256SUMS
         env:

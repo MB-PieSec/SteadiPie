@@ -309,12 +309,19 @@ def main():
             if windows_zip:
                 win_zip_url = (f"https://github.com/MB-PieSec/{product}/releases/download/"
                                f"v{version}/{windows_zip}")
+                win_setup = f"{product}-{version}-windows-x64-setup.exe"
+                win_setup_url = (f"https://github.com/MB-PieSec/{product}/releases/download/"
+                                 f"v{version}/{win_setup}")
                 if win_zip_url not in html_text:
                     errors.append("landing page does not link the published Windows ZIP")
                 if win_zip_url + ".sha256" not in html_text:
                     errors.append("landing page does not link the Windows ZIP SHA-256 sidecar")
-                if windows_zip not in html_text:
-                    errors.append(f"landing page does not list {windows_zip}")
+                if win_setup_url not in html_text:
+                    errors.append("landing page does not link the published Windows setup .exe")
+                if win_setup_url + ".sha256" not in html_text:
+                    errors.append("landing page does not link the Windows setup SHA-256 sidecar")
+                if windows_zip not in html_text or win_setup not in html_text:
+                    errors.append("landing page does not list both Windows downloads")
             if windows_sha and windows_sha in html_text:
                 errors.append("landing page should leave the Windows SHA-256 to the sidecar")
             for phrase in (f"{version} Windows preview",
