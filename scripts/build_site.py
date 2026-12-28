@@ -154,10 +154,10 @@ def sidebar_html(active_slug):
                 + "</div>"
             )
         parts.append(
-            '<div class="docs-group">'
+            f'<section class="docs-group" aria-label="{html.escape(group, quote=True)}">'
             f'<p class="docs-group-title">{html.escape(group)}</p>'
             + "".join(blocks)
-            + "</div>"
+            + "</section>"
         )
     return "".join(parts)
 
