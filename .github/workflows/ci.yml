@@ -79,7 +79,6 @@ jobs:
             mingw-w64-x86_64-cmake
             mingw-w64-x86_64-ninja
             mingw-w64-x86_64-python
-            mingw-w64-x86_64-nsis
             mingw-w64-x86_64-curl
             mingw-w64-x86_64-openssl
             curl

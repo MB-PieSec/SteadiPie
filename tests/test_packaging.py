@@ -765,9 +765,8 @@ def main():
     check("windows-msys2:" in ci_text and "windows-cross-wine:" in ci_text,
           "CI must define MSYS2 and Linux-cross/Wine Windows jobs")
     check("msys2/setup-msys2" in ci_text and
-          "scripts/fetch_windows_cross_deps.py" in ci_text and
-          "mingw-w64-x86_64-nsis" in ci_text,
-          "Windows CI must install MSYS2 deps, nsis and fetch cross-build libraries")
+          "scripts/fetch_windows_cross_deps.py" in ci_text,
+          "Windows CI must install MSYS2 deps and fetch cross-build libraries")
     check("xvfb-run" in ci_text and " wine " in ci_text and
           "wine64" not in ci_text and " nsis" in ci_text,
           "Linux-cross Wine CI must install wine, xvfb, nsis and run under Xvfb")

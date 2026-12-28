@@ -840,8 +840,11 @@ is not autostarted; the user starts it from Settings or manually.
   `packaging/windows/build_setup.py --zip <zip> --output-dir DIR` wraps that
   exact ZIP payload in an unsigned NSIS setup executable
   (`SteadiPie-<version>-windows-x64-setup.exe` plus `.sha256`) using
-  `packaging/windows/installer.nsi.in`; `makensis` is required. The real
-  cross-compiled Release artifacts are written to `dist/windows/` (gitignored).
+  `packaging/windows/installer.nsi.in`; `makensis` (Ubuntu `nsis`) is required.
+  The native MSYS2 `win_packaging` CTest skips the setup wrapper when
+  `makensis` is absent; Linux cross-Wine CI and the release workflow install
+  NSIS and build/test it. The real cross-compiled Release artifacts are
+  written to `dist/windows/` (gitignored).
 - **Install layout:** `%ProgramFiles%\SteadiPie\` holds all six binaries,
   runtime DLLs, `extension\chromium|firefox`, docs/licenses and
   `uninstall.ps1`; `%ProgramData%\steadipie\` is the private service state
@@ -967,8 +970,7 @@ cross-built prefix. The needed MSYS2 packages in a MinGW-w64 shell are:
 
 ```
 pacman -S --needed mingw-w64-x86_64-curl mingw-w64-x86_64-openssl \
-  mingw-w64-x86_64-libsodium mingw-w64-x86_64-libmaxminddb \
-  mingw-w64-x86_64-nsis
+  mingw-w64-x86_64-libsodium mingw-w64-x86_64-libmaxminddb
 ```
 
 For a Linux cross-build, fetch those MSYS2 packages into a `mingw64` prefix
@@ -1037,8 +1039,7 @@ dependency packages once:
 pacman -S --needed mingw-w64-x86_64-gcc mingw-w64-x86_64-cmake \
   mingw-w64-x86_64-ninja mingw-w64-x86_64-python \
   mingw-w64-x86_64-git mingw-w64-x86_64-curl mingw-w64-x86_64-openssl \
-  mingw-w64-x86_64-libsodium mingw-w64-x86_64-libmaxminddb \
-  mingw-w64-x86_64-nsis
+  mingw-w64-x86_64-libsodium mingw-w64-x86_64-libmaxminddb
 cmake -S . -B build-win -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build-win
 ctest --test-dir build-win --output-on-failure

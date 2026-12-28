@@ -191,5 +191,6 @@ python3 packaging/windows/build_setup.py \
   --output-dir dist/windows
 ```
 
-`build_setup.py` requires `makensis` (Ubuntu: `sudo apt install nsis`; MSYS2:
-`mingw-w64-x86_64-nsis`). See `docs/WINDOWS_VM.md` for the elevated real-Windows acceptance checklist.
+`build_setup.py` requires `makensis` (Ubuntu: `sudo apt install nsis`; on
+Windows install NSIS and put `makensis` on `PATH`). See `docs/WINDOWS_VM.md`
+for the elevated real-Windows acceptance checklist.
