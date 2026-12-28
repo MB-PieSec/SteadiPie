@@ -1,16 +1,19 @@
 # DNS
 
 Status: the daemon has a local forwarder (M4.1), points `/etc/resolv.conf`
-at it (M4.2a), and points systemd-resolved through `resolvectl` (M4.2b) and
-NetworkManager through a drop-in (M4.2c). Leak rules (M4.3) and encrypted
-upstreams (M4.5a/b) are present. The UI settings card is M5.7. Nothing is
+at it (M4.2a), and points [systemd-resolved](https://www.freedesktop.org/software/systemd/man/latest/systemd-resolved.service.html)
+through `resolvectl` (M4.2b) and [NetworkManager](https://networkmanager.dev/docs/api/latest/)
+through a drop-in (M4.2c). Leak rules (M4.3) and encrypted upstreams
+(M4.5a/b) are present. The UI settings card is M5.7. Nothing is
 pointed at the listener unless you ask for it with `--dns-takeover` or the
 takeover switch.
 
 ## From the UI (M5.7)
 
-Settings → DNS settings drives the same forwarder over IPC (`dns-settings` /
-`set-dns`): enable it, pick plain / DoH / DoT, enter the listen address and the
+Settings → DNS settings drives the same forwarder over
+[IPC](IPC_PROTOCOL.md) (`dns-settings` / `set-dns`): enable it, pick plain /
+[DoH](https://www.rfc-editor.org/rfc/rfc8484) /
+[DoT](https://www.rfc-editor.org/rfc/rfc7858), enter the listen address and the
 upstream, and optionally take the system over. Changes are applied immediately
 and are persisted (M5.9): the daemon rewrites its settings file, so the same
 setup comes back after a restart. The card mirrors the flags below, so the rest
@@ -67,7 +70,8 @@ steadipie-daemon --dns-listen 127.0.0.1:53 --dns-upstream 203.0.113.9:53
 
 When the encrypted history is unlocked (M7.1) and the current public IP is
 known, every query that is forwarded is reduced to its registrable domain with
-the bundled Public Suffix List (M7.2) and remembered with the current IP. A
+the bundled [Public Suffix List](https://publicsuffix.org/) (M7.2) and
+remembered with the current IP. A
 name that is remembered with a *different* IP is answered **REFUSED** and never
 reaches the upstream: the halt F6 asks for. The daemon keeps the newest blocked
 site (name, remembered identity, current identity) so the UI can explain it,

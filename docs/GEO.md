@@ -1,7 +1,7 @@
 # Geo lookup
 
 The app can turn the current public IP into a country, region, city,
-approximate coordinates and IANA timezone. **Nothing is looked up unless you
+approximate coordinates and [IANA timezone](https://www.iana.org/time-zones). **Nothing is looked up unless you
 configure a source**, and the source is only queried **when the public IP
 changes** (not on every poll).
 
@@ -62,7 +62,7 @@ proxy environment variables ignored.
 
 ## Offline mode (available)
 
-Point the daemon at a MaxMind DB file (MMDB):
+Point the daemon at a [MaxMind DB](https://maxmind.github.io/MaxMind-DB/) file (MMDB):
 
 ```
 steadipie-daemon --endpoint https://api.ipify.org \

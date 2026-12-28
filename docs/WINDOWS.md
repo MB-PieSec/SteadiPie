@@ -16,7 +16,9 @@ lifecycle (tray/single-instance/autostart), native messaging host,
 launcher/browser, hotkey helper and installer/packaging are implemented in
 WP13–WP17; CI, release packaging, docs and site are finalized in WP18
 (version 0.4.0). The Windows release package remains unsigned and waits for
-real-VM acceptance (`docs/WINDOWS_VM.md`).
+real-VM acceptance ([Windows VM checklist](WINDOWS_VM.md)). Related:
+[Windows installation and first run](WINDOWS_INSTALL.md) ·
+[threat model](THREAT_MODEL.md).
 
 ## HTTPS/TLS, geo and reputation (WP4)
 
@@ -142,8 +144,9 @@ existing text CLI path is compiled through the same filter planner.
 
 ## WFP firewall (M12.2, WP9b parity)
 
-The backend (`mw_win_fw`, `src/fw/fw_wfp.c`) owns one WFP provider, sublayer
-and deterministic filter key set. `include/mw/wfp_plan.h` / `src/fw/wfp_plan.c`
+The backend (`mw_win_fw`, `src/fw/fw_wfp.c`) owns one
+[Windows Filtering Platform](https://learn.microsoft.com/en-us/windows/win32/fwp/windows-filtering-platform-start-page)
+(WFP) provider, sublayer and deterministic filter key set. `include/mw/wfp_plan.h` / `src/fw/wfp_plan.c`
 compile the neutral policy into typed filter entries (unit-tested on Linux and
 Wine via `win_wfp_rules`): layers v4/v6 connect + accept, actions, weights and
 persistence. Weight order mirrors the Linux first-match chain: loopback >

@@ -46,6 +46,18 @@
   line-height: 16px;
 }
 
+.docs-subgroup + .docs-subgroup {
+  margin-top: 14px;
+}
+
+.docs-subgroup-title {
+  margin: 10px 0 4px 12px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 16px;
+}
+
 .docs-nav a {
   display: block;
   margin-left: -12px;
@@ -439,7 +451,8 @@
     margin-left: 0;
   }
 
-  .docs-group-title {
+  .docs-group-title,
+  .docs-subgroup-title {
     margin-left: 12px;
   }
 

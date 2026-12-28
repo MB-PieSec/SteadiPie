@@ -4,6 +4,9 @@ Everything the app changes can be undone locally, without the app running.
 Binary names below use the product slug (`steadipie`, defined once in
 `CMakeLists.txt`); systemd units, file paths and commands follow the slug.
 
+Related: [firewall and kill switch](FIREWALL.md) · [DNS takeover](DNS.md) ·
+[Windows build](WINDOWS.md) · [privilege model](PRIVILEGES.md).
+
 ## 1. No internet after the kill switch fired (Linux)
 
 This is the fail-closed design working as intended: traffic stays blocked

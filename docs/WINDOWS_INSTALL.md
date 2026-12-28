@@ -9,7 +9,8 @@ the [0.4.0 release](https://github.com/MB-PieSec/SteadiPie/releases/tag/v0.4.0)
 The source repository also tracks the current artifact hash in
 `packaging/windows/release.sha256`. The package is **unsigned**; real elevated
 Windows VM acceptance is still pending, and Windows SmartScreen may warn until
-a release is Authenticode-signed.
+a release is [Authenticode-signed](https://learn.microsoft.com/en-us/windows/win32/seccrypto/authenticode).
+Related: [Windows build](WINDOWS.md) · [VM checklist](WINDOWS_VM.md).
 
 ## Package contents
 

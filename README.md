@@ -39,7 +39,7 @@
 
 ## What it does
 
-SteadiPie works **with** the connection you already use — a VPN tunnel or your own IP. It watches the public IP that the outside world sees, derives what your machine and browser should look like from that IP, and keeps everything aligned. If the IP changes unexpectedly or the connection drops, the kill switch stops traffic until you decide what to do.
+SteadiPie works **with** the connection you already use — a VPN tunnel or your own IP. It watches the [public IP](docs/IP_ENDPOINTS.md) that the outside world sees, derives what your machine and browser should look like from that IP, and keeps everything aligned. If the IP changes unexpectedly or the connection drops, the [kill switch](docs/FIREWALL.md) stops traffic until you decide what to do.
 
 | ✅ It does | ❌ It does not |
 |---|---|
@@ -429,50 +429,77 @@ steadipiectl tz-restore      # restore the original system timezone
 
 ## Documentation
 
+New here? Start with [What it does](#what-it-does) and the [install checklist](docs/INSTALL_TEST.md).
+Core concepts are linked where they appear: [public IP](docs/IP_ENDPOINTS.md), [kill switch](docs/FIREWALL.md),
+[DNS takeover](docs/DNS.md), [profiles and rules](docs/SETTINGS_MATRIX.md), [Tier 2 launcher](docs/LAUNCHER.md),
+[Tier 3 browser protection](docs/BROWSER.md), [site memory](docs/DNS.md#site-memory-and-mismatch-halting-m73) and the
+[leak self-test](docs/LEAKCHECK.md). External references used below: [nftables wiki](https://wiki.nftables.org/wiki-nftables/index.php/Main_Page),
+[systemd-resolved](https://www.freedesktop.org/software/systemd/man/latest/systemd-resolved.service.html),
+[MDN WebRTC](https://developer.mozilla.org/en-US/docs/Web/API/WebRTC_API),
+[Public Suffix List](https://publicsuffix.org/) and [libsodium](https://doc.libsodium.org/).
+
 ### Start here
 
-| Guide | What it covers |
-|---|---|
-| [Install and acceptance test](docs/INSTALL_TEST.md) | Package build, RPM/Arch flows, clean-VM install/remove checklist |
-| [Recovery guide](docs/RECOVERY.md) | Undo kill switch, DNS, timezone, browser bridge or remove everything |
-| [Threat model](docs/THREAT_MODEL.md) | What SteadiPie protects against — and honestly what it does not |
-| [Settings matrix](docs/SETTINGS_MATRIX.md) | Every setting: UI, IPC, config key, CLI flag, default and validation |
-| [Changelog](CHANGELOG.md) | Release history and changes |
-| [Security policy](SECURITY.md) | Supported versions, private vulnerability reporting and scope |
+#### First steps
 
-### Protection and features
+- [Install and acceptance test](docs/INSTALL_TEST.md) — package build, RPM/Arch flows and clean-VM checklist.
+- [Settings matrix](docs/SETTINGS_MATRIX.md) — every setting: UI, IPC, config key, CLI flag, default and validation.
 
-| Guide | What it covers |
-|---|---|
-| [Firewall](docs/FIREWALL.md) | nftables backend, ruleset, kill-switch behavior and boot ordering |
-| [DNS](docs/DNS.md) | Local forwarder, takeover/restore, leak rules, DoT/DoH and site memory |
-| [IP-check endpoints](docs/IP_ENDPOINTS.md) | Endpoint suggestions, own server and exact request behavior |
-| [Geo lookup](docs/GEO.md) | Online and offline IP-to-region/timezone/locale derivation |
-| [Leak self-test](docs/LEAKCHECK.md) | `selftest` checks, PASS/FAIL/WARN/SKIP semantics and safe drill |
-| [IP reputation](docs/REPUTATION.md) | Optional off-by-default reputation check and what it sends |
-| [Per-app launcher](docs/LAUNCHER.md) | Tier 2 launcher, cgroup rules and private network namespace |
-| [Browser modes](docs/BROWSER.md) | Extension, hardened-profile mode, both, conflicts and limits |
-| [Native messaging host](docs/NATIVE_HOST.md) | Browser ↔ daemon bridge and allowed commands |
-| [Extension README](extension/README.md) | Permissions, overrides, fingerprint consistency and known limits |
-| [Global panic hotkey](docs/HOTKEY.md) | X11 panic shortcut helper |
-| [Shutdown and crash semantics](docs/SHUTDOWN.md) | Stop, restart, crash, boot and package-removal behavior |
+#### Help and policy
 
-### Reference and project
+- [Recovery guide](docs/RECOVERY.md) — undo the kill switch, DNS, timezone, browser bridge or remove everything.
+- [Threat model](docs/THREAT_MODEL.md) — what SteadiPie protects against and what it does not.
+- [Security policy](SECURITY.md) — supported versions, private reporting and scope.
+- [Changelog](CHANGELOG.md) — release history and changes.
 
-| Guide | What it covers |
-|---|---|
-| [Diagnostics](docs/DIAGNOSTICS.md) | `doctor`, Health panel and redacted diagnostic bundles |
-| [Architecture and IPC protocol](docs/IPC_PROTOCOL.md) | Framing, version handshake and contract tests |
-| [Privileges](docs/PRIVILEGES.md) | Capability model and daemon privilege separation |
-| [Performance](docs/PERFORMANCE.md) | CPU, memory, startup, DNS/IPC latency and large-history measurements |
-| [UI tests](docs/UI_TESTS.md) | Click-through, lifecycle, stress and screenshot tests |
-| [UI screenshots](docs/screenshots/README.md) | How the curated 10-image screenshot set is generated |
-| [Windows build](docs/WINDOWS.md) | Windows port architecture, WFP/DNS/service/UI/installer, CI and remaining VM checks |
-| [Windows installation](docs/WINDOWS_INSTALL.md) | Windows ZIP layout, elevated PowerShell install/upgrade/uninstall and signing hook |
-| [Windows VM checklist](docs/WINDOWS_VM.md) | Elevated real-Windows acceptance checklist and read-only smoke check |
-| [Progress](docs/PROGRESS.md) | Milestone and task status |
-| [Old-name cleanup](docs/LEFTOVER_CLEANUP.md) | Manual cleanup for leftovers from the previous project name |
-| [License](LICENSE) | GNU GPL v3.0 or later |
+### Protection
+
+#### Network
+
+- [Firewall](docs/FIREWALL.md) — nftables backend, ruleset, kill-switch behavior and boot ordering.
+- [DNS](docs/DNS.md) — local forwarder, takeover/restore, leak rules, DoT/DoH and site memory.
+- [IP-check endpoints](docs/IP_ENDPOINTS.md) — endpoint suggestions, own server and exact request behavior.
+- [Geo lookup](docs/GEO.md) — online and offline IP-to-region/timezone/locale derivation.
+- [IP reputation](docs/REPUTATION.md) — optional off-by-default reputation check and what it sends.
+- [Leak self-test](docs/LEAKCHECK.md) — `selftest` checks, PASS/FAIL/WARN/SKIP semantics and safe drill.
+
+#### Identity, apps and browser
+
+- [Per-app launcher](docs/LAUNCHER.md) — Tier 2 launcher, cgroup rules and private network namespace.
+- [Browser modes](docs/BROWSER.md) — extension, hardened-profile mode, both, conflicts and limits.
+- [Browser extension](extension/README.md) — permissions, overrides, fingerprint consistency and limits.
+- [Native messaging host](docs/NATIVE_HOST.md) — browser-to-daemon bridge and allowed commands.
+- [Global panic hotkey](docs/HOTKEY.md) — X11 panic shortcut helper.
+- [Shutdown and crash semantics](docs/SHUTDOWN.md) — stop, restart, crash, boot and package-removal behavior.
+
+### Reference
+
+#### Architecture and trust
+
+- [Architecture and IPC protocol](docs/IPC_PROTOCOL.md) — framing, version handshake and contract tests.
+- [Privileges](docs/PRIVILEGES.md) — capability model and daemon privilege separation.
+- [Durability](docs/DURABILITY.md) — atomic writes, crash/full-disk/corrupt-file behavior.
+- [UI connection](docs/UI_CONNECTION.md) — UI daemon states, timeouts, retries and errors.
+
+#### Diagnostics and testing
+
+- [Diagnostics](docs/DIAGNOSTICS.md) — `doctor`, Health panel and redacted diagnostic bundles.
+- [Error catalog](docs/ERROR_CATALOG.md) — daemon wire errors mapped to plain-language UI text.
+- [Performance](docs/PERFORMANCE.md) — CPU, memory, startup, DNS/IPC latency and large-history measurements.
+- [UI tests](docs/UI_TESTS.md) — click-through, lifecycle, stress and screenshot tests.
+- [UI screenshots](docs/screenshots/README.md) — how the curated 10-image screenshot set is generated.
+
+#### Windows preview
+
+- [Windows build](docs/WINDOWS.md) — port architecture, WFP/DNS/service/UI/installer, CI and remaining VM checks.
+- [Windows installation](docs/WINDOWS_INSTALL.md) — ZIP layout, elevated PowerShell install/upgrade/uninstall and signing hook.
+- [Windows VM checklist](docs/WINDOWS_VM.md) — elevated real-Windows acceptance checklist and read-only smoke check.
+
+#### Project and maintenance
+
+- [Progress](docs/PROGRESS.md) — milestone and task status.
+- [Old-name cleanup](docs/LEFTOVER_CLEANUP.md) — manual cleanup for leftovers from the previous project name.
+- [License](LICENSE) — GNU GPL v3.0 or later.
 
 ---
 

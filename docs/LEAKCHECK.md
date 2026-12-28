@@ -1,7 +1,8 @@
 # Leak self-test (F13, M11.1)
 
 `steadipiectl selftest` asks the daemon to compare what the machine claims to
-be with what it actually is. Each check prints **PASS**, **FAIL**, **WARN** or
+be with what it actually is (see the [firewall](FIREWALL.md), [DNS](DNS.md) and
+[browser](BROWSER.md) docs for the checks). Each check prints **PASS**, **FAIL**, **WARN** or
 **SKIP**, a plain explanation, and a fix step. Nothing is changed by a run
 except the event log, which gets one summary line.
 

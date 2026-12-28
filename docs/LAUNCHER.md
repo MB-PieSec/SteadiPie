@@ -5,7 +5,8 @@ steadipie-run [--socket PATH] [--cgroup-root PATH] [--netns] <profile> -- <comma
 ```
 
 `steadipie-run` starts one command under a named profile. It asks the daemon
-for the profile list (the daemon is the authority), then:
+for the profile list (the daemon is the authority; see the
+[settings matrix](SETTINGS_MATRIX.md)), then:
 
 - **Timezone:** sets `TZ` from the profile — its custom IANA id, or the
   geo-derived timezone for `follow-ip`. `system` unsets `TZ`, so the command
@@ -14,7 +15,8 @@ for the profile list (the daemon is the authority), then:
   warns and inherits instead of failing.
 - **Locale:** when the profile has a locale, sets `LANG` and `LC_ALL` to it.
 - **Cgroup:** before forking, the launcher asks the daemon (`launch-prep`)
-  to prepare `/sys/fs/cgroup/steadipie-run/<profile>/`. The root daemon
+  to prepare `/sys/fs/cgroup/steadipie-run/<profile>/` in
+  [cgroup v2](https://docs.kernel.org/admin-guide/cgroup-v2.html). The root daemon
   verifies the caller PID belongs to the peer UID and migrates the launcher
   process into that group; the forked child inherits cgroup v2 membership.
   Daemon-side migration is required because cgroup v2 containment rejects an
@@ -35,8 +37,8 @@ can contain spaces and metacharacters safely.
 
 ## Network namespace mode (M9.3)
 
-`--netns` puts the child in a private user+network namespace (created
-unprivileged; the child maps only its own uid/gid inside) with loopback up
+`--netns` puts the child in a private user+[network namespace](https://man7.org/linux/man-pages/man7/network_namespaces.7.html)
+(created unprivileged; the child maps only its own uid/gid inside) with loopback up
 and no other interface: the command can reach nothing on any network. That
 is deliberate isolation, not connectivity — apps that need the network must
 not use it. If the namespace cannot be created the launcher exits 125
@@ -69,7 +71,7 @@ after a UI restart).
 `steadipie-run --browser firefox|chromium <profile> -- [args...]` launches
 that browser kind with a dedicated per-profile browser directory and preset
 prefs/flags, everything else (env, cgroup, netns) unchanged. See
-[docs/BROWSER.md](BROWSER.md).
+[Browser modes](BROWSER.md).
 
 
 ## Windows launcher (`steadipie-win-run.exe`, WP15)

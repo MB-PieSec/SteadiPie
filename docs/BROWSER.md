@@ -8,8 +8,8 @@ steadipie-run [--browser firefox|chromium] [--browser-root PATH] <profile> -- [e
 
 | Mode | What it does | Task |
 |---|---|---|
-| Extension | WebRTC policy, geolocation/timezone/locale overrides, hostname reporting + interstitial, via the native host | M10.1–M10.4 |
-| Hardened profile | Dedicated per-profile browser directory with preset prefs/flags, launched through the Tier 2 launcher (profile `TZ`/`LANG`, cgroup group, optional netns) | M10.5 |
+| Extension | [WebRTC](https://developer.mozilla.org/en-US/docs/Web/API/WebRTC_API) policy, [geolocation](https://developer.mozilla.org/en-US/docs/Web/API/Geolocation_API)/timezone/locale overrides, hostname reporting + interstitial, via the [native host](NATIVE_HOST.md) | M10.1–M10.4 |
+| Hardened profile | Dedicated per-profile browser directory with preset prefs/flags, launched through the [Tier 2 launcher](LAUNCHER.md) (profile `TZ`/`LANG`, cgroup group, optional netns) | M10.5 |
 | Both | Hardened launch with the extension loaded in that profile | your choice |
 
 The extension's toolbar popup (`popup.html`) has three read-only tabs. Main

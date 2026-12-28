@@ -5,9 +5,10 @@ browser extension ⇄ (stdio, length-prefixed JSON) ⇄ steadipie-native-host �
 ```
 
 `steadipie-native-host` is the browser extension's only path to the daemon
-(AGENTS.md §7). Browsers speak native messaging on stdio: a 4-byte
-little-endian length followed by that many bytes of JSON, in both
-directions. The host:
+(AGENTS.md §7). Browsers speak [native messaging](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/Native_messaging)
+([Chrome reference](https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging))
+on stdio: a 4-byte little-endian length followed by that many bytes of JSON, in
+both directions. The host:
 
 - reads one framed message at a time (max `MW_IPC_MAX_BODY`, 64 KiB; an
   oversized or zero length is fatal — the host exits instead of guessing at
@@ -17,8 +18,9 @@ directions. The host:
   accepts). Shape errors get a framed
   `{"id":<id or 0>,"ok":0,"code":"invalid_message","error":"invalid message"}`
   reply and the host keeps serving;
-- forwards valid messages byte for byte to the daemon over the usual IPC
-  (one connection per message, like the launcher), checks the reply carries
+- forwards valid messages byte for byte to the daemon over the usual
+  [IPC](IPC_PROTOCOL.md) (one connection per message, like the launcher),
+  checks the reply carries
   the same `id`, and frames the daemon's reply back unchanged;
 - refuses any `cmd` other than the six the extension sends
   (`browser-context`, `site-visit`, `site-action`, `browser-status`,

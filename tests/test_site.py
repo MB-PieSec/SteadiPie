@@ -399,6 +399,8 @@ def main():
             for needle in (
                 "What it does", "CLI quick reference", 'href="recovery.html"',
                 'href="windows-install.html"',
+                'docs-group-title">Protection</p>',
+                'docs-subgroup-title">Network</p>',
                 'src="../assets/icon.svg"', 'src="../assets/screenshots/rules-dark.png"',
                 f'href="https://github.com/MB-PieSec/{product}/blob/main/docs/UI_TESTS.md"',
             ):

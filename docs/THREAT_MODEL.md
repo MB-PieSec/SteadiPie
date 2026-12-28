@@ -9,6 +9,10 @@ updated whenever the architecture changes (AGENTS.md §8).
 A tool that keeps a user's network identity consistent with their current
 public IP. It does not change the IP; it aligns everything around it.
 
+Related: [firewall and kill switch](FIREWALL.md) · [DNS](DNS.md) ·
+[browser protection](BROWSER.md) · [privileges](PRIVILEGES.md) ·
+[recovery](RECOVERY.md).
+
 ## What it protects against
 
 - Identity leaks when the connection changes or drops (kill switch, fail closed).

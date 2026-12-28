@@ -10,7 +10,8 @@ setting arms it at boot when you choose.
 
 ## What it touches
 
-One dedicated table only: `inet <product slug>` (today `inet steadipie`). Every
+One dedicated [nftables](https://wiki.nftables.org/wiki-nftables/index.php/Main_Page)
+table only: `inet <product slug>` (today `inet steadipie`). Every
 apply writes the complete ruleset to a private temp file (`0600`, removed right
 after) and hands it to `nft -f`, which applies it as one transaction. Tables we
 did not create are never flushed, edited, or deleted. The public API refuses an

@@ -24,38 +24,38 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(ROOT / "scripts"))
 from site_markdown import MarkdownRenderer  # noqa: E402
 
-# (source Markdown, output slug, sidebar label, sidebar group)
+# (source Markdown, output slug, sidebar label, sidebar group, sidebar subgroup)
 DOC_PAGES = [
-    ("README.md", "index", "Overview", "Start here"),
-    ("docs/INSTALL_TEST.md", "install-test", "Install and acceptance test", "Start here"),
-    ("docs/RECOVERY.md", "recovery", "Recovery guide", "Start here"),
-    ("docs/SETTINGS_MATRIX.md", "settings-matrix", "Settings matrix", "Start here"),
-    ("CHANGELOG.md", "changelog", "Changelog", "Start here"),
-    ("SECURITY.md", "security", "Security policy", "Start here"),
-    ("docs/FIREWALL.md", "firewall", "Firewall", "Protection and features"),
-    ("docs/DNS.md", "dns", "DNS", "Protection and features"),
-    ("docs/IP_ENDPOINTS.md", "ip-endpoints", "IP-check endpoints", "Protection and features"),
-    ("docs/GEO.md", "geo", "Geo lookup", "Protection and features"),
-    ("docs/LEAKCHECK.md", "leakcheck", "Leak self-test", "Protection and features"),
-    ("docs/REPUTATION.md", "reputation", "IP reputation", "Protection and features"),
-    ("docs/LAUNCHER.md", "launcher", "Per-app launcher", "Protection and features"),
-    ("docs/BROWSER.md", "browser", "Browser modes", "Protection and features"),
-    ("extension/README.md", "extension", "Browser extension", "Protection and features"),
-    ("docs/NATIVE_HOST.md", "native-host", "Native messaging host", "Protection and features"),
-    ("docs/HOTKEY.md", "hotkey", "Panic hotkey", "Protection and features"),
-    ("docs/SHUTDOWN.md", "shutdown", "Shutdown and crash", "Protection and features"),
-    ("docs/THREAT_MODEL.md", "threat-model", "Threat model", "Reference"),
-    ("docs/DIAGNOSTICS.md", "diagnostics", "Diagnostics", "Reference"),
-    ("docs/IPC_PROTOCOL.md", "ipc-protocol", "IPC protocol", "Reference"),
-    ("docs/PRIVILEGES.md", "privileges", "Privileges", "Reference"),
-    ("docs/PERFORMANCE.md", "performance", "Performance", "Reference"),
-    ("docs/ERROR_CATALOG.md", "error-catalog", "Error catalog", "Reference"),
-    ("docs/DURABILITY.md", "durability", "Durability", "Reference"),
-    ("docs/UI_CONNECTION.md", "ui-connection", "UI connection", "Reference"),
-    ("docs/LEFTOVER_CLEANUP.md", "leftover-cleanup", "Old-name cleanup", "Reference"),
-    ("docs/WINDOWS.md", "windows", "Windows build", "Reference"),
-    ("docs/WINDOWS_INSTALL.md", "windows-install", "Windows installation", "Reference"),
-    ("docs/WINDOWS_VM.md", "windows-vm", "Windows VM acceptance", "Reference"),
+    ("README.md", "index", "Overview", "Start here", "First steps"),
+    ("docs/INSTALL_TEST.md", "install-test", "Install and acceptance test", "Start here", "First steps"),
+    ("docs/SETTINGS_MATRIX.md", "settings-matrix", "Settings matrix", "Start here", "First steps"),
+    ("docs/RECOVERY.md", "recovery", "Recovery guide", "Start here", "Help and policy"),
+    ("docs/THREAT_MODEL.md", "threat-model", "Threat model", "Start here", "Help and policy"),
+    ("SECURITY.md", "security", "Security policy", "Start here", "Help and policy"),
+    ("CHANGELOG.md", "changelog", "Changelog", "Start here", "Help and policy"),
+    ("docs/FIREWALL.md", "firewall", "Firewall", "Protection", "Network"),
+    ("docs/DNS.md", "dns", "DNS", "Protection", "Network"),
+    ("docs/IP_ENDPOINTS.md", "ip-endpoints", "IP-check endpoints", "Protection", "Network"),
+    ("docs/GEO.md", "geo", "Geo lookup", "Protection", "Network"),
+    ("docs/REPUTATION.md", "reputation", "IP reputation", "Protection", "Network"),
+    ("docs/LEAKCHECK.md", "leakcheck", "Leak self-test", "Protection", "Identity, apps and browser"),
+    ("docs/LAUNCHER.md", "launcher", "Per-app launcher", "Protection", "Identity, apps and browser"),
+    ("docs/BROWSER.md", "browser", "Browser modes", "Protection", "Identity, apps and browser"),
+    ("extension/README.md", "extension", "Browser extension", "Protection", "Identity, apps and browser"),
+    ("docs/NATIVE_HOST.md", "native-host", "Native messaging host", "Protection", "Identity, apps and browser"),
+    ("docs/HOTKEY.md", "hotkey", "Panic hotkey", "Protection", "Identity, apps and browser"),
+    ("docs/SHUTDOWN.md", "shutdown", "Shutdown and crash", "Protection", "Identity, apps and browser"),
+    ("docs/IPC_PROTOCOL.md", "ipc-protocol", "IPC protocol", "Reference", "Architecture and trust"),
+    ("docs/PRIVILEGES.md", "privileges", "Privileges", "Reference", "Architecture and trust"),
+    ("docs/DURABILITY.md", "durability", "Durability", "Reference", "Architecture and trust"),
+    ("docs/UI_CONNECTION.md", "ui-connection", "UI connection", "Reference", "Architecture and trust"),
+    ("docs/DIAGNOSTICS.md", "diagnostics", "Diagnostics", "Reference", "Diagnostics and testing"),
+    ("docs/ERROR_CATALOG.md", "error-catalog", "Error catalog", "Reference", "Diagnostics and testing"),
+    ("docs/PERFORMANCE.md", "performance", "Performance", "Reference", "Diagnostics and testing"),
+    ("docs/LEFTOVER_CLEANUP.md", "leftover-cleanup", "Old-name cleanup", "Reference", "Project and maintenance"),
+    ("docs/WINDOWS.md", "windows", "Windows build", "Reference", "Windows preview"),
+    ("docs/WINDOWS_INSTALL.md", "windows-install", "Windows installation", "Reference", "Windows preview"),
+    ("docs/WINDOWS_VM.md", "windows-vm", "Windows VM acceptance", "Reference", "Windows preview"),
 ]
 
 
@@ -69,7 +69,7 @@ def cmake_value(text, pattern, label):
 def make_resolver(entry_path, out, product):
     """Return a link/image resolver and asset copier for one docs page."""
     entry_dir = posixpath.dirname(entry_path)
-    docs_by_path = {p: (slug, label) for p, slug, label, _ in DOC_PAGES}
+    docs_by_path = {p: (slug, label) for p, slug, label, _, _ in DOC_PAGES}
     repo_base = f"https://github.com/MB-PieSec/{product}"
 
     image_suffixes = (".png", ".svg", ".jpg", ".jpeg", ".webp", ".gif")
@@ -136,25 +136,34 @@ def make_resolver(entry_path, out, product):
 
 def sidebar_html(active_slug):
     groups = {}
-    for _, slug, label, group in DOC_PAGES:
-        groups.setdefault(group, []).append((slug, label))
+    for _, slug, label, group, subgroup in DOC_PAGES:
+        subs = groups.setdefault(group, {})
+        subs.setdefault(subgroup, []).append((slug, label))
     parts = []
-    for group, pages in groups.items():
-        links = []
-        for slug, label in pages:
-            current = ' aria-current="page"' if slug == active_slug else ""
-            links.append(f'<a href="{slug}.html"{current}>{html.escape(label)}</a>')
+    for group, subgroups in groups.items():
+        blocks = []
+        for subgroup, pages in subgroups.items():
+            links = []
+            for slug, label in pages:
+                current = ' aria-current="page"' if slug == active_slug else ""
+                links.append(f'<a href="{slug}.html"{current}>{html.escape(label)}</a>')
+            blocks.append(
+                '<div class="docs-subgroup">'
+                f'<p class="docs-subgroup-title">{html.escape(subgroup)}</p>'
+                + "".join(links)
+                + "</div>"
+            )
         parts.append(
             '<div class="docs-group">'
             f'<p class="docs-group-title">{html.escape(group)}</p>'
-            + "".join(links)
+            + "".join(blocks)
             + "</div>"
         )
     return "".join(parts)
 
 
 def breadcrumb_html(entry):
-    _, slug, label, _ = entry
+    _, slug, label, _, _ = entry
     sep = '<span aria-hidden="true">/</span>'
     if slug == "index":
         return f'<a href="../index.html">Home</a>{sep}<span aria-current="page">Docs</span>'
@@ -204,7 +213,7 @@ def build_docs(out, product, version, license_id, replacements):
     shutil.copyfile(ROOT / "site" / "docs.css", docs_out / "docs.css")
 
     for index, entry in enumerate(DOC_PAGES):
-        rel_path, slug, nav, _ = entry
+        rel_path, slug, nav, _, _ = entry
         source = ROOT / rel_path
         if not source.is_file():
             raise SystemExit(f"build_site: missing docs source {rel_path}")
