@@ -315,8 +315,8 @@ def main():
                     errors.append("landing page does not link the Windows ZIP SHA-256 sidecar")
                 if windows_zip not in html_text:
                     errors.append(f"landing page does not list {windows_zip}")
-            if windows_sha and windows_sha not in html_text:
-                errors.append("landing page does not show the Windows artifact SHA-256")
+            if windows_sha and windows_sha in html_text:
+                errors.append("landing page should leave the Windows SHA-256 to the sidecar")
             for phrase in (f"{version} Windows preview",
                            "real elevated Windows VM acceptance is still pending",
                            "unsigned"):
@@ -362,6 +362,10 @@ def main():
                 errors.append("unsigned package warning missing")
             if "Donate TRX / BNB" not in text:
                 errors.append("landing donate link missing")
+            if "Starts disarmed. You pick the endpoints." not in text:
+                errors.append("hero setup note missing")
+            if "Honest limits" not in text:
+                errors.append("Honest limits link missing near top")
 
             docs_dir = out / "docs"
             actual_slugs = {p.stem for p in docs_dir.glob("*.html")}

@@ -42,7 +42,7 @@
       <a href="#checks">Checks</a>
       <a href="#features">Features</a>
       <a href="docs/index.html">Docs</a>
-      <a href="#limits">Limits</a>
+      <a href="#limits">Honest limits</a>
       <a href="#download">Download</a>
       <a href="https://github.com/MB-PieSec/@MW_PRODUCT_NAME@">GitHub</a>
     </nav>
@@ -62,6 +62,7 @@
             <a class="button" href="#download">Download @PROJECT_VERSION@</a>
             <a class="button button-secondary" href="docs/index.html">Read the docs</a>
           </div>
+          <p class="hero-note">Starts disarmed. You pick the endpoints. <a href="#limits">Honest limits</a></p>
         </div>
 
         <figure class="hero-visual">
@@ -159,7 +160,7 @@
           </article>
           <article class="spec-row">
             <h3>Profiles and ordered rules</h3>
-            <p>Each profile bundles expected IP, region, timezone mode, locale, geolocation and browser seed. Site, domain and cgroup rules apply in order. <code>@MW_PRODUCT_SLUG@-run</code> launches an app with its profile environment, a cgroup and an optional private network namespace; hardened browser profiles use a dedicated directory.</p>
+            <p>Each profile bundles expected IP, region, timezone mode, locale, geolocation and a fixed per-profile browser fingerprint seed (same signals each visit, not a random mask). Site, domain and cgroup rules apply in order. <code>@MW_PRODUCT_SLUG@-run</code> launches an app with its profile environment, a cgroup and an optional private network namespace; hardened browser profiles use a dedicated directory.</p>
           </article>
           <article class="spec-row">
             <h3>Encrypted site memory</h3>
@@ -167,7 +168,7 @@
           </article>
           <article class="spec-row">
             <h3>Visible local state</h3>
-            <p>Every rule applied, state change, network request the app makes, and unsafe moment stays in a local append-only event log. Health checks, the leak self-test and diagnostics work offline with no account and no telemetry.</p>
+            <p>Every rule applied, state change, network request the app makes, and unsafe moment stays in a local append-only event log. Health checks and diagnostics run locally with no account and no telemetry; the leak self-test reads live network state, and its drill uses a mock firewall backend.</p>
           </article>
         </div>
       </div>
@@ -242,7 +243,7 @@
         </div>
 
         <div class="install-notes">
-          <p><strong>@PROJECT_VERSION@ Windows preview:</strong> The unsigned Windows 10/11 x64 ZIP <code>@WINDOWS_ZIP_FILE@</code>, SHA-256 <code>@WINDOWS_ZIP_SHA256@</code>, is published on the <a href="https://github.com/MB-PieSec/@MW_PRODUCT_NAME@/releases/tag/v@PROJECT_VERSION@">@PROJECT_VERSION@ GitHub Release</a> with a <a href="https://github.com/MB-PieSec/@MW_PRODUCT_NAME@/releases/download/v@PROJECT_VERSION@/@WINDOWS_ZIP_FILE@.sha256">SHA-256 sidecar</a>. Verify the checksum before extracting; real elevated Windows VM acceptance is still pending, so use a disposable VM snapshot. See the <a href="docs/windows-install.html">Windows installation guide</a> and <a href="docs/windows-vm.html">VM acceptance checklist</a>. Debian/Ubuntu, Fedora/RHEL/openSUSE and Arch Linux @PROJECT_VERSION@ packages are on the same release with a combined <a href="https://github.com/MB-PieSec/@MW_PRODUCT_NAME@/releases/download/v@PROJECT_VERSION@/SHA256SUMS">SHA256SUMS</a>.</p>
+          <p><strong>@PROJECT_VERSION@ Windows preview:</strong> Unsigned ZIP; real elevated Windows VM acceptance is still pending — use a disposable VM snapshot. See the <a href="docs/windows-install.html">Windows installation guide</a> and <a href="docs/windows-vm.html">VM checklist</a>; verify downloads with the <a href="https://github.com/MB-PieSec/@MW_PRODUCT_NAME@/releases/download/v@PROJECT_VERSION@/@WINDOWS_ZIP_FILE@.sha256">SHA-256 sidecar</a>.</p>
           <p>Packages are unsigned. Verify downloads against the published SHA256SUMS or sidecar before installing. The service starts disarmed and contacts no endpoint until you choose one in Settings.</p>
           <p>@MW_PRODUCT_NAME@ can change firewall, DNS and timezone state. Read the <a href="docs/recovery.html">recovery guide</a> and the <a href="docs/install-test.html">install checklist</a> first.</p>
         </div>
