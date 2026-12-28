@@ -100,7 +100,7 @@ def main():
     # BUG-074/D7: sandbox + directory provisioning and watchdog/restart policy.
     for line in ("StateDirectory=steadipie", "StateDirectoryMode=0700",
                  "RuntimeDirectory=steadipie", "RuntimeDirectoryMode=0755",
-                 "RuntimeDirectoryPreserve=restart",
+                 "RuntimeDirectoryPreserve=yes",
                  "ConfigurationDirectory=steadipie",
                  "ConfigurationDirectoryMode=0755",
                  "ProtectSystem=yes", "ProtectHome=yes", "PrivateTmp=yes",
@@ -589,6 +589,13 @@ def main():
                 firefox_rel):
             check(suffix in listing.stdout,
                   f"deb must install {suffix}")
+        expected_ext = {
+            "manifest.json", "background.js", "content.js", "overrides.js",
+            "interstitial.html", "interstitial.js", "popup.html",
+            "popup.css", "popup.js", "logo-mark-dark.svg",
+            "logo-mark-light.svg", "icons/icon16.png", "icons/icon32.png",
+            "icons/icon48.png", "icons/icon128.png",
+        }
         for browser in ("chromium", "firefox"):
             for rel in ("popup.html", "popup.css", "popup.js",
                         "icons/icon16.png", "icons/icon32.png",
@@ -596,6 +603,21 @@ def main():
                 expected = f"share/steadipie/extension/{browser}/{rel}"
                 check(expected in listing.stdout,
                       f"deb must install {expected}")
+            marker = f"share/{product_slug}/extension/{browser}/"
+            actual_ext = set()
+            for line in listing.stdout.splitlines():
+                fields = line.split()
+                if not fields:
+                    continue
+                path = fields[-1]
+                idx = path.find(marker)
+                if idx >= 0 and not path.endswith("/"):
+                    actual_ext.add(path[idx + len(marker):])
+            check(actual_ext == expected_ext,
+                  f"deb extension/{browser} must contain exactly the "
+                  f"expected generated files (got {sorted(actual_ext)})")
+        check("overrides-main.js" not in listing.stdout,
+              "deb must not package stale overrides-main.js")
         check("/mozilla/native-messaging-hosts/steadipie_native_host.json"
               not in listing.stdout.replace(firefox_rel, ""),
               "deb must install only the canonical Firefox manifest path")
@@ -863,6 +885,13 @@ def main():
           "contents: write" in linux_publish and
           "contents: read" in linux_builds,
           "linux-packages.yml must grant contents:write only to publish")
+    check(linux_builds.count("ref: ${{ inputs.tag || github.ref }}") == 3 and
+          "ref: ${{ inputs.tag || github.ref }}" in linux_publish,
+          "linux-packages.yml checkouts must select the release tag")
+    check("Verify release tag matches source" in linux_publish and
+          "branches: [main]" not in linux_packages_text and
+          "'v0.4.0'" not in linux_publish,
+          "linux-packages.yml publish must be tag-gated and version-verified")
     pages_workflow_text = (repo / ".github" / "workflows" / "pages.yml").read_text()
     pages_build, pages_deploy = pages_workflow_text.split("  deploy:\n", 1)
     check("pages: write" not in pages_build and
@@ -1167,7 +1196,8 @@ def main():
     if arch_pkg_tpl.exists():
         tpl = arch_pkg_tpl.read_text()
         for placeholder in ("@MW_PRODUCT_SLUG@", "@MW_PRODUCT_NAME@",
-                            "@PROJECT_VERSION@", "@MW_PACKAGE_LICENSE@"):
+                            "@PROJECT_VERSION@", "@MW_PACKAGE_LICENSE@",
+                            "@MW_ARCH_SOURCE_SHA256@"):
             check(placeholder in tpl,
                   f"PKGBUILD.in missing {placeholder}")
     if arch_inst_tpl.exists():
@@ -1198,18 +1228,24 @@ def main():
                  "makedepends=('cmake' 'git')",
                  f"install={product_slug}.install",
                  "options=('!debug')",
-                 "optdepends=('polkit: start the background service from the app (pkexec)')",
-                 'source=("$pkgname-$pkgver.tar.gz")',
-                 "sha256sums=('SKIP')"):
+                 "optdepends=('polkit: start the background service from the app (pkexec)')"):
         check(re.search(rf"^{re.escape(line)}$", pkg_text, re.M) is not None,
               f"generated PKGBUILD missing line {line}")
+    check('source=("$pkgname-$pkgver.tar.gz"' in pkg_text and
+          'cui-$_cui_commit.tar.gz::https://github.com/yappologistic/CUI/'
+          'archive/$_cui_commit.tar.gz' in pkg_text,
+          "generated PKGBUILD must include pinned CUI source")
+    check("sha256sums=('SKIP'" not in pkg_text and
+          "c03f673f9ab6e01ad8f8a7c5e0877775a96c514beb95653934ddf1a2502cc221"
+          in pkg_text,
+          "generated PKGBUILD must checksum CUI and not SKIP the source")
     check(re.search(r"^pkgdesc=\S", pkg_text, re.M) is not None,
           "generated PKGBUILD missing pkgdesc")
     dep_m = re.search(r"^depends=\((.*)\)$", pkg_text, re.M)
     depends = dep_m.group(1) if dep_m else ""
     for dep in ("curl", "openssl", "libsodium", "libmaxminddb", "libx11",
                 "nftables", "systemd", "ca-certificates", "logrotate",
-                "gawk"):
+                "gawk", "coreutils", "hicolor-icon-theme"):
         check(f"'{dep}'" in depends,
               f"PKGBUILD depends must include {dep}")
     backup_m = re.search(r"^backup=\((.*)\)$", pkg_text, re.M)
@@ -1230,8 +1266,11 @@ def main():
           "cmake -S . -B build" in arch_build and
           "-DCMAKE_BUILD_TYPE=Release" in arch_build and
           "-DCMAKE_INSTALL_PREFIX=/usr" in arch_build and
+          '-DFETCHCONTENT_SOURCE_DIR_CUI="$srcdir/CUI-$_cui_commit"' in
+          arch_build and
           'cmake --build build -j"$(nproc)"' in arch_build,
-          "PKGBUILD build() must configure Release with /usr and build")
+          "PKGBUILD build() must configure Release with /usr, use pinned "
+          "local CUI source, and build")
     check('cd "$srcdir/$pkgname-$pkgver"' in arch_package and
           'DESTDIR="$pkgdir" cmake --install build --prefix /usr' in
           arch_package,

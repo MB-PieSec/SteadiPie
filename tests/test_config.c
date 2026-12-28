@@ -122,6 +122,13 @@ int main(void)
     MW_CHECK(mw_config_set(cfg, "k", "\tvpn") == MW_ERR_INVALID);
     MW_CHECK(mw_config_set(cfg, "k", "a=b") == MW_OK);
     MW_CHECK(mw_config_set(cfg, "k2", "value with spaces") == MW_OK);
+    MW_CHECK(mw_config_value_valid("value with spaces") == 1);
+    MW_CHECK(mw_config_value_valid("") == 1);
+    MW_CHECK(mw_config_value_valid(NULL) == 0);
+    MW_CHECK(mw_config_value_valid(" vpn") == 0);
+    MW_CHECK(mw_config_value_valid("vpn ") == 0);
+    MW_CHECK(mw_config_value_valid("\tvpn") == 0);
+    MW_CHECK(mw_config_value_valid("x\ny") == 0);
     mw_config_free(cfg);
     cfg = NULL;
 

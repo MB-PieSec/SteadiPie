@@ -142,11 +142,12 @@ separately by the daemon; default `steadipiectl dns-restore` also restores a
 saved resolved state file. Per-link DNS lists saved before takeover live in
 `/run/steadipie/resolved-dns` (`0600`) and are restored on the next daemon
 start, clean `set-dns` disable, or `steadipiectl dns-restore` when the lock is
-free (for example after a crash). The packaged unit preserves `/run/steadipie`
-across automatic and manual restarts (`RuntimeDirectoryPreserve=restart`) so
-that state survives a crash-triggered restart; a clean stop removes it. With
-no daemon running, `systemctl restart systemd-resolved` clears transient
-per-link settings. A
+free (for example after a crash or failed shutdown revert). The packaged unit
+preserves `/run/steadipie` across restarts and stops
+(`RuntimeDirectoryPreserve=yes`) so recovery state survives until a successful
+restore or reboot; package removal's pre-remove hook consumes a remaining
+state file. With no daemon running, `systemctl restart systemd-resolved`
+clears transient per-link settings. A
 durable NetworkManager reload-pending marker is retried on the next
 apply/restore, and the event log shows the exact component error. If
 `dns-restore` fails with `MW_ERR_IO` before touching the file, check

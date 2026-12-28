@@ -47,7 +47,7 @@ static void note_site(void *user, const char *site, const char *seen_ip,
     (void)snprintf(log->now_ip, sizeof log->now_ip, "%s", now_ip);
 }
 
-static int open_udp(unsigned *port)
+static int open_udp_at(const char *addr, unsigned *port)
 {
     struct sockaddr_in sa;
     socklen_t len = sizeof sa;
@@ -55,7 +55,8 @@ static int open_udp(unsigned *port)
 
     memset(&sa, 0, sizeof sa);
     sa.sin_family = AF_INET;
-    sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (inet_pton(AF_INET, addr, &sa.sin_addr) != 1)
+        return -1;
     fd = socket(AF_INET, SOCK_DGRAM, 0);
     if (fd < 0)
         return -1;
@@ -66,6 +67,11 @@ static int open_udp(unsigned *port)
     }
     *port = ntohs(sa.sin_port);
     return fd;
+}
+
+static int open_udp(unsigned *port)
+{
+    return open_udp_at("127.0.0.1", port);
 }
 
 /* A minimal valid query: one A question for name. */
@@ -986,20 +992,23 @@ int main(void)
     }
 
     /* Async queue bound and shutdown: a burst against a silent upstream must
-     * not leave hundreds of abandoned jobs to drain on close. */
+     * not leave hundreds of abandoned jobs to drain on close. Loopback
+     * aliases share one source bucket and over-limit requests get REFUSED. */
     {
         mw_dns *qdns = NULL;
-        int qclient;
-        unsigned qport = 0;
+        int qclient, qclient2;
+        unsigned qport = 0, qport2 = 0;
         char qspec[64];
-        unsigned char qq[512];
+        unsigned char qq[512], qrep[512];
         struct sockaddr_in qto;
+        struct pollfd qpfd;
         unsigned long long start, elapsed;
         size_t qlen;
-        int qi;
+        int qi, refused = 0;
 
         qclient = open_udp(&qport);
-        MW_CHECK(qclient >= 0);
+        qclient2 = open_udp_at("127.0.0.2", &qport2);
+        MW_CHECK(qclient >= 0 && qclient2 >= 0);
         (void)snprintf(qspec, sizeof qspec, "127.0.0.1:%u", up_port);
         MW_CHECK(mw_dns_open("127.0.0.1:0", qspec, &qdns) == MW_OK);
         if (qdns) {
@@ -1017,12 +1026,45 @@ int main(void)
                          (ssize_t)qlen);
                 MW_CHECK(mw_dns_handle(qdns) == MW_OK);
             }
+            for (;;) {
+                ssize_t rn;
+
+                qpfd.fd = qclient;
+                qpfd.events = POLLIN;
+                qpfd.revents = 0;
+                if (poll(&qpfd, 1, 20) <= 0)
+                    break;
+                rn = recv(qclient, qrep, sizeof qrep, MSG_DONTWAIT);
+                if (rn < 4)
+                    break;
+                if ((qrep[3] & 0x0f) == 5)
+                    refused++;
+            }
+            MW_CHECK(refused > 0);
+            /* A different loopback source address must share the same
+             * canonical bucket and also be refused immediately. */
+            qpfd.fd = qclient2;
+            qpfd.events = POLLIN;
+            qpfd.revents = 0;
+            qq[0] = 0x92;
+            qq[1] = 0x34;
+            MW_CHECK(sendto(qclient2, qq, qlen, 0,
+                            (struct sockaddr *)&qto, sizeof qto) ==
+                     (ssize_t)qlen);
+            MW_CHECK(mw_dns_handle(qdns) == MW_OK);
+            MW_CHECK(poll(&qpfd, 1, 1000) == 1);
+            {
+                ssize_t rn = recv(qclient2, qrep, sizeof qrep, MSG_DONTWAIT);
+
+                MW_CHECK(rn >= 4 && (qrep[3] & 0x0f) == 5);
+            }
             start = mono_ms();
             mw_dns_close(qdns);
             elapsed = mono_ms() - start;
             MW_CHECK(elapsed < 4000);
         }
         close(qclient);
+        close(qclient2);
     }
 
     mw_dns_close(dns);

@@ -209,9 +209,10 @@ network:
   (`Restart=on-failure`) while installed rules persist. No libsystemd is
   linked.
 - Restart/directory defaults: `RuntimeDirectory`=0755 with
-  `RuntimeDirectoryPreserve=restart` (so `/run/<slug>` crash-recovery state
-  survives automatic restarts, while a clean stop removes it),
-  `StateDirectory`=0700, `ConfigurationDirectory`=0755, `LogsDirectory`=0750.
+  `RuntimeDirectoryPreserve=yes` (so `/run/<slug>` crash-recovery state
+  survives restarts and stops until `dns-restore` restores it or reboot clears
+  tmpfs), `StateDirectory`=0700, `ConfigurationDirectory`=0755,
+  `LogsDirectory`=0750.
   `ExecStartPre` creates
   `/sys/fs/cgroup/<slug>-run` with full privileges before the daemon's reduced
   capability set (the cgroupfs root is 0555 here); per-app grouping stays off

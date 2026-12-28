@@ -6,20 +6,23 @@ pkgdesc="@MW_PRODUCT_NAME@ keeps network identity consistent and leak-free aroun
 arch=('x86_64' 'aarch64')
 url="https://github.com/MB-PieSec/@MW_PRODUCT_NAME@"
 license=('@MW_PACKAGE_LICENSE@')
-depends=('curl' 'openssl' 'libsodium' 'libmaxminddb' 'libx11' 'nftables' 'systemd' 'ca-certificates' 'logrotate' 'gawk')
+depends=('curl' 'openssl' 'libsodium' 'libmaxminddb' 'libx11' 'nftables' 'systemd' 'ca-certificates' 'logrotate' 'gawk' 'coreutils' 'hicolor-icon-theme')
 makedepends=('cmake' 'git')
 install=@MW_PRODUCT_SLUG@.install
 options=('!debug')
 optdepends=('polkit: start the background service from the app (pkexec)')
 backup=('etc/@MW_PRODUCT_SLUG@/users.conf.example' 'etc/logrotate.d/@MW_PRODUCT_SLUG@' 'etc/opt/chrome/native-messaging-hosts/@MW_PRODUCT_SLUG@_native_host.json' 'etc/chromium/native-messaging-hosts/@MW_PRODUCT_SLUG@_native_host.json')
-source=("$pkgname-$pkgver.tar.gz")
-sha256sums=('SKIP')
+_cui_commit=f9597a30d3bba4f7ef3e0f918e31c28bdcd4d2a3
+source=("$pkgname-$pkgver.tar.gz"
+        "cui-$_cui_commit.tar.gz::https://github.com/yappologistic/CUI/archive/$_cui_commit.tar.gz")
+sha256sums=('@MW_ARCH_SOURCE_SHA256@' 'c03f673f9ab6e01ad8f8a7c5e0877775a96c514beb95653934ddf1a2502cc221')
 
 build() {
     cd "$srcdir/$pkgname-$pkgver"
     cmake -S . -B build \
         -DCMAKE_BUILD_TYPE=Release \
-        -DCMAKE_INSTALL_PREFIX=/usr
+        -DCMAKE_INSTALL_PREFIX=/usr \
+        -DFETCHCONTENT_SOURCE_DIR_CUI="$srcdir/CUI-$_cui_commit"
     cmake --build build -j"$(nproc)"
 }
 

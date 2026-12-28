@@ -198,6 +198,12 @@ mw_err mw_config_set(mw_config *config, const char *key, const char *value)
     return set_entry(config, key, value);
 }
 
+int mw_config_value_valid(const char *value)
+{
+    return value && strlen(value) <= MW_CONFIG_MAX_VALUE &&
+           !config_text_bad(value, 0);
+}
+
 void mw_config_free(mw_config *config)
 {
     size_t i;

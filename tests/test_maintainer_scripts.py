@@ -320,6 +320,43 @@ def main():
               not has_repair_commands(r.stderr),
               "postinst must accept +1000 as the same UID")
 
+        root = fresh_root("debian-full")
+        users = root / f"etc/{slug}/users.conf"
+        users.parent.mkdir(parents=True)
+        full = "".join(f"{u}\n" for u in range(1, 257))
+        users.write_text(full)
+        users.chmod(0o644)
+        r = run_script(build / "postinst", "configure", root, fakebin,
+                       {"PKEXEC_UID": "1000"})
+        check(r.returncode == 0 and users.read_text() == full and
+              has_repair_commands(r.stderr) and "maximum of 256" in r.stderr,
+              "postinst must not append a 257th uid to a full users.conf")
+
+        root = fresh_root("debian-utf8")
+        users = root / f"etc/{slug}/users.conf"
+        users.parent.mkdir(parents=True)
+        utf8 = "#" + "é" * 80 + "\n"
+        users.write_text(utf8)
+        users.chmod(0o644)
+        r = run_script(build / "postinst", "configure", root, fakebin,
+                       {"PKEXEC_UID": "1234", "LC_ALL": "C.UTF-8"})
+        check(r.returncode == 0 and users.read_text() == utf8 and
+              has_repair_commands(r.stderr),
+              "postinst must reject overlong UTF-8 users.conf line by bytes")
+
+        root = fresh_root("debian-unreadable")
+        users = root / f"etc/{slug}/users.conf"
+        users.parent.mkdir(parents=True)
+        users.write_text("42\n")
+        users.chmod(0o200)
+        r = run_script(build / "postinst", "configure", root, fakebin,
+                       {"PKEXEC_UID": "1234"})
+        users.chmod(0o600)
+        check(r.returncode == 0 and users.read_text() == "42\n" and
+              "not owner-readable" in r.stderr and
+              has_repair_commands(r.stderr),
+              "postinst must reject owner-unreadable users.conf")
+
         # Unsafe group-writable file must not be used/clobbered.
         root = fresh_root("unsafe")
         users = root / f"etc/{slug}/users.conf"
@@ -607,6 +644,46 @@ def main():
                   not has_repair_commands(r.stderr),
                   "RPM postinstall must accept +1000 as the same UID")
 
+            root = fresh_root("rpm-full")
+            users = root / f"etc/{slug}/users.conf"
+            users.parent.mkdir(parents=True)
+            full = "".join(f"{u}\n" for u in range(1, 257))
+            users.write_text(full)
+            users.chmod(0o644)
+            post = stage_script(rpm["postinstall"], root, rpm_bindir)
+            r = run_script(post, "1", root, fakebin, {"PKEXEC_UID": "1000"})
+            check(r.returncode == 0 and users.read_text() == full and
+                  has_repair_commands(r.stderr) and
+                  "maximum of 256" in r.stderr,
+                  "RPM postinstall must not append a 257th uid")
+
+            root = fresh_root("rpm-utf8")
+            users = root / f"etc/{slug}/users.conf"
+            users.parent.mkdir(parents=True)
+            utf8 = "#" + "é" * 80 + "\n"
+            users.write_text(utf8)
+            users.chmod(0o644)
+            post = stage_script(rpm["postinstall"], root, rpm_bindir)
+            r = run_script(post, "1", root, fakebin,
+                           {"PKEXEC_UID": "1234", "LC_ALL": "C.UTF-8"})
+            check(r.returncode == 0 and users.read_text() == utf8 and
+                  has_repair_commands(r.stderr),
+                  "RPM postinstall must reject overlong UTF-8 line by bytes")
+
+            root = fresh_root("rpm-unreadable")
+            users = root / f"etc/{slug}/users.conf"
+            users.parent.mkdir(parents=True)
+            users.write_text("42\n")
+            users.chmod(0o200)
+            post = stage_script(rpm["postinstall"], root, rpm_bindir)
+            r = run_script(post, "1", root, fakebin,
+                           {"PKEXEC_UID": "1234"})
+            users.chmod(0o600)
+            check(r.returncode == 0 and users.read_text() == "42\n" and
+                  "not owner-readable" in r.stderr and
+                  has_repair_commands(r.stderr),
+                  "RPM postinstall must reject owner-unreadable users.conf")
+
             root = fresh_root("rpm-preun")
             ctl = root / rpm_bindir.lstrip("/") / f"{slug}ctl"
             write_exec(ctl, "#!/bin/sh\n"
@@ -726,6 +803,47 @@ def main():
                       has_repair_commands(r.stderr),
                       f"Arch post_install must reject {tag} users.conf and "
                       "print repair steps")
+
+            root = fresh_root("arch-full")
+            users = root / f"etc/{slug}/users.conf"
+            users.parent.mkdir(parents=True)
+            full = "".join(f"{u}\n" for u in range(1, 257))
+            users.write_text(full)
+            users.chmod(0o644)
+            staged = stage_script(arch_install, root, arch_bindir)
+            r = run_arch_hook(staged, "post_install", root, fakebin,
+                              {"PKEXEC_UID": "1000"})
+            check(r.returncode == 0 and users.read_text() == full and
+                  has_repair_commands(r.stderr) and
+                  "maximum of 256" in r.stderr,
+                  "Arch post_install must not append a 257th uid")
+
+            root = fresh_root("arch-utf8")
+            users = root / f"etc/{slug}/users.conf"
+            users.parent.mkdir(parents=True)
+            utf8 = "#" + "é" * 80 + "\n"
+            users.write_text(utf8)
+            users.chmod(0o644)
+            staged = stage_script(arch_install, root, arch_bindir)
+            r = run_arch_hook(staged, "post_install", root, fakebin,
+                              {"PKEXEC_UID": "1234", "LC_ALL": "C.UTF-8"})
+            check(r.returncode == 0 and users.read_text() == utf8 and
+                  has_repair_commands(r.stderr),
+                  "Arch post_install must reject overlong UTF-8 line by bytes")
+
+            root = fresh_root("arch-unreadable")
+            users = root / f"etc/{slug}/users.conf"
+            users.parent.mkdir(parents=True)
+            users.write_text("42\n")
+            users.chmod(0o200)
+            staged = stage_script(arch_install, root, arch_bindir)
+            r = run_arch_hook(staged, "post_install", root, fakebin,
+                              {"PKEXEC_UID": "1234"})
+            users.chmod(0o600)
+            check(r.returncode == 0 and users.read_text() == "42\n" and
+                  "not owner-readable" in r.stderr and
+                  has_repair_commands(r.stderr),
+                  "Arch post_install must reject owner-unreadable users.conf")
 
             root = fresh_root("arch-remove")
             ctl = root / arch_bindir.lstrip("/") / f"{slug}ctl"

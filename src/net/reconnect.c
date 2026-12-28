@@ -30,7 +30,9 @@ static int arg_ok(const char *s)
     if (!s)
         return 0;
     len = strlen(s);
-    if (len == 0 || len >= MW_RECONNECT_ARG_MAX)
+    if (len == 0 || len >= MW_RECONNECT_ARG_MAX ||
+        s[0] == ' ' || s[0] == '\t' ||
+        s[len - 1] == ' ' || s[len - 1] == '\t')
         return 0;
     for (i = 0; i < len; i++) {
         unsigned char ch = (unsigned char)s[i];
@@ -147,9 +149,11 @@ int mw_reconnect_run(mw_reconnect *r, unsigned long long now)
         return 0;
     }
     if (pid == 0) {
+        (void)setpgid(0, 0);
         execvp(argv[0], argv);
         _exit(127); /* argv[0] missing or not executable */
     }
+    (void)setpgid(pid, pid);
     for (;;) {
         pid_t got = waitpid(pid, &status, WNOHANG);
 
@@ -160,6 +164,7 @@ int mw_reconnect_run(mw_reconnect *r, unsigned long long now)
             break;
         }
         if (waited >= MW_RECONNECT_TIMEOUT_MS) {
+            (void)kill(-pid, SIGKILL);
             (void)kill(pid, SIGKILL);
             while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
                 ;

@@ -4,7 +4,12 @@
 
 #include "mw_test.h"
 #include <mw/reconnect.h>
+#include <errno.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -15,6 +20,28 @@ static unsigned long long mono_ms(void)
     (void)clock_gettime(CLOCK_MONOTONIC, &ts);
     return (unsigned long long)ts.tv_sec * 1000ULL +
            (unsigned long long)ts.tv_nsec / 1000000ULL;
+}
+
+static int pid_running(long pid)
+{
+    char path[64], buf[256];
+    FILE *fp;
+    char *p;
+
+    if (pid <= 0)
+        return 0;
+    (void)snprintf(path, sizeof path, "/proc/%ld/stat", pid);
+    fp = fopen(path, "r");
+    if (!fp)
+        return 0;
+    p = fgets(buf, sizeof buf, fp);
+    (void)fclose(fp);
+    if (!p)
+        return 0;
+    p = strrchr(buf, ')');
+    if (!p || p[1] != ' ')
+        return 0;
+    return p[2] != 'Z' && p[2] != 'X';
 }
 
 int main(int argc, char **argv)
@@ -34,6 +61,24 @@ int main(int argc, char **argv)
             for (;;)
                 pause();
         }
+    }
+    if (argc == 3 && strcmp(argv[1], "--child-spawn") == 0) {
+        pid_t gc = fork();
+        FILE *fp;
+
+        if (gc < 0)
+            _exit(1);
+        if (gc == 0) {
+            for (;;)
+                pause();
+        }
+        fp = fopen(argv[2], "w");
+        if (fp) {
+            (void)fprintf(fp, "%ld\n", (long)gc);
+            (void)fclose(fp);
+        }
+        for (;;)
+            pause();
     }
 
     memset(&rc, 0, sizeof rc);
@@ -114,6 +159,50 @@ int main(int argc, char **argv)
         MW_CHECK(rc.attempts == 1 && rc.last_at == 1234 && rc.last_ok == 0);
         MW_CHECK(elapsed >= MW_RECONNECT_TIMEOUT_MS - 1000);
         MW_CHECK(elapsed < MW_RECONNECT_TIMEOUT_MS + 10000);
+    }
+
+    /* A descendant spawned by a timed-out command is killed with its process
+     * group, not orphaned as a root process. */
+    {
+        char pidpath[] = "/tmp/steadipie-reconnect-gc-XXXXXX";
+        const char *spawn[3];
+        char buf[32];
+        FILE *fp;
+        long gc = -1;
+        int fd = mkstemp(pidpath);
+        int i;
+
+        MW_CHECK(fd >= 0);
+        if (fd >= 0) {
+            (void)close(fd);
+            (void)unlink(pidpath);
+            spawn[0] = argv[0];
+            spawn[1] = "--child-spawn";
+            spawn[2] = pidpath;
+            MW_CHECK(mw_reconnect_set(&rc, 1, spawn, 3) == MW_OK);
+            MW_CHECK(mw_reconnect_run(&rc, 2000) == 0);
+            fp = fopen(pidpath, "r");
+            MW_CHECK(fp != NULL);
+            if (fp) {
+                if (fgets(buf, sizeof buf, fp))
+                    gc = strtol(buf, NULL, 10);
+                (void)fclose(fp);
+            }
+            (void)unlink(pidpath);
+            MW_CHECK(gc > 0);
+            for (i = 0; i < 100; i++) {
+                if (!pid_running(gc))
+                    break;
+                {
+                    struct timespec delay = { 0, 10 * 1000 * 1000 };
+
+                    (void)nanosleep(&delay, NULL);
+                }
+            }
+            MW_CHECK(!pid_running(gc));
+            if (pid_running(gc))
+                (void)kill((pid_t)gc, SIGKILL);
+        }
     }
 
     return mw_test_failures ? 1 : 0;

@@ -140,19 +140,25 @@ sudo dnf remove steadipie
 The build directory also contains configured `PKGBUILD` and
 `steadipie.install` (from `packaging/arch/*.in`; generated into the build dir
 only). It expects a source tarball `steadipie-<pkgver>.tar.gz` with top-level
-directory `steadipie-<pkgver>`, and needs an Arch machine with `base-devel`,
-`cmake`, `git` and network access for CUI's FetchContent (runtime deps are in
-`depends`). This host's packaging test only checks the generated files and
-shell syntax because `makepkg` is absent. On an Arch VM, from the repo root:
+directory `steadipie-<pkgver>` whose SHA-256 is supplied to CMake as
+`-DMW_ARCH_SOURCE_SHA256=<hash>`; the PKGBUILD also includes the pinned CUI
+source tarball and checksum so the build fetches no source during `build()`.
+An Arch machine needs `base-devel`, `cmake`, `git`, `curl` and the runtime
+deps in `depends`. This host's packaging test only checks the generated files
+and shell syntax because `makepkg` is absent. On an Arch VM, from the repo
+root:
 
 ```bash
 mkdir -p /tmp/archbuild
-PKGNAME=$(sed -n 's/^pkgname=//p' build-pkg/PKGBUILD)
-PKGVER=$(sed -n 's/^pkgver=//p' build-pkg/PKGBUILD)
-cp build-pkg/PKGBUILD "build-pkg/$PKGNAME.install" /tmp/archbuild/
-tar --exclude-vcs --exclude='./build*' --exclude='*.tar.gz' \
+PKGNAME=$(sed -n 's/^set(MW_PRODUCT_SLUG "\([^"]*\)")$/\1/p' CMakeLists.txt | head -n 1)
+PKGVER=$(sed -n 's/^project(.* VERSION \([0-9][0-9.]*\).*/\1/p' CMakeLists.txt | head -n 1)
+tar --exclude-vcs --exclude='./build*' --exclude='./dist' --exclude='*.tar.gz' \
     --transform "s,^\./,$PKGNAME-$PKGVER/," \
     -czf "/tmp/archbuild/$PKGNAME-$PKGVER.tar.gz" .
+SOURCE_SHA=$(sha256sum "/tmp/archbuild/$PKGNAME-$PKGVER.tar.gz" | awk '{print $1}')
+cmake -S . -B build-pkg -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX=/usr -DMW_ARCH_SOURCE_SHA256="$SOURCE_SHA"
+cp build-pkg/PKGBUILD "build-pkg/$PKGNAME.install" /tmp/archbuild/
 (cd /tmp/archbuild && makepkg -si)
 systemctl status steadipie.service
 steadipiectl status
@@ -162,16 +168,18 @@ steadipiectl status
   version, `pkgrel=1`, `arch=('x86_64' 'aarch64')`, GitHub URL, license from
   `MW_PACKAGE_LICENSE` (default `GPL-3.0-or-later`),
   `depends=('curl' 'openssl' 'libsodium' 'libmaxminddb' 'libx11' 'nftables'
-  'systemd' 'ca-certificates' 'logrotate' 'gawk')`, `makedepends=('cmake'
-  'git')`, `install=steadipie.install`, `options=('!debug')` (one package, no
-  debug split), `optdepends=('polkit: start the background service from the
-  app (pkexec)')`, `sha256sums=('SKIP')`, and `backup` listing the same four
-  config files without a leading slash (so pacman preserves edits and writes
-  `.pacnew`). `build()` configures CMake with
-  `-DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr` and builds;
-  `package()` runs `DESTDIR="$pkgdir" cmake --install build --prefix /usr
-  --component Runtime` so CUI's build-only install rules stay out of the
-  package.
+  'systemd' 'ca-certificates' 'logrotate' 'gawk' 'coreutils'
+  'hicolor-icon-theme')`, `makedepends=('cmake' 'git')`,
+  `install=steadipie.install`, `options=('!debug')` (one package, no debug
+  split), `optdepends=('polkit: start the background service from the app
+  (pkexec)')`, `sha256sums` with the supplied source hash plus the pinned CUI
+  archive hash, and `backup` listing the same four config files without a
+  leading slash (so pacman preserves edits and writes `.pacnew`). `build()`
+  configures CMake with `-DCMAKE_BUILD_TYPE=Release
+  -DCMAKE_INSTALL_PREFIX=/usr` and `FETCHCONTENT_SOURCE_DIR_CUI` pointing at
+  the extracted, checksum-verified CUI source, then builds; `package()` runs
+  `DESTDIR="$pkgdir" cmake --install build --prefix /usr --component Runtime`
+  so CUI's build-only install rules stay out of the package.
 - 0.4.0 package generation runs in the GitHub Actions `Linux Packages`
   workflow on current Arch Linux; previously verified at 0.3.3 on Arch x86_64
   (`makepkg` 7.1.0): it produced `steadipie-0.3.3-1-x86_64.pkg.tar.zst`;

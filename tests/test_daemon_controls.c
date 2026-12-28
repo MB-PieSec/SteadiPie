@@ -1997,6 +1997,19 @@ int main(int argc, char **argv)
                            7, &reply) == 1);
         MW_CHECK(mw_json_uint(&reply, "mode", &value) && value == 1);
 
+        /* Values that the config writer would trim are refused before any
+         * runtime state changes (ARCH-05). */
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":43,\"cmd\":\"set-dns\",\"enabled\":1,"
+                           "\"mode\":0,\"takeover\":0,"
+                           "\"listen\":\"127.0.0.1:0\","
+                           "\"upstream\":\"127.0.0.1:9 \",\"doh\":\"\","
+                           "\"dot\":\"\"}", 43, &reply) == -1);
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":7,\"cmd\":\"dns-settings\"}",
+                           7, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "mode", &value) && value == 1);
+
         /* Takeover without a usable nameserver address is refused. */
         MW_CHECK(send_json(socket_path,
                            "{\"id\":43,\"cmd\":\"set-dns\",\"enabled\":1,"
@@ -2054,6 +2067,15 @@ int main(int argc, char **argv)
         MW_CHECK(send_json(socket_path,
                            "{\"id\":44,\"cmd\":\"set-geo\",\"mode\":0,"
                            "\"url\":\"\",\"path\":\"\"}", 44, &reply) == 1);
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":8,\"cmd\":\"geo-settings\"}",
+                           8, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "mode", &value) && value == 0);
+
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":44,\"cmd\":\"set-geo\",\"mode\":1,"
+                           "\"url\":\"https://127.0.0.1/{ip} \","
+                           "\"path\":\"\"}", 44, &reply) == -1);
         MW_CHECK(send_json(socket_path,
                            "{\"id\":8,\"cmd\":\"geo-settings\"}",
                            8, &reply) == 1);
@@ -2344,6 +2366,10 @@ int main(int argc, char **argv)
         MW_CHECK(mw_json_uint(&reply, "attempts", &value) && value == 0);
 
         /* A non-zero exit is a real run with a failed result, not an error. */
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":42,\"cmd\":\"set-reconnect\","
+                           "\"enabled\":1,\"argc\":1,"
+                           "\"arg0\":\"/bin/true \"}", 42, &reply) == -1);
         MW_CHECK(send_json(socket_path,
                            "{\"id\":42,\"cmd\":\"set-reconnect\","
                            "\"enabled\":1,\"argc\":1,\"arg0\":\"/bin/false\"}",
@@ -4104,6 +4130,89 @@ int main(int argc, char **argv)
                                "{\"id\":25,\"cmd\":\"tz-settings\","
                                "\"revert_on_exit\":1}",
                                25, &reply) == -1);
+
+            /* Every settings handler must roll back live state when the
+             * config save fails pre-commit. */
+            MW_CHECK(send_json(socket_path,
+                               "{\"id\":40,\"cmd\":\"set-settings\","
+                               "\"interval\":77,\"endpoint_count\":1,"
+                               "\"endpoint0\":\"https://127.0.0.1:9/ip\"}",
+                               40, &reply) == -1);
+            MW_CHECK(send_json(socket_path,
+                               "{\"id\":4,\"cmd\":\"settings\"}",
+                               4, &reply) == 1);
+            MW_CHECK(mw_json_uint(&reply, "interval", &value) && value == 5);
+            MW_CHECK(mw_json_uint(&reply, "endpoint_count", &value) &&
+                     value == 0);
+
+            MW_CHECK(send_json(socket_path,
+                               "{\"id\":47,\"cmd\":\"set-appearance\","
+                               "\"theme\":0,\"accent\":0,"
+                               "\"reduce_motion\":0}",
+                               47, &reply) == -1);
+            MW_CHECK(send_json(socket_path,
+                               "{\"id\":9,\"cmd\":\"appearance-settings\"}",
+                               9, &reply) == 1);
+            MW_CHECK(mw_json_uint(&reply, "theme", &value) && value == 1);
+            MW_CHECK(mw_json_uint(&reply, "accent", &value) && value == 0);
+            MW_CHECK(mw_json_uint(&reply, "reduce_motion", &value) &&
+                     value == 0);
+
+            MW_CHECK(send_json(socket_path,
+                               "{\"id\":44,\"cmd\":\"set-geo\","
+                               "\"mode\":1,\"url\":"
+                               "\"https://127.0.0.1/{ip}\",\"path\":\"\"}",
+                               44, &reply) == -1);
+            MW_CHECK(send_json(socket_path,
+                               "{\"id\":8,\"cmd\":\"geo-settings\"}",
+                               8, &reply) == 1);
+            MW_CHECK(mw_json_uint(&reply, "mode", &value) && value == 0);
+
+            MW_CHECK(send_json(socket_path,
+                               "{\"id\":45,\"cmd\":\"set-reputation\","
+                               "\"enabled\":1,\"count\":1,"
+                               "\"url0\":\"https://127.0.0.1/{ip}\"}",
+                               45, &reply) == -1);
+            MW_CHECK(send_json(socket_path,
+                               "{\"id\":37,\"cmd\":\"reputation-settings\"}",
+                               37, &reply) == 1);
+            MW_CHECK(mw_json_uint(&reply, "enabled", &value) && value == 0);
+            MW_CHECK(mw_json_uint(&reply, "count", &value) && value == 0);
+
+            MW_CHECK(send_json(socket_path,
+                               "{\"id\":43,\"cmd\":\"set-dns\","
+                               "\"enabled\":1,\"mode\":0,\"takeover\":0,"
+                               "\"listen\":\"127.0.0.1:0\","
+                               "\"upstream\":\"127.0.0.1:9\","
+                               "\"doh\":\"\",\"dot\":\"\"}",
+                               43, &reply) == -1);
+            MW_CHECK(send_json(socket_path,
+                               "{\"id\":7,\"cmd\":\"dns-settings\"}",
+                               7, &reply) == 1);
+            MW_CHECK(mw_json_uint(&reply, "enabled", &value) && value == 0);
+            MW_CHECK(mw_json_uint(&reply, "listening", &value) && value == 0);
+
+            MW_CHECK(send_json(socket_path,
+                               "{\"id\":41,\"cmd\":\"set-kill-switch\","
+                               "\"enabled\":0,\"expected\":\"\","
+                               "\"allow_lan\":0,\"allow_ipv6_tunnel\":0,"
+                               "\"pin_count\":0,\"auto_resume\":0}",
+                               41, &reply) == -1);
+            MW_CHECK(send_json(socket_path,
+                               "{\"id\":6,\"cmd\":\"kill-switch-settings\"}",
+                               6, &reply) == 1);
+            MW_CHECK(mw_json_uint(&reply, "enabled", &value) && value == 1);
+            MW_CHECK_STR(mw_json_str(&reply, "expected"), "198.51.100.7");
+
+            MW_CHECK(send_json(socket_path,
+                               "{\"id\":49,\"cmd\":\"set-browser-mode\","
+                               "\"mode\":1}",
+                               49, &reply) == -1);
+            MW_CHECK(send_json(socket_path,
+                               "{\"id\":34,\"cmd\":\"browser-status\"}",
+                               34, &reply) == 1);
+            MW_CHECK(mw_json_uint(&reply, "mode", &value) && value == 3);
+
             (void)kill(pid, SIGTERM);
             MW_CHECK(waitpid(pid, &status_code, 0) == pid);
             MW_CHECK(WIFEXITED(status_code) && WEXITSTATUS(status_code) == 0);

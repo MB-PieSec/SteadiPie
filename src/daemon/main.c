@@ -1739,6 +1739,11 @@ static void handle_settings(struct daemon *d, mw_ipc_conn *conn,
     char key[24];
     uint64_t interval, count, i;
     int endpoints_changed;
+    char old_endpoint_text[MW_ENDPOINT_MAX][MW_ENDPOINT_URL_MAX];
+    size_t old_count = d->endpoint_count;
+    int64_t old_interval = d->check_interval_ms;
+    int64_t old_next_check = d->next_check;
+    mw_err prc;
 
     if (!mw_json_uint(req, MW_IPC_F_INTERVAL, &interval) ||
         interval < MW_POLL_MIN_S || interval > MW_POLL_MAX_S) {
@@ -1766,6 +1771,7 @@ static void handle_settings(struct daemon *d, mw_ipc_conn *conn,
         if (strcmp(d->endpoint_text[i], urls[i]) != 0)
             endpoints_changed = 1;
     }
+    memcpy(old_endpoint_text, d->endpoint_text, sizeof old_endpoint_text);
     for (i = 0; i < count; i++) {
         (void)snprintf(d->endpoint_text[i], MW_ENDPOINT_URL_MAX, "%s",
                        urls[i]);
@@ -1774,11 +1780,20 @@ static void handle_settings(struct daemon *d, mw_ipc_conn *conn,
     d->endpoint_count = count;
     d->check_interval_ms = (int64_t)interval * 1000;
     d->next_check = d->endpoint_count ? mono_ms() : 0;
+    prc = save_config(d);
+    if (!mw_err_committed(prc)) {
+        memcpy(d->endpoint_text, old_endpoint_text, sizeof old_endpoint_text);
+        d->endpoint_count = old_count;
+        for (i = 0; i < MW_ENDPOINT_MAX; i++)
+            d->endpoints[i] = d->endpoint_text[i];
+        d->check_interval_ms = old_interval;
+        d->next_check = old_next_check;
+        reply_error(d, conn, id, "cannot save settings");
+        return;
+    }
     log_line(d, MW_LOG_INFO,
              "settings changed over ipc: %zu endpoint(s), interval %llu s",
              d->endpoint_count, (unsigned long long)interval);
-    if (!persist_config_reply(d, conn, id))
-        return;
     if (endpoints_changed) {
         /* The old public IP came from the old endpoint set. Never keep it
          * (or its geo/reputation verdict) after endpoints are removed or
@@ -1831,6 +1846,17 @@ static void handle_kill_switch_settings(struct daemon *d, mw_ipc_conn *conn,
     uint64_t arm_at_startup = (uint64_t)d->arm_at_startup;
     const char *expected_text;
     int have_expected = 0;
+    mw_ksctl old_ksctl;
+    mw_nft_config old_nft_cfg;
+    int old_ks_enabled;
+    unsigned old_auto_resume;
+    int old_block_on_stop;
+    int old_arm_at_startup;
+    int old_ks_config_dirty;
+    char old_expected_text[sizeof d->ks_expected_text];
+    int64_t old_next_check;
+    int64_t old_resync_retry_at;
+    int old_resync_retry_logged;
     mw_err rc;
 
     if (!mw_json_uint(req, MW_IPC_F_ENABLED, &enabled) || enabled > 1 ||
@@ -1899,6 +1925,19 @@ static void handle_kill_switch_settings(struct daemon *d, mw_ipc_conn *conn,
                        name);
         cfg.exempt_count++;
     }
+
+    old_ksctl = d->ksctl;
+    old_nft_cfg = d->nft_cfg;
+    old_ks_enabled = d->ks_enabled;
+    old_auto_resume = d->auto_resume;
+    old_block_on_stop = d->block_on_stop;
+    old_arm_at_startup = d->arm_at_startup;
+    old_ks_config_dirty = d->ks_config_dirty;
+    (void)snprintf(old_expected_text, sizeof old_expected_text, "%s",
+                   d->ks_expected_text);
+    old_next_check = d->next_check;
+    old_resync_retry_at = d->ks_resync_retry_at;
+    old_resync_retry_logged = d->ks_resync_retry_logged;
 
     if (enabled) {
         if (!d->ks_enabled) {
@@ -1993,14 +2032,42 @@ static void handle_kill_switch_settings(struct daemon *d, mw_ipc_conn *conn,
         (void)snprintf(d->ks_expected_text, sizeof d->ks_expected_text,
                        "%s", expected.address);
     d->ks_config_dirty = 1;
+    rc = save_config(d);
+    if (!mw_err_committed(rc)) {
+        mw_err rrc = MW_OK;
+
+        d->ksctl = old_ksctl;
+        d->nft_cfg = old_nft_cfg;
+        d->ks_enabled = old_ks_enabled;
+        d->auto_resume = old_auto_resume;
+        d->block_on_stop = old_block_on_stop;
+        d->arm_at_startup = old_arm_at_startup;
+        d->ks_config_dirty = old_ks_config_dirty;
+        (void)snprintf(d->ks_expected_text, sizeof d->ks_expected_text,
+                       "%s", old_expected_text);
+        d->next_check = old_next_check;
+        d->ks_resync_retry_at = old_resync_retry_at;
+        d->ks_resync_retry_logged = old_resync_retry_logged;
+        if (old_ks_enabled)
+            rrc = mw_ksctl_set_config(&d->ksctl, &old_nft_cfg);
+        else if (d->fw)
+            rrc = mw_fw_clear(d->fw);
+        if (rrc != MW_OK) {
+            log_line(d, MW_LOG_ERROR,
+                     "kill switch: rollback after save failure failed: %s",
+                     mw_strerror(rrc));
+            if (d->ksctl.resync_pending)
+                d->ks_resync_retry_at = mono_ms() + 1000;
+        }
+        reply_error(d, conn, id, "cannot save settings");
+        return;
+    }
     log_line(d, MW_LOG_INFO,
              "kill switch settings changed over ipc: enabled=%llu,"
              " arm_at_startup=%llu, pins=%zu, exempt=%zu, block_on_stop=%d",
              (unsigned long long)enabled,
              (unsigned long long)arm_at_startup, cfg.pin_count,
              cfg.exempt_count, d->block_on_stop);
-    if (!persist_config_reply(d, conn, id))
-        return;
     reply_ok(d, conn, id);
 }
 
@@ -3080,11 +3147,20 @@ static void handle_set_browser_mode(struct daemon *d, mw_ipc_conn *conn,
         reply_error(d, conn, id, "invalid browser mode");
         return;
     }
-    d->browser_mode = (int)mode;
+    {
+        int old_mode = d->browser_mode;
+        mw_err prc;
+
+        d->browser_mode = (int)mode;
+        prc = save_config(d);
+        if (!mw_err_committed(prc)) {
+            d->browser_mode = old_mode;
+            reply_error(d, conn, id, "cannot save settings");
+            return;
+        }
+    }
     log_line(d, MW_LOG_INFO, "browser mode changed over ipc: %llu",
              (unsigned long long)mode);
-    if (!persist_config_reply(d, conn, id))
-        return;
     reply_ok(d, conn, id);
 }
 
@@ -6037,6 +6113,35 @@ static void load_config(struct daemon *d, int flags_interval,
     mw_config_free(cfg);
 }
 
+/* Every dynamic config value must round-trip through mw_config_set() and the
+ * loader. A handler must never report success while the writer silently drops
+ * a field (for example a leading/trailing space). */
+static int config_values_valid(const struct daemon *d)
+{
+    size_t i;
+
+    if (!mw_config_value_valid(d->geo_url_text) ||
+        !mw_config_value_valid(d->geodb_path_text) ||
+        !mw_config_value_valid(d->dns_listen_text) ||
+        !mw_config_value_valid(d->dns_upstream_text) ||
+        !mw_config_value_valid(d->dns_doh_text) ||
+        !mw_config_value_valid(d->dns_dot_text) ||
+        !mw_config_value_valid(d->ks_expected_text) ||
+        !mw_config_value_valid(d->tz_saved_original) ||
+        !mw_config_value_valid(d->tz_saved_applied))
+        return 0;
+    for (i = 0; i < d->endpoint_count; i++)
+        if (!mw_config_value_valid(d->endpoint_text[i]))
+            return 0;
+    for (i = 0; i < d->reputation_count; i++)
+        if (!mw_config_value_valid(d->reputation_urls[i]))
+            return 0;
+    for (i = 0; i < d->reconnect.argc; i++)
+        if (!mw_config_value_valid(d->reconnect.args[i]))
+            return 0;
+    return 1;
+}
+
 /* Rewrites config_path with the current settings. A failure is logged, never
  * fatal: saving must not stop the daemon from protecting. Returns MW_OK when
  * written (or when no config path is configured), MW_ERR_DURABILITY when the
@@ -6052,6 +6157,12 @@ static mw_err save_config(struct daemon *d)
 
     if (!d->config_path[0])
         return MW_OK;
+    if (!config_values_valid(d)) {
+        log_line(d, MW_LOG_ERROR,
+                 "cannot save settings to %s: a value cannot be stored safely",
+                 d->config_path);
+        return MW_ERR_INVALID;
+    }
     if (mw_config_new(&cfg) != MW_OK) {
         log_line(d, MW_LOG_ERROR, "cannot save settings to %s: out of memory",
                  d->config_path);
@@ -6917,12 +7028,98 @@ static void reply_dns_settings(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
     send_reply(d, conn, buf, (size_t)n);
 }
 
+struct dns_txn_snapshot {
+    char listen[MW_IPC_DNS_LISTEN_MAX];
+    char upstream[MW_IPC_DNS_UPSTREAM_MAX];
+    char doh[MW_IPC_DNS_DOH_MAX];
+    char dot[MW_IPC_DNS_DOT_MAX];
+    int mode;
+    int takeover;
+    int rollback_failed;
+    char last_error[MW_IPC_LAST_ERROR_MAX];
+    int last_error_from_startup;
+    int startup_resolvconf_pending;
+    int startup_resolved_pending;
+    int resolvconf_error;
+    int nm_error;
+    int nm_restore_pending;
+    int nm_skipped;
+    int resolved_error;
+    int resolved_restore_pending;
+    int64_t takeover_retry_at;
+    int takeover_retry_logged;
+};
+
+static void dns_txn_take(const struct daemon *d, struct dns_txn_snapshot *s)
+{
+    (void)snprintf(s->listen, sizeof s->listen, "%s", d->dns_listen_text);
+    (void)snprintf(s->upstream, sizeof s->upstream, "%s",
+                   d->dns_upstream_text);
+    (void)snprintf(s->doh, sizeof s->doh, "%s", d->dns_doh_text);
+    (void)snprintf(s->dot, sizeof s->dot, "%s", d->dns_dot_text);
+    s->mode = d->dns_mode;
+    s->takeover = d->dns_takeover;
+    s->rollback_failed = d->dns_rollback_failed;
+    (void)snprintf(s->last_error, sizeof s->last_error, "%s",
+                   d->dns_last_error);
+    s->last_error_from_startup = d->last_error_from_startup;
+    s->startup_resolvconf_pending = d->startup_resolvconf_pending;
+    s->startup_resolved_pending = d->startup_resolved_pending;
+    s->resolvconf_error = d->resolvconf_error;
+    s->nm_error = d->nm_error;
+    s->nm_restore_pending = d->nm_restore_pending;
+    s->nm_skipped = d->nm_skipped;
+    s->resolved_error = d->resolved_error;
+    s->resolved_restore_pending = d->resolved_restore_pending;
+    s->takeover_retry_at = d->dns_takeover_retry_at;
+    s->takeover_retry_logged = d->dns_takeover_retry_logged;
+}
+
+/* Rebuilds the DNS runtime from the pre-handler requested settings. */
+static mw_err dns_txn_restore(struct daemon *d,
+                              const struct dns_txn_snapshot *s)
+{
+    mw_err rc;
+
+    if (s->listen[0])
+        rc = set_dns_runtime(d, s->listen, s->mode, s->upstream, s->doh,
+                             s->dot, s->takeover);
+    else
+        rc = clear_dns_runtime(d);
+    if (rc != MW_OK)
+        return rc;
+    (void)snprintf(d->dns_listen_text, sizeof d->dns_listen_text, "%s",
+                   s->listen);
+    (void)snprintf(d->dns_upstream_text, sizeof d->dns_upstream_text, "%s",
+                   s->upstream);
+    (void)snprintf(d->dns_doh_text, sizeof d->dns_doh_text, "%s", s->doh);
+    (void)snprintf(d->dns_dot_text, sizeof d->dns_dot_text, "%s", s->dot);
+    d->dns_mode = s->mode;
+    d->dns_takeover = s->takeover;
+    d->dns_rollback_failed = s->rollback_failed;
+    (void)snprintf(d->dns_last_error, sizeof d->dns_last_error, "%s",
+                   s->last_error);
+    d->last_error_from_startup = s->last_error_from_startup;
+    d->startup_resolvconf_pending = s->startup_resolvconf_pending;
+    d->startup_resolved_pending = s->startup_resolved_pending;
+    d->resolvconf_error = s->resolvconf_error;
+    d->nm_error = s->nm_error;
+    d->nm_restore_pending = s->nm_restore_pending;
+    d->nm_skipped = s->nm_skipped;
+    d->resolved_error = s->resolved_error;
+    d->resolved_restore_pending = s->resolved_restore_pending;
+    d->dns_takeover_retry_at = s->takeover_retry_at;
+    d->dns_takeover_retry_logged = s->takeover_retry_logged;
+    return MW_OK;
+}
+
 static void handle_dns_settings(struct daemon *d, mw_ipc_conn *conn,
                                 const mw_json_obj *req, uint64_t id)
 {
     uint64_t enabled, mode, takeover;
     const char *listen, *upstream, *doh, *dot;
-    mw_err rc;
+    struct dns_txn_snapshot snap;
+    mw_err rc, prc;
 
     if (!mw_json_uint(req, MW_IPC_F_ENABLED, &enabled) || enabled > 1 ||
         !mw_json_uint(req, MW_IPC_F_MODE, &mode) || mode > 2 ||
@@ -6934,13 +7131,22 @@ static void handle_dns_settings(struct daemon *d, mw_ipc_conn *conn,
         reply_error(d, conn, id, "invalid dns settings");
         return;
     }
+    dns_txn_take(d, &snap);
     if (!enabled) {
         if (clear_dns_runtime(d) != MW_OK) {
             reply_dns_error(d, conn, id, "cannot stop dns forwarder");
             return;
         }
-        if (!persist_config_reply(d, conn, id))
+        prc = save_config(d);
+        if (!mw_err_committed(prc)) {
+            if (dns_txn_restore(d, &snap) != MW_OK) {
+                d->dns_rollback_failed = 1;
+                log_line(d, MW_LOG_ERROR,
+                         "dns: rollback after save failure incomplete");
+            }
+            reply_error(d, conn, id, "cannot save settings");
             return;
+        }
         reply_ok(d, conn, id);
         return;
     }
@@ -6950,6 +7156,9 @@ static void handle_dns_settings(struct daemon *d, mw_ipc_conn *conn,
         strlen(dot) >= sizeof d->dns_dot_text ||
         has_control_chars(listen) || has_control_chars(upstream) ||
         has_control_chars(doh) || has_control_chars(dot) ||
+        !mw_config_value_valid(listen) ||
+        !mw_config_value_valid(upstream) ||
+        !mw_config_value_valid(doh) || !mw_config_value_valid(dot) ||
         ((mode == 0 && upstream[0] == '\0') ||
          (mode == 1 && strncmp(doh, "https://", 8) != 0) ||
          (mode == 2 && dot[0] == '\0'))) {
@@ -6962,41 +7171,32 @@ static void handle_dns_settings(struct daemon *d, mw_ipc_conn *conn,
         reply_dns_error(d, conn, id, "cannot change dns settings");
         return;
     }
-    if (!persist_config_reply(d, conn, id))
+    prc = save_config(d);
+    if (!mw_err_committed(prc)) {
+        if (dns_txn_restore(d, &snap) != MW_OK) {
+            d->dns_rollback_failed = 1;
+            log_line(d, MW_LOG_ERROR,
+                     "dns: rollback after save failure incomplete");
+        }
+        reply_error(d, conn, id, "cannot save settings");
         return;
+    }
     reply_ok(d, conn, id);
 }
 
-/* Switches the geo source. A new offline database is opened before the old
- * source is dropped, so a bad path changes nothing. Any field change clears
- * the derived location and looks it up again for the current IP. */
-static mw_err set_geo_runtime(struct daemon *d, int mode, const char *url,
-                              const char *path)
+/* Validates/opens a candidate geo source without touching live daemon state.
+ * The old source stays open until the new settings are persisted. */
+static mw_err open_geo_runtime(int mode, const char *url, const char *path,
+                               mw_geodb **new_db)
 {
-    mw_geodb *db = NULL;
-
+    *new_db = NULL;
     if (mode == 1) {
         if (strncmp(url, "https://", 8) != 0 || !strstr(url, "{ip}"))
             return MW_ERR_INVALID;
     } else if (mode == 2) {
-        if (mw_geodb_open(path, &db) != MW_OK)
+        if (mw_geodb_open(path, new_db) != MW_OK)
             return MW_ERR_INVALID;
     }
-
-    mw_geodb_close(d->geodb);
-    d->geodb = db;
-    d->geo_mode = mode;
-    (void)snprintf(d->geo_url_text, sizeof d->geo_url_text, "%s", url);
-    (void)snprintf(d->geodb_path_text, sizeof d->geodb_path_text, "%s", path);
-    d->geo_gen++;
-    d->geo_pending = 0;
-    d->geo_valid = 0;
-    memset(&d->geo, 0, sizeof d->geo);
-    if (d->state.flags & MW_IPSTATE_VALID)
-        fetch_geo(d);
-    log_line(d, MW_LOG_INFO, "geo source changed over ipc: %s",
-             mode == 2 ? "offline database" :
-             mode == 1 ? "online endpoint" : "off");
     return MW_OK;
 }
 
@@ -7049,7 +7249,16 @@ static void handle_geo_settings(struct daemon *d, mw_ipc_conn *conn,
 {
     uint64_t mode;
     const char *url, *path;
-    mw_err rc;
+    mw_geodb *new_db = NULL;
+    mw_geodb *old_db;
+    mw_geo old_geo;
+    char old_url[sizeof d->geo_url_text];
+    char old_path[sizeof d->geodb_path_text];
+    int old_mode = d->geo_mode;
+    int old_valid = d->geo_valid;
+    int old_pending = d->geo_pending;
+    unsigned old_gen = d->geo_gen;
+    mw_err rc, prc;
 
     if (!mw_json_uint(req, MW_IPC_F_MODE, &mode) || mode > 2 ||
         (url = mw_json_str(req, MW_IPC_F_URL)) == NULL ||
@@ -7059,17 +7268,50 @@ static void handle_geo_settings(struct daemon *d, mw_ipc_conn *conn,
     }
     if (strlen(url) >= sizeof d->geo_url_text ||
         strlen(path) >= sizeof d->geodb_path_text ||
-        has_control_chars(url) || has_control_chars(path)) {
+        has_control_chars(url) || has_control_chars(path) ||
+        !mw_config_value_valid(url) || !mw_config_value_valid(path)) {
         reply_error(d, conn, id, "invalid geo settings");
         return;
     }
-    rc = set_geo_runtime(d, (int)mode, url, path);
+    rc = open_geo_runtime((int)mode, url, path, &new_db);
     if (rc != MW_OK) {
         reply_error(d, conn, id, "cannot change geo source");
         return;
     }
-    if (!persist_config_reply(d, conn, id))
+    old_db = d->geodb;
+    (void)snprintf(old_url, sizeof old_url, "%s", d->geo_url_text);
+    (void)snprintf(old_path, sizeof old_path, "%s", d->geodb_path_text);
+    old_geo = d->geo;
+    d->geodb = new_db;
+    d->geo_mode = (int)mode;
+    (void)snprintf(d->geo_url_text, sizeof d->geo_url_text, "%s", url);
+    (void)snprintf(d->geodb_path_text, sizeof d->geodb_path_text, "%s", path);
+    d->geo_gen++;
+    d->geo_pending = 0;
+    d->geo_valid = 0;
+    memset(&d->geo, 0, sizeof d->geo);
+    prc = save_config(d);
+    if (!mw_err_committed(prc)) {
+        mw_geodb_close(new_db);
+        d->geodb = old_db;
+        d->geo_mode = old_mode;
+        (void)snprintf(d->geo_url_text, sizeof d->geo_url_text, "%s",
+                       old_url);
+        (void)snprintf(d->geodb_path_text, sizeof d->geodb_path_text, "%s",
+                       old_path);
+        d->geo_gen = old_gen;
+        d->geo_pending = old_pending;
+        d->geo_valid = old_valid;
+        d->geo = old_geo;
+        reply_error(d, conn, id, "cannot save settings");
         return;
+    }
+    mw_geodb_close(old_db);
+    log_line(d, MW_LOG_INFO, "geo source changed over ipc: %s",
+             d->geo_mode == 2 ? "offline database" :
+             d->geo_mode == 1 ? "online endpoint" : "off");
+    if (d->state.flags & MW_IPSTATE_VALID)
+        fetch_geo(d);
     reply_ok(d, conn, id);
 }
 
@@ -7133,7 +7375,13 @@ static void reply_reputation_settings(struct daemon *d, mw_ipc_conn *conn,
 static void handle_reputation_settings(struct daemon *d, mw_ipc_conn *conn,
                                        const mw_json_obj *req, uint64_t id){
     char urls[MW_REPUTATION_SOURCES_MAX][MW_REPUTATION_URL_MAX];
+    char old_urls[MW_REPUTATION_SOURCES_MAX][MW_REPUTATION_URL_MAX];
     uint64_t enabled, count, i;
+    int old_enabled = d->reputation_enabled;
+    size_t old_count = d->reputation_count;
+    unsigned old_gen = d->rep_gen;
+    int old_pending = d->rep_pending;
+    mw_err prc;
 
     if (!mw_json_uint(req, MW_IPC_F_ENABLED, &enabled) || enabled > 1 ||
         !mw_json_uint(req, MW_IPC_F_COUNT, &count) ||
@@ -7154,6 +7402,7 @@ static void handle_reputation_settings(struct daemon *d, mw_ipc_conn *conn,
         }
         (void)snprintf(urls[i], sizeof urls[i], "%s", url);
     }
+    memcpy(old_urls, d->reputation_urls, sizeof old_urls);
     for (i = 0; i < count; i++)
         (void)memcpy(d->reputation_urls[i], urls[i], sizeof urls[i]);
     d->reputation_count = (size_t)count;
@@ -7161,11 +7410,20 @@ static void handle_reputation_settings(struct daemon *d, mw_ipc_conn *conn,
     d->rep_gen++;
     d->rep_pending = 0;
     sync_dns_exempt(d);
+    prc = save_config(d);
+    if (!mw_err_committed(prc)) {
+        memcpy(d->reputation_urls, old_urls, sizeof old_urls);
+        d->reputation_count = old_count;
+        d->reputation_enabled = old_enabled;
+        d->rep_gen = old_gen;
+        d->rep_pending = old_pending;
+        sync_dns_exempt(d);
+        reply_error(d, conn, id, "cannot save settings");
+        return;
+    }
     log_line(d, MW_LOG_INFO,
              "reputation check changed over ipc: enabled=%llu, %llu source(s)",
              (unsigned long long)enabled, (unsigned long long)count);
-    if (!persist_config_reply(d, conn, id))
-        return;
     if (d->check_running && d->check_kind == MW_NET_JOB_REP) {
         int resched = d->check_reschedule;
 
@@ -7243,15 +7501,28 @@ static void handle_appearance_settings(struct daemon *d, mw_ipc_conn *conn,
         reply_error(d, conn, id, "invalid appearance settings");
         return;
     }
-    d->ui_theme = (int)theme;
-    d->ui_accent = (int)accent;
-    d->ui_reduce_motion = (int)reduce_motion;
+    {
+        int old_theme = d->ui_theme;
+        int old_accent = d->ui_accent;
+        int old_reduce = d->ui_reduce_motion;
+        mw_err prc;
+
+        d->ui_theme = (int)theme;
+        d->ui_accent = (int)accent;
+        d->ui_reduce_motion = (int)reduce_motion;
+        prc = save_config(d);
+        if (!mw_err_committed(prc)) {
+            d->ui_theme = old_theme;
+            d->ui_accent = old_accent;
+            d->ui_reduce_motion = old_reduce;
+            reply_error(d, conn, id, "cannot save settings");
+            return;
+        }
+    }
     log_line(d, MW_LOG_INFO,
              "appearance changed over ipc: theme=%d, accent=%d,"
              " reduce_motion=%d", d->ui_theme, d->ui_accent,
              d->ui_reduce_motion);
-    if (!persist_config_reply(d, conn, id))
-        return;
     reply_ok(d, conn, id);
 }
 

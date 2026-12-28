@@ -310,11 +310,11 @@ resolved itself at the forwarder, through the `resolvectl` CLI:
   link that no longer exists is dropped instead of wedging retries forever.
 - At every daemon startup, before DoT hostname resolution or a new snapshot,
   any leftover state file is restored. The packaged unit keeps `/run` across
-  automatic restarts (`RuntimeDirectoryPreserve=restart`), so the state
-  survives a daemon crash; a clean stop removes it after restoring the links.
-  With no daemon running, `systemctl restart systemd-resolved` clears
-  transient per-link settings. Corrupt or malformed state fails closed and is
-  reported, never guessed.
+  restarts and stops (`RuntimeDirectoryPreserve=yes`), so the state survives
+  a crash or failed shutdown revert until a later startup, `dns-restore`, or
+  reboot removes it. With no daemon running, `systemctl restart
+  systemd-resolved` clears transient per-link settings. Corrupt or malformed
+  state fails closed and is reported, never guessed.
 - The daemon **re-applies after netlink link/route events**. This matters twice:
   at boot the default route usually does not exist yet when the daemon starts,
   and DHCP or NetworkManager replaces the link's DNS whenever the network

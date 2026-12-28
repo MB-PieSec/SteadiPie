@@ -43,9 +43,10 @@ print_repair_commands() {
 # Validate users.conf with the same grammar and limits as the daemon's
 # load_users(): max 126-byte lines, UIDs 0..4294967294, no duplicates, max
 # 256 entries. Exit 0 when valid and want_uid is present (or empty), 1 when
-# valid without want_uid, 2 when malformed/unreadable.
+# valid without want_uid, 2 when malformed/unreadable, 3 when valid and full
+# without want_uid.
 validate_users_file() {
-    awk -v want="$1" -v max=256 '
+    LC_ALL=C awk -v want="$1" -v max=256 '
         function bad() { bad_found = 1 }
         BEGIN { count = 0; found = 0; bad_found = 0 }
         {
@@ -81,7 +82,11 @@ validate_users_file() {
         }
         END {
             if (bad_found || count > max) exit 2;
-            if (want != "" && !found) exit 1;
+            if (want != "") {
+                if (found) exit 0;
+                if (count >= max) exit 3;
+                exit 1;
+            }
             exit 0;
         }
     ' "$users"
@@ -111,6 +116,9 @@ users_file_needs_repair() {
         ''|*[!0-7]*) return 0 ;;
     esac
     if [ $((0$mode & 022)) -ne 0 ]; then
+        return 0
+    fi
+    if [ $((0$mode & 0400)) -eq 0 ]; then
         return 0
     fi
     if validate_users_file ""; then
@@ -230,11 +238,21 @@ add_installing_user() {
             print_repair_commands "$want_uid"
             return 0
         fi
+        if [ $((0$mode & 0400)) -eq 0 ]; then
+            echo "warning: $users is not owner-readable; not changing it" >&2
+            print_repair_commands "$want_uid"
+            return 0
+        fi
         old_mode=$mode
         validate_users_file "$want_uid"
         status=$?
         if [ "$status" -eq 2 ]; then
             echo "warning: $users contains malformed lines; not changing it" >&2
+            print_repair_commands "$want_uid"
+            return 0
+        fi
+        if [ "$status" -eq 3 ]; then
+            echo "warning: $users already has the maximum of 256 authorized uids; not adding $want_uid" >&2
             print_repair_commands "$want_uid"
             return 0
         fi

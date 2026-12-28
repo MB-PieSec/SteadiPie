@@ -8,9 +8,6 @@ on:
         required: true
         default: v0.4.0
   push:
-    branches: [main]
-    paths:
-      - ".github/workflows/linux-packages.yml"
     tags:
       - "v*"
 
@@ -27,6 +24,7 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
+          ref: ${{ inputs.tag || github.ref }}
           persist-credentials: false
       - name: Install build dependencies
         run: |
@@ -58,6 +56,7 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
+          ref: ${{ inputs.tag || github.ref }}
           persist-credentials: false
       - name: Install build dependencies
         run: |
@@ -90,6 +89,7 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
+          ref: ${{ inputs.tag || github.ref }}
           persist-credentials: false
       - name: Install build dependencies
         run: |
@@ -98,14 +98,23 @@ jobs:
             libmaxminddb libx11 nftables systemd gawk ca-certificates logrotate zstd
       - name: Generate PKGBUILD and source tarball
         run: |
-          cmake -S . -B build-pkg -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
-          PKGNAME=$(sed -n 's/^pkgname=//p' build-pkg/PKGBUILD)
-          PKGVER=$(sed -n 's/^pkgver=//p' build-pkg/PKGBUILD)
+          set -euo pipefail
           mkdir -p /tmp/archbuild dist/linux
-          cp build-pkg/PKGBUILD "build-pkg/$PKGNAME.install" /tmp/archbuild/
+          PKGNAME=$(sed -n 's/^set(MW_PRODUCT_SLUG "\([^"]*\)")$/\1/p' CMakeLists.txt | head -n 1)
+          PKGVER=$(sed -n 's/^project(.* VERSION \([0-9][0-9.]*\).*/\1/p' CMakeLists.txt | head -n 1)
+          test -n "$PKGNAME" && test -n "$PKGVER"
           tar --exclude-vcs --exclude='./build*' --exclude='./dist' --exclude='*.tar.gz' \
             --transform "s,^\./,$PKGNAME-$PKGVER/," \
             -czf "/tmp/archbuild/$PKGNAME-$PKGVER.tar.gz" .
+          SOURCE_SHA=$(sha256sum "/tmp/archbuild/$PKGNAME-$PKGVER.tar.gz" | awk '{print $1}')
+          cmake -S . -B build-pkg -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX=/usr \
+            -DMW_ARCH_SOURCE_SHA256="$SOURCE_SHA"
+          PKGNAME_BUILT=$(sed -n 's/^pkgname=//p' build-pkg/PKGBUILD)
+          PKGVER_BUILT=$(sed -n 's/^pkgver=//p' build-pkg/PKGBUILD)
+          test "$PKGNAME_BUILT" = "$PKGNAME"
+          test "$PKGVER_BUILT" = "$PKGVER"
+          cp build-pkg/PKGBUILD "build-pkg/$PKGNAME.install" /tmp/archbuild/
           chown -R builder:builder /tmp/archbuild 2>/dev/null || true
       - name: Build package as non-root
         run: |
@@ -123,10 +132,29 @@ jobs:
   publish:
     name: Publish packages to release
     needs: [deb, rpm, arch]
+    if: github.ref_type == 'tag' || inputs.tag != ''
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          persist-credentials: false
+      - name: Verify release tag matches source
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          case "$TAG" in
+            v*) ;;
+            *) echo "release tag must start with v" >&2; exit 1 ;;
+          esac
+          version=$(sed -n 's/^project(.* VERSION \([0-9][0-9.]*\).*/\1/p' CMakeLists.txt | head -n 1)
+          if [ -z "$version" ] || [ "$TAG" != "v$version" ]; then
+            echo "release tag $TAG does not match project version v${version:-unknown}" >&2
+            exit 1
+          fi
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: dist/linux
@@ -134,7 +162,7 @@ jobs:
       - name: Add existing Windows assets and write SHA256SUMS
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.tag || (github.ref_type == 'tag' && github.ref_name) || 'v0.4.0' }}
+          TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           set -euo pipefail
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern 'SteadiPie-*-windows-x64.zip' --dir dist/linux --clobber
@@ -148,7 +176,7 @@ jobs:
       - name: Upload packages and SHA256SUMS
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.tag || (github.ref_type == 'tag' && github.ref_name) || 'v0.4.0' }}
+          TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           set -euo pipefail
           gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" dist/linux/* --clobber

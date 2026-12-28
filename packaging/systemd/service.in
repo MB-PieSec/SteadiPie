@@ -44,7 +44,7 @@ ExecStart=@CMAKE_INSTALL_FULL_BINDIR@/@MW_PRODUCT_SLUG@-daemon $MW_DAEMON_ARGS
 # root-owned 0755, and logs are root-only (0750).
 RuntimeDirectory=@MW_PRODUCT_SLUG@
 RuntimeDirectoryMode=0755
-RuntimeDirectoryPreserve=restart
+RuntimeDirectoryPreserve=yes
 StateDirectory=@MW_PRODUCT_SLUG@
 StateDirectoryMode=0700
 ConfigurationDirectory=@MW_PRODUCT_SLUG@

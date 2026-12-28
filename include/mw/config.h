@@ -17,6 +17,10 @@ mw_err mw_config_new(mw_config **out);
 /* Adds or replaces key. Both strings are copied and length-checked. */
 mw_err mw_config_set(mw_config *config, const char *key, const char *value);
 
+/* True when value can be stored as a config value and loaded back unchanged
+ * (no control bytes and no leading/trailing spaces or tabs). */
+int mw_config_value_valid(const char *value);
+
 void mw_config_free(mw_config *config);
 
 /* Returns the value for key, or NULL. Later duplicates win. */

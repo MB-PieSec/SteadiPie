@@ -1075,10 +1075,37 @@ install(FILES packaging/desktop/icon.svg
 install(FILES ${CMAKE_BINARY_DIR}/${MW_PRODUCT_SLUG}.logrotate
         DESTINATION /etc/logrotate.d
         RENAME ${MW_PRODUCT_SLUG})
-install(DIRECTORY ${CMAKE_BINARY_DIR}/extension/chromium/
-        DESTINATION ${CMAKE_INSTALL_DATADIR}/${MW_PRODUCT_SLUG}/extension/chromium)
-install(DIRECTORY ${CMAKE_BINARY_DIR}/extension/firefox/
-        DESTINATION ${CMAKE_INSTALL_DATADIR}/${MW_PRODUCT_SLUG}/extension/firefox)
+# Install only the generated extension files we expect, never stale files
+# left in a reused build directory by an older revision.
+set(_mw_ext_files
+    manifest.json
+    background.js
+    content.js
+    overrides.js
+    interstitial.html
+    interstitial.js
+    popup.html
+    popup.css
+    popup.js
+    logo-mark-dark.svg
+    logo-mark-light.svg
+)
+set(_mw_ext_icons
+    icons/icon16.png
+    icons/icon32.png
+    icons/icon48.png
+    icons/icon128.png
+)
+foreach(_browser chromium firefox)
+    foreach(_file IN LISTS _mw_ext_files)
+        install(FILES ${CMAKE_BINARY_DIR}/extension/${_browser}/${_file}
+                DESTINATION ${CMAKE_INSTALL_DATADIR}/${MW_PRODUCT_SLUG}/extension/${_browser})
+    endforeach()
+    foreach(_file IN LISTS _mw_ext_icons)
+        install(FILES ${CMAKE_BINARY_DIR}/extension/${_browser}/${_file}
+                DESTINATION ${CMAKE_INSTALL_DATADIR}/${MW_PRODUCT_SLUG}/extension/${_browser}/icons)
+    endforeach()
+endforeach()
 install(FILES README.md CHANGELOG.md LICENSE SECURITY.md docs/RECOVERY.md docs/SHUTDOWN.md docs/INSTALL_TEST.md docs/THREAT_MODEL.md docs/WINDOWS.md
         DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/${MW_PRODUCT_SLUG})
 # CUI is statically linked and embeds fonts/icons/Unicode tables; ship its
@@ -1318,6 +1345,9 @@ endforeach()
 # Arch Linux packaging: generated PKGBUILD + .install template pair in the
 # build directory only (docs/INSTALL_TEST.md documents the tarball + makepkg
 # flow). Product name/slug/version/license come from the CMake variables above.
+# Release/local package builders must supply the SHA-256 of the source tarball.
+set(MW_ARCH_SOURCE_SHA256 "" CACHE STRING
+    "SHA-256 of the Arch source tarball (empty requires supplying a hash)")
 configure_file(
     packaging/arch/PKGBUILD.in
     ${CMAKE_BINARY_DIR}/PKGBUILD
