@@ -641,14 +641,15 @@ public IP. It does not change the IP; it aligns everything around it.
   (the documented path there is a desktop shortcut bound to `steadipiectl
   panic`, see `docs/HOTKEY.md`).
 
-- Windows window (M12.1 smoke build, extended in M12.3): `steadipie-win.exe`
-  is a CUI window linked against the named-pipe IPC and timezone code. It
-  never runs privileged itself; it talks to the service (`-win-svc`) only and
-  shows a red unreachable state when the service is down. It originated as
-  the M12.1 toolchain smoke window (MinGW-w64/Wine result in
-  `docs/WINDOWS.md`); there is still no full daemon port behind it.
-- Windows WFP backend (M12.2, WP9b): `steadipie-win-fw.exe` (and the future
-  service policy path) owns one persistent WFP provider/sublayer and
+- Windows desktop application (M12.1, full port WP12–WP17): `steadipie-win.exe`
+  is the shared full CUI application over the named-pipe service. It never
+  runs privileged itself; it talks to the service (`-win-svc`) only and shows
+  a red unreachable state when the service is down. The Windows daemon,
+  firewall, DNS, history, browser host and desktop helpers behind it are
+  described in the Windows entries below and in `docs/WINDOWS.md`; real-VM
+  behavior still needs verification.
+- Windows WFP backend (M12.2, WP9b): `steadipie-win-fw.exe` and the
+  service policy path own one persistent WFP provider/sublayer and
   deterministic filter keys. The persistent fail-closed base contains
   block-all at ALE connect/accept for v4/v6, loopback, pinned endpoints, DNS
   53/853 drops, a blanket IPv6 drop, optional LAN ranges and (in blocked mode)
@@ -773,7 +774,7 @@ public IP. It does not change the IP; it aligns everything around it.
   Explorer (WP13 implements the mechanics), real browser discovery and WFP
   app-id enforcement (WP15 logic is Wine-tested), real Windows hotkey delivery
   and conflict reporting (WP16 logic is Wine-tested), and installer/signing
-  (WP17) remain for their tasks and real-VM checks. WP13
+  (WP17) require real-VM checks (scripts/packaging are statically tested). WP13
   adds a per-session named mutex and
   activation event (`Local\<slug>-ui-*`), a native tray icon with
   `TaskbarCreated` recovery, HKCU Run autostart (`<slug>` value with quoted
@@ -843,6 +844,19 @@ public IP. It does not change the IP; it aligns everything around it.
   different admin account belongs to that account (other users run
   `--register`/`--unregister` themselves), and public release artifacts need
   Authenticode signing before upload.
+- Windows CI, release metadata and site (WP18, 0.4.0): `.github/workflows/ci.yml`
+  adds a native MSYS2 MinGW-w64 Release job and a Linux MinGW cross-build/Wine
+  job whose dependencies come from `scripts/fetch_windows_cross_deps.py`.
+  `.github/workflows/release-windows.yml` builds the Release ZIP, runs package
+  checks and verifies the `.sha256` sidecar, but only uploads a workflow
+  artifact: it never creates a GitHub Release and holds no secrets.
+  `packaging/windows/release.sha256` tracks the local 0.4.0 Windows artifact
+  hash for the landing page dev-preview row; the site lists Windows
+  install/VM docs and does not link to nonexistent v0.4.0 GitHub assets.
+  What this does not cover: CI workflows were not executed in this local
+  environment, the Windows artifact is unsigned, and real elevated VM
+  acceptance of WFP/DNS/service/installer/desktop paths remains required
+  before publishing a release asset.
 - Windows global panic hotkey (WP16): `steadipie-win-hotkey.exe` runs as the
   normal user in an interactive desktop session and registers one combo via
   `RegisterHotKey(NULL, ..., MOD_NOREPEAT, ...)`; it has no window or shell,

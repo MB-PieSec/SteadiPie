@@ -49,6 +49,8 @@ DOC_PAGES = [
     ("docs/UI_CONNECTION.md", "ui-connection", "UI connection", "Reference"),
     ("docs/LEFTOVER_CLEANUP.md", "leftover-cleanup", "Old-name cleanup", "Reference"),
     ("docs/WINDOWS.md", "windows", "Windows build", "Reference"),
+    ("docs/WINDOWS_INSTALL.md", "windows-install", "Windows installation", "Reference"),
+    ("docs/WINDOWS_VM.md", "windows-vm", "Windows VM acceptance", "Reference"),
 ]
 
 
@@ -242,11 +244,26 @@ def main():
     version = cmake_value(cmake, r"^project\([^)]*\bVERSION\s+([0-9.]+)", "version")
     license_id = cmake_value(
         cmake, r'^set\(MW_PACKAGE_LICENSE "([^"]+)"', "package license")
+    release_file = ROOT / "packaging" / "windows" / "release.sha256"
+    if not release_file.is_file():
+        raise SystemExit("build_site: missing packaging/windows/release.sha256")
+    release_match = re.match(
+        r"^([0-9a-f]{64})  ([A-Za-z0-9._-]+-[0-9.]+-windows-x64\.zip)\s*$",
+        release_file.read_text(), re.M)
+    if not release_match:
+        raise SystemExit("build_site: malformed packaging/windows/release.sha256")
+    windows_zip = release_match.group(2)
+    if windows_zip != f"{product}-{version}-windows-x64.zip":
+        raise SystemExit(
+            f"build_site: release.sha256 is for {windows_zip}, expected "
+            f"{product}-{version}-windows-x64.zip")
     replacements = {
         "@MW_PRODUCT_NAME@": product,
         "@MW_PRODUCT_SLUG@": slug,
         "@PROJECT_VERSION@": version,
         "@MW_PACKAGE_LICENSE@": license_id,
+        "@WINDOWS_ZIP_FILE@": windows_zip,
+        "@WINDOWS_ZIP_SHA256@": release_match.group(1),
     }
 
     html_text = (ROOT / "site" / "index.html.in").read_text()

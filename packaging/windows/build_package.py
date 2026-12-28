@@ -143,6 +143,14 @@ def resolve_runtime(build_dir, objdump, dll_dir, exes):
         if key in SYSTEM_DLLS:
             continue
         which = shutil.which(dll)
+        if not which:
+            for entry in os.environ.get("PATH", "").split(os.pathsep):
+                if not entry:
+                    continue
+                candidate = Path(entry) / dll
+                if candidate.is_file():
+                    which = str(candidate)
+                    break
         if which:
             found[dll] = Path(which)
             queue.extend(pe_imports(objdump, Path(which)))

@@ -3,13 +3,13 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>@MW_PRODUCT_NAME@ — network identity alignment for Linux</title>
-  <meta name="description" content="@MW_PRODUCT_NAME@ keeps DNS, IPv6, WebRTC, timezone, locale and browser location aligned with the public IP your VPN exits through. Linux desktop app, fail-closed kill switch and browser extension. @PROJECT_VERSION@ Beta.">
+  <title>@MW_PRODUCT_NAME@ — network identity alignment for Linux and Windows</title>
+  <meta name="description" content="@MW_PRODUCT_NAME@ keeps DNS, IPv6, WebRTC, timezone, locale and browser location aligned with the public IP your VPN exits through. Linux and Windows (preview) desktop app, fail-closed kill switch and browser extension. @PROJECT_VERSION@ Beta.">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self'; style-src 'self'; font-src 'self'; script-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="referrer" content="no-referrer">
   <meta name="theme-color" content="#080b12">
   <meta property="og:type" content="website">
-  <meta property="og:title" content="@MW_PRODUCT_NAME@ — network identity alignment for Linux">
+  <meta property="og:title" content="@MW_PRODUCT_NAME@ — network identity alignment for Linux and Windows">
   <meta property="og:description" content="Keep DNS, IPv6, WebRTC, timezone, locale and browser location aligned with your VPN's public IP.">
   <link rel="icon" href="assets/icon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="styles.css">
@@ -54,7 +54,7 @@
         <div class="hero-copy">
           <p class="release-line">
             <span class="status-dot" aria-hidden="true"></span>
-            <span>@PROJECT_VERSION@ Beta · Linux</span>
+            <span>@PROJECT_VERSION@ Beta · Linux + Windows preview</span>
           </p>
           <h1>Your VPN changes the IP. <span class="headline-soft">Everything else should match.</span></h1>
           <p class="hero-sub">@MW_PRODUCT_NAME@ watches the public IP your VPN exits through and keeps DNS, IPv6, WebRTC, timezone, locale and browser location aligned with it. If the IP changes unexpectedly while the kill switch is armed, it blocks traffic.</p>
@@ -186,7 +186,7 @@
           <li><strong>WebRTC is restricted, not masked.</strong> The extension applies a browser policy; it does not forge ICE candidates.</li>
           <li><strong>The browser extension is load-unpacked.</strong> There is no web-store listing: use Load unpacked in Chromium or Brave, or Load Temporary Add-on in Firefox.</li>
           <li><strong>DNS rules have limits.</strong> Direct DNS on ports 53 and 853 is dropped during takeover; DoH on port 443 is not blocked.</li>
-          <li><strong>Beta, Linux.</strong> Packages are unsigned and clean-VM install acceptance is still pending. Try it in a disposable VM first.</li>
+          <li><strong>Beta, Linux and Windows preview.</strong> Packages are unsigned and clean-VM install acceptance is still pending; the Windows ZIP uses an unsigned PowerShell installer and still needs real-VM WFP/DNS/installer checks. Try it in a disposable VM first.</li>
         </ul>
       </div>
     </section>
@@ -196,11 +196,12 @@
         <div class="download-head">
           <div>
             <p class="kicker">Download</p>
-            <h2>Install @PROJECT_VERSION@ Beta on Linux</h2>
+            <h2>Install @PROJECT_VERSION@ Beta</h2>
           </div>
           <div class="download-links">
-            <a href="https://github.com/MB-PieSec/@MW_PRODUCT_NAME@/releases/tag/v@PROJECT_VERSION@">Release notes</a>
-            <a href="https://github.com/MB-PieSec/@MW_PRODUCT_NAME@/releases/download/v@PROJECT_VERSION@/SHA256SUMS">SHA256SUMS</a>
+            <a href="https://github.com/MB-PieSec/@MW_PRODUCT_NAME@/releases">Published releases</a>
+            <a href="docs/install-test.html">Build and install</a>
+            <a href="docs/windows-install.html">Windows install</a>
           </div>
         </div>
 
@@ -211,7 +212,7 @@
               <p>amd64 · .deb</p>
             </div>
             <code>sudo apt install ./@MW_PRODUCT_SLUG@_@PROJECT_VERSION@_amd64.deb</code>
-            <a class="button button-secondary button-small" href="https://github.com/MB-PieSec/@MW_PRODUCT_NAME@/releases/download/v@PROJECT_VERSION@/@MW_PRODUCT_SLUG@_@PROJECT_VERSION@_amd64.deb">Download .deb</a>
+            <a class="button button-secondary button-small" href="docs/install-test.html">Build guide</a>
           </article>
           <article class="package-row">
             <div class="package-name">
@@ -219,7 +220,7 @@
               <p>x86_64 · .rpm</p>
             </div>
             <code>sudo dnf install ./@MW_PRODUCT_SLUG@-@PROJECT_VERSION@-1.x86_64.rpm</code>
-            <a class="button button-secondary button-small" href="https://github.com/MB-PieSec/@MW_PRODUCT_NAME@/releases/download/v@PROJECT_VERSION@/@MW_PRODUCT_SLUG@-@PROJECT_VERSION@-1.x86_64.rpm">Download .rpm</a>
+            <a class="button button-secondary button-small" href="docs/install-test.html">Build guide</a>
           </article>
           <article class="package-row">
             <div class="package-name">
@@ -227,12 +228,21 @@
               <p>x86_64 · .pkg.tar.zst</p>
             </div>
             <code>sudo pacman -U ./@MW_PRODUCT_SLUG@-@PROJECT_VERSION@-1-x86_64.pkg.tar.zst</code>
-            <a class="button button-secondary button-small" href="https://github.com/MB-PieSec/@MW_PRODUCT_NAME@/releases/download/v@PROJECT_VERSION@/@MW_PRODUCT_SLUG@-@PROJECT_VERSION@-1-x86_64.pkg.tar.zst">Download package</a>
+            <a class="button button-secondary button-small" href="docs/install-test.html">Build guide</a>
+          </article>
+          <article class="package-row">
+            <div class="package-name">
+              <h3>Windows 10/11 x64</h3>
+              <p>ZIP · PowerShell installer · preview (unsigned)</p>
+            </div>
+            <code>@WINDOWS_ZIP_FILE@</code>
+            <a class="button button-secondary button-small" href="docs/windows-install.html">Windows install guide</a>
           </article>
         </div>
 
         <div class="install-notes">
-          <p>Packages are unsigned. Verify them against <a href="https://github.com/MB-PieSec/@MW_PRODUCT_NAME@/releases/download/v@PROJECT_VERSION@/SHA256SUMS">SHA256SUMS</a> before installing. The service starts disarmed and contacts no endpoint until you choose one in Settings.</p>
+          <p><strong>@PROJECT_VERSION@ dev preview:</strong> @PROJECT_VERSION@ artifacts are built locally from this source tree; no @PROJECT_VERSION@ GitHub release assets are uploaded yet. The Windows ZIP is <code>@WINDOWS_ZIP_FILE@</code> with SHA-256 <code>@WINDOWS_ZIP_SHA256@</code> (tracked in <code>packaging/windows/release.sha256</code> with a sibling <code>.sha256</code> sidecar). See the <a href="docs/windows-install.html">Windows installation guide</a> and <a href="docs/windows-vm.html">VM acceptance checklist</a>; real elevated VM acceptance is still pending.</p>
+          <p>Packages are unsigned. Verify downloads against the published SHA256SUMS or local sidecar before installing. The service starts disarmed and contacts no endpoint until you choose one in Settings.</p>
           <p>@MW_PRODUCT_NAME@ can change firewall, DNS and timezone state. Read the <a href="docs/recovery.html">recovery guide</a> and the <a href="docs/install-test.html">install checklist</a> first.</p>
         </div>
       </div>
@@ -253,7 +263,7 @@
         <div>
           <h2>Project</h2>
           <a href="https://github.com/MB-PieSec/@MW_PRODUCT_NAME@">Source code</a>
-          <a href="https://github.com/MB-PieSec/@MW_PRODUCT_NAME@/releases/tag/v@PROJECT_VERSION@">Release @PROJECT_VERSION@</a>
+          <a href="https://github.com/MB-PieSec/@MW_PRODUCT_NAME@/releases">Releases</a>
           <a href="docs/changelog.html">Changelog</a>
         </div>
         <div>
@@ -272,7 +282,7 @@
     </div>
     <div class="container footer-legal">
       <p>@MW_PACKAGE_LICENSE@ · No telemetry · No account · No default endpoints</p>
-      <p>Interface font Inter and Geist Mono under SIL Open Font License. Linux UI built with CUI by yappologistic.</p>
+      <p>Interface font Inter and Geist Mono under SIL Open Font License. UI built with CUI by yappologistic.</p>
     </div>
   </footer>
 </body>

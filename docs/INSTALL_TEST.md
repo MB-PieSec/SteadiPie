@@ -4,6 +4,26 @@ Prepared by D7 for the owner's clean-VM run (D10). Use a disposable VM or
 snapshot; these steps install and start the service, which changes firewall,
 DNS/timezone and systemd state.
 
+## Windows 10/11 x64 acceptance (0.4.0 preview)
+
+Windows uses a separate elevated VM checklist rather than the systemd/Linux
+steps below: see [Windows VM acceptance checklist](WINDOWS_VM.md) and
+[Windows installation](WINDOWS_INSTALL.md). Summary:
+
+1. Fetch MSYS2 libraries with `scripts/fetch_windows_cross_deps.py`, cross-build
+   Release (`-DCMAKE_BUILD_TYPE=Release`) and run CTest (under Wine or Windows
+   MSYS2); run `python3 tests/test_windows_package.py --build-dir build-win`.
+2. Build `dist/windows/SteadiPie-0.4.0-windows-x64.zip` with
+   `packaging/windows/build_package.py --build-dir build-win --output-dir dist/windows`
+   and verify the `.sha256` sidecar and tracked `packaging/windows/release.sha256`.
+3. On an elevated disposable Windows 10/11 x64 VM snapshot, run `install.ps1`,
+   `tools\vm-check.ps1`, then the WFP `--dev-revert-after` drills, service
+   stop/crash/DNS/timezone checks, UI/tray/launcher/browser/hotkey checks and
+   upgrade/uninstall/purge tests in `WINDOWS_VM.md`.
+4. The 0.4.0 Windows package is **unsigned** and no v0.4.0 GitHub Release asset
+   is uploaded yet; sign with `tools\sign.ps1` and have the owner explicitly
+   upload after the VM run.
+
 ## Package build and metadata check
 
 ```bash
@@ -93,8 +113,9 @@ sudo dnf remove steadipie
   Chrome/Chromium native messaging manifests) are marked
   `%config(noreplace)` via `CPACK_RPM_USER_FILELIST` /
   `CPACK_RPM_RUNTIME_USER_FILELIST`.
-- Verified package generation: the tree was built in a clean Fedora 42
-  x86_64 container with `rpm-build` (`steadipie-0.3.3-1.x86_64.rpm`), and
+- Verified package generation (last at 0.3.3): the tree was built in a clean
+  Fedora 42 x86_64 container with `rpm-build` (`steadipie-0.3.3-1.x86_64.rpm`),
+  and
   `rpm -qpi`, `--requires`, `--recommends`, `--scripts` and `--configfiles`
   matched the metadata above. The package is non-relocatable (fixed `/usr`).
 - Scriptlets: `%post` ensures `/etc/steadipie` is a real root-owned 0755
@@ -144,8 +165,9 @@ steadipiectl status
   `package()` runs `DESTDIR="$pkgdir" cmake --install build --prefix /usr
   --component Runtime` so CUI's build-only install rules stay out of the
   package.
-- Verified package generation on current Arch Linux x86_64 (`makepkg` 7.1.0):
-  it produced `steadipie-0.3.3-1-x86_64.pkg.tar.zst`; `pacman -Qip`, `.PKGINFO`
+- Verified package generation (last at 0.3.3) on current Arch Linux x86_64
+  (`makepkg` 7.1.0): it produced `steadipie-0.3.3-1-x86_64.pkg.tar.zst`;
+  `pacman -Qip`, `.PKGINFO`
   and the archive listing matched the dependencies, backup files, install
   script and Runtime files above.
 - `steadipie.install` provides `post_install` (safe users.conf setup,

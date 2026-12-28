@@ -60,3 +60,57 @@ jobs:
         run: cmake --build build-pkg -j"$(nproc)"
       - name: Package and screenshot checks
         run: env -u INVOCATION_ID -u SYSTEMD_EXEC_PID ctest --test-dir build-pkg -R '^(packaging|packaging_scripts|screenshots)$' --output-on-failure
+
+  windows-msys2:
+    name: Windows x64 (MSYS2 MinGW-w64)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: >-
+            git
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-cmake
+            mingw-w64-x86_64-ninja
+            mingw-w64-x86_64-python
+            mingw-w64-x86_64-curl
+            mingw-w64-x86_64-openssl
+            mingw-w64-x86_64-libsodium
+            mingw-w64-x86_64-libmaxminddb
+      - name: Configure
+        run: cmake -S . -B build-win -G Ninja -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build-win -j"$(nproc)"
+      - name: Test
+        run: ctest --test-dir build-win --output-on-failure
+
+  windows-cross-wine:
+    name: Windows cross-build (MinGW-w64) + Wine tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install cross-build and Wine dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake git curl ca-certificates zstd python3 \
+            nodejs openssl xvfb wine gcc-mingw-w64-x86-64
+      - name: Fetch MSYS2 cross-build libraries
+        run: python3 scripts/fetch_windows_cross_deps.py --prefix /tmp/msys2/mingw64
+      - name: Configure
+        run: |
+          MW_MINGW_PREFIX=/tmp/msys2/mingw64 \
+          cmake -S . -B build-win -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64-x86_64.toolchain.cmake
+      - name: Build
+        run: cmake --build build-win -j"$(nproc)"
+      - name: Warm Wine prefix
+        run: xvfb-run -a env WINEDEBUG=-all WINEARCH=win64 WINEDLLOVERRIDES=mscoree,mshtml= wineboot -u
+      - name: Test under Wine
+        run: xvfb-run -a env WINEDEBUG=-all WINEARCH=win64 WINEDLLOVERRIDES=mscoree,mshtml= ctest --test-dir build-win --output-on-failure

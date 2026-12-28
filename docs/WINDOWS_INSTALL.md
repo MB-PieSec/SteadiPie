@@ -1,8 +1,10 @@
 # Windows installation and first run
 
-SteadiPie for Windows 10/11 x64 is distributed as a ZIP archive:
-`SteadiPie-<version>-windows-x64.zip` with a sibling `.sha256` sidecar (and
-`SHA256SUMS.txt` inside the archive). The package is currently **unsigned**
+SteadiPie 0.4.0 for Windows 10/11 x64 is distributed as a local/dev-preview ZIP
+archive: `SteadiPie-0.4.0-windows-x64.zip` with a sibling `.sha256` sidecar
+(and `SHA256SUMS.txt` inside the archive). No 0.4.0 GitHub Release asset has
+been uploaded yet; the source repository tracks the current artifact hash in
+`packaging/windows/release.sha256`. The package is currently **unsigned**
 unless you build and sign it with the signing hook described below; Windows
 SmartScreen may warn until a release is Authenticode-signed.
 
@@ -98,9 +100,36 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\sign.ps1 `
 
 `tools\sign.ps1` signs every `<slug>-win*.exe` with SHA-256 and RFC 3161
 timestamping (`-SkipTimestamp` is available for offline builds). The signing
-hook uses `Set-AuthenticodeSignature`; the release workflow can also sign the
-produced ZIP/checksum with an external signing service. Unsigned builds are
-suitable for local/VM testing only.
+hook uses `Set-AuthenticodeSignature`; the CI/release artifact workflow does
+not sign or publish releases, so public releases require manual signing and
+upload after VM acceptance. Unsigned builds are suitable for local/VM testing
+only.
+
+## Release artifact and upload (not published)
+
+The 0.4.0 Windows preview artifact is built locally into `dist/windows/` and
+is **not** published as a GitHub Release asset. The landing page and docs list
+the artifact filename and tracked SHA-256 while pointing to the build/install
+guides, avoiding links to nonexistent v0.4.0 downloads. To publish after
+Authenticode signing and real-VM acceptance:
+
+```powershell
+tools\sign.ps1 -Directory C:\path\to\build-win-release -CertificateThumbprint <THUMBPRINT>
+```
+
+Then rebuild `SteadiPie-0.4.0-windows-x64.zip` with
+`packaging/windows/build_package.py`, verify the sibling `.sha256`, update
+`packaging/windows/release.sha256`, and have the owner explicitly create and
+upload the GitHub release:
+
+```bash
+gh release create v0.4.0 --title "SteadiPie 0.4.0 Beta" --notes-file CHANGELOG.md
+gh release upload v0.4.0 SteadiPie-0.4.0-windows-x64.zip \
+  SteadiPie-0.4.0-windows-x64.zip.sha256
+```
+
+No upload is performed by CI; the release workflow only uploads a workflow
+artifact.
 
 ## Uninstall and recovery
 

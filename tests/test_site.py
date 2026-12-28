@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Static site checks: landing page, hosted docs, links, anchors, CSP and copy."""
+import hashlib
 import html
 import importlib.util
 import pathlib
@@ -18,7 +19,7 @@ EXPECTED_DOC_SLUGS = {
     "reputation", "launcher", "browser", "extension", "native-host", "hotkey",
     "shutdown", "threat-model", "diagnostics", "ipc-protocol", "privileges",
     "performance", "error-catalog", "durability", "ui-connection",
-    "leftover-cleanup", "windows",
+    "leftover-cleanup", "windows", "windows-install", "windows-vm",
 }
 EXCLUDED_DOC_SLUGS = {
     "behavior-baseline", "bug-index", "progress", "soak", "ui-tests",
@@ -163,6 +164,25 @@ def main():
     slug = re.search(r'^set\(MW_PRODUCT_SLUG "([^"]+)"\)', cmake, re.M).group(1)
     version = re.search(r"^project\([^)]*\bVERSION\s+([0-9.]+)", cmake, re.M).group(1)
     license_id = re.search(r'^set\(MW_PACKAGE_LICENSE "([^"]+)"', cmake, re.M).group(1)
+    release_path = ROOT / "packaging" / "windows" / "release.sha256"
+    release_text = release_path.read_text() if release_path.is_file() else ""
+    release_match = re.search(
+        r"^([0-9a-f]{64})  (" + re.escape(product) +
+        r"-[0-9.]+-windows-x64\.zip)\s*$", release_text, re.M)
+    if not release_match:
+        errors.append("packaging/windows/release.sha256 missing or malformed")
+        windows_zip, windows_sha = "", ""
+    else:
+        windows_sha, windows_zip = release_match.groups()
+        expected_zip = f"{product}-{version}-windows-x64.zip"
+        if windows_zip != expected_zip:
+            errors.append(f"release.sha256 names {windows_zip}, expected {expected_zip}")
+        built_zip = ROOT / "dist" / "windows" / windows_zip
+        if built_zip.is_file():
+            actual = hashlib.sha256(built_zip.read_bytes()).hexdigest()
+            if actual != windows_sha:
+                errors.append(
+                    f"packaging/windows/release.sha256 does not match {built_zip.name}")
 
     for rel in (
         "site/index.html.in", "site/docs_page.html.in", "scripts/build_site.py",
@@ -193,8 +213,8 @@ def main():
                 errors.append("unresolved template placeholder in generated HTML")
             if f"<title>{product}" not in html_text:
                 errors.append("page title does not name the product")
-            if f"{version} Beta · Linux" not in html_text:
-                errors.append("page does not show the current version and Linux label")
+            if f"{version} Beta · Linux + Windows preview" not in html_text:
+                errors.append("page does not show the current version and Linux/Windows preview label")
             if license_id not in html_text:
                 errors.append("page does not show the package license")
 
@@ -262,22 +282,29 @@ def main():
             if 'href="assets/dashboard-protected-dark.png"' not in html_text:
                 errors.append("hero full-screenshot link missing")
 
-            base = (f"https://github.com/MB-PieSec/{product}/releases/download/"
-                    f"v{version}/")
             expected = (
-                f"{base}{slug}_{version}_amd64.deb",
-                f"{base}{slug}-{version}-1.x86_64.rpm",
-                f"{base}{slug}-{version}-1-x86_64.pkg.tar.zst",
-                f"{base}SHA256SUMS",
-                f"https://github.com/MB-PieSec/{product}/releases/tag/v{version}",
+                f"https://github.com/MB-PieSec/{product}/releases",
                 "docs/index.html", "docs/index.html#donate",
                 "docs/recovery.html", "docs/install-test.html",
+                "docs/windows-install.html", "docs/windows-vm.html",
                 "docs/leakcheck.html", "docs/threat-model.html",
                 "docs/security.html", "docs/changelog.html",
             )
             for url in expected:
                 if f'href="{url}"' not in html_text:
                     errors.append(f"missing required link: {url}")
+            for dead in (f"releases/download/v{version}",
+                         f"releases/tag/v{version}"):
+                if dead in html_text:
+                    errors.append(f"site links to unuploaded {version} release: {dead}")
+            if windows_zip and windows_zip not in html_text:
+                errors.append(f"landing page does not list {windows_zip}")
+            if windows_sha and windows_sha not in html_text:
+                errors.append("landing page does not show the Windows artifact SHA-256")
+            for phrase in (f"{version} dev preview",
+                           f"no {version} GitHub release assets are uploaded yet"):
+                if phrase not in html_text:
+                    errors.append(f"honest preview note missing: {phrase}")
 
             text = re.sub(r"\s+", " ",
                           re.sub(r"<[^>]+>", " ", strip_code(html_text)))
@@ -350,6 +377,7 @@ def main():
             index_doc = (docs_dir / "index.html").read_text()
             for needle in (
                 "What it does", "CLI quick reference", 'href="recovery.html"',
+                'href="windows-install.html"',
                 'src="../assets/icon.svg"', 'src="../assets/screenshots/rules-dark.png"',
                 f'href="https://github.com/MB-PieSec/{product}/blob/main/docs/UI_TESTS.md"',
             ):
@@ -361,6 +389,8 @@ def main():
                 ("recovery", f"{slug}ctl disarm"),
                 ("threat-model", "What it does NOT protect against"),
                 ("windows", "Windows build"),
+                ("windows-install", "Windows installation and first run"),
+                ("windows-vm", "Windows VM acceptance checklist"),
                 ("error-catalog", "Daemon error catalog"),
                 ("extension", "WebRTC policy"),
             ):

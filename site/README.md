@@ -31,8 +31,9 @@ assets (self-hosted Inter and Geist Mono, screenshots, logo, CSS and JS).
     python3 tests/test_site.py
 
 The check covers template placeholders, local asset references, docs pages,
-internal links and anchors, release links for all three packages, checksum
-link, restrictive CSP, honesty copy and forbidden claims.
+internal links and anchors, the tracked Windows 0.4.0 artifact name/SHA-256,
+honest dev-preview and unsigned notes, absence of dead v0.4.0 release links,
+restrictive CSP, honesty copy and forbidden claims.
 
 ## Deploy
 

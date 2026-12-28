@@ -14,7 +14,9 @@ History, Apps, Browser, Leak test, Event log, Health, Settings);
 `steadipie-win-svc.exe` is the Windows service (M12.3). Windows desktop
 lifecycle (tray/single-instance/autostart), native messaging host,
 launcher/browser, hotkey helper and installer/packaging are implemented in
-WP13–WP17; release/CI/site/docs follow in WP18.
+WP13–WP17; CI, release packaging, docs and site are finalized in WP18
+(version 0.4.0). The Windows release package remains unsigned and waits for
+real-VM acceptance (`docs/WINDOWS_VM.md`).
 
 ## HTTPS/TLS, geo and reputation (WP4)
 
@@ -31,7 +33,8 @@ overrides and any `SSL_CERT_DIR` value fail closed. `src/net/geo.c`,
 creates a temporary CA and loopback HTTPS server with the host's Python 3 and
 `openssl` CLI and verifies GET/POST, CA override/failure, geo/reputation
 lookups, the offline MMDB fixture, and that invalid overrides make zero
-network connections. No Windows UI exposes this layer yet (WP11b/WP12).
+network connections. Windows Settings/Health pages expose this layer through
+the shared UI (WP11b-5/WP12).
 
 ## Network monitoring and reconnect (WP5)
 
@@ -903,13 +906,52 @@ behavior, test real browser/hotkey UI flows, and sign with a real certificate
 for release. These scripts are statically tested and packaged here, not run on
 a real Windows host.
 
+## CI, release, docs and site (WP18)
+
+The project version is **0.4.0**. Windows x64 workflow coverage is in
+`.github/workflows/ci.yml`:
+
+- `windows-msys2` runs a native Windows MSYS2 MinGW-w64 Release configure,
+  build and `ctest` (including `win_packaging`).
+- `windows-cross-wine` installs `gcc-mingw-w64-x86-64`, `wine` and `xvfb`,
+  fetches the MSYS2 libraries with `scripts/fetch_windows_cross_deps.py`,
+  cross-builds Debug, warms the Wine prefix headlessly and runs the Wine CTest
+  suite under Xvfb.
+
+`.github/workflows/release-windows.yml` (manual dispatch or `v*` tag) builds
+the Release package with `packaging/windows/build_package.py`, verifies the
+`.sha256` sidecar and uploads the ZIP + sidecar as a workflow artifact. It does
+**not** create or upload a GitHub Release; release publishing remains a manual,
+explicit step after Authenticode signing and the VM checklist.
+
+Tracked release metadata lives in `packaging/windows/release.sha256` (current
+`SteadiPie-0.4.0-windows-x64.zip` hash); `scripts/build_site.py` renders it on
+the landing page as an honest dev-preview artifact. Docs/site now include the
+Windows install guide (`README-Windows.md`/`docs/WINDOWS_INSTALL.md`) and VM
+checklist (`docs/WINDOWS_VM.md`), and the landing page download rows point to
+build/install guides rather than nonexistent v0.4.0 GitHub download links.
+No 0.4.0 GitHub Release asset has been uploaded; when the owner chooses to
+publish, sign the binaries with `tools/sign.ps1`, rebuild the ZIP, verify
+`sha256sum -c`, then:
+
+```
+gh release create v0.4.0 --title "SteadiPie 0.4.0 Beta" --notes-file CHANGELOG.md
+gh release upload v0.4.0 SteadiPie-0.4.0-windows-x64.zip \
+  SteadiPie-0.4.0-windows-x64.zip.sha256
+```
+
+(Include the 0.4.0 Linux DEB/RPM/Arch artifacts and aggregate `SHA256SUMS` if
+they are published too.) Real elevated Windows VM acceptance remains pending;
+Wine/CI does not substitute for WFP/DNS/installer/desktop checks on a clean
+Windows VM.
+
 ## Cross-build from Linux (MinGW-w64)
 
 Windows 10 and Windows 11 x64 are the target floor (`_WIN32_WINNT=0x0A00`).
 Install the toolchain and Wine (Wine runs the Windows tests):
 
 ```
-sudo apt install gcc-mingw-w64-x86-64 wine
+sudo apt install gcc-mingw-w64-x86-64 wine python3 zstd
 ```
 
 The Windows build requires libcurl, OpenSSL, libsodium and libmaxminddb
@@ -922,11 +964,14 @@ pacman -S --needed mingw-w64-x86_64-curl mingw-w64-x86_64-openssl \
   mingw-w64-x86_64-libsodium mingw-w64-x86_64-libmaxminddb
 ```
 
-For a Linux cross-build, extract or install that `mingw64` prefix and point
-the toolchain at it with `MW_MINGW_PREFIX`:
+For a Linux cross-build, fetch those MSYS2 packages into a `mingw64` prefix
+(this is what CI uses; it needs Python 3, `tar` and `zstd`) or install/extract
+them manually, then point the toolchain at the prefix with
+`MW_MINGW_PREFIX`:
 
 ```
-MW_MINGW_PREFIX=/path/to/mingw64 \
+python3 scripts/fetch_windows_cross_deps.py --prefix "$HOME/msys2/mingw64"
+MW_MINGW_PREFIX="$HOME/msys2/mingw64" \
 cmake -S . -B build-win \
   -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64-x86_64.toolchain.cmake
 cmake --build build-win
@@ -983,16 +1028,17 @@ dependency packages once:
 
 ```
 pacman -S --needed mingw-w64-x86_64-gcc mingw-w64-x86_64-cmake \
+  mingw-w64-x86_64-ninja mingw-w64-x86_64-python \
   mingw-w64-x86_64-git mingw-w64-x86_64-curl mingw-w64-x86_64-openssl \
   mingw-w64-x86_64-libsodium mingw-w64-x86_64-libmaxminddb
-cmake -S . -B build-win -G "MinGW Makefiles"
+cmake -S . -B build-win -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build-win
 ctest --test-dir build-win --output-on-failure
 ```
 
 The `-win` targets are created whenever `WIN32` is true. MSVC/Visual Studio
-is not wired or tested yet; see the Windows port task sequence for the full
-native app build.
+is not wired or tested yet; the full native app targets are built by the same
+commands above.
 
 ## What is deliberately not there yet
 
@@ -1009,14 +1055,16 @@ native app build.
   browser and WFP app-id rule mapping are implemented in **WP15** (below);
   global panic hotkey helper is implemented in **WP16** (below); Windows
   packaging/installer scripts, resources, signing hook and VM checklist are
-  implemented in **WP17** (below). CI/release/site/docs are **WP18**.
+  implemented in **WP17** (below). CI, release package workflow, docs and site
+  are finalized in **WP18** (above).
 - The Windows package produced by the cross-build is **unsigned** unless
   signed with the WP17 signing hook. Real elevated Windows install/upgrade/
   uninstall and the full VM acceptance checklist still need a clean Windows
-  VM run; Wine covers the binaries/tests and packaging contents/hashes only.
+  VM run; Wine/CI covers the binaries/tests and packaging contents/hashes only.
 - WFP translation and WFP app-id live truth are compile-checked and portable
   plan-verified only; run them under `--dev-revert-after` on real Windows
   before relying on them.
-- The Linux build is unchanged and remains the only fully tested one;
-  the cross-build was verified with MinGW-w64 GCC 13 under Wine, not on
-  a native Windows machine or MSVC.
+- MSVC/Visual Studio is still not supported. The Linux build is the primary
+  tested platform; the cross-build was verified locally with MinGW-w64 GCC 13
+  under Wine, while the new native MSYS2 CI job has not been run in this
+  environment (it runs on GitHub Actions).

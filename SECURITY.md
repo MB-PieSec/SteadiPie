@@ -8,7 +8,7 @@ GitHub issue for a suspected vulnerability.
 
 | Version | Supported |
 |---|---|
-| `0.2.x` Beta (current `main` and latest beta package) | Yes |
+| `0.4.x` Beta (current `main` and latest beta package) | Yes |
 | Older releases, test snapshots and unmerged forks | No |
 
 Security fixes target the current `main` branch and the latest beta packages.
@@ -25,10 +25,10 @@ the subject.
 
 Please include:
 
-- **Version**: for example `0.3.3 Beta`, and the commit hash if building from
+- **Version**: for example `0.4.0 Beta`, and the commit hash if building from
   source.
 - **Environment**: distribution and version, CPU architecture, and how
-  SteadiPie was installed (source build, DEB, RPM or Arch package).
+  SteadiPie was installed (source build, DEB, RPM, Arch package or Windows ZIP installer).
 - **Area**: daemon, UI, CLI, launcher, native messaging host, browser
   extension, packaging or documentation.
 - **Reproduction**: clear steps, a minimal proof of concept, or the affected

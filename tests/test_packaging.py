@@ -744,7 +744,7 @@ def main():
           "0x0600" not in cmake_text,
           "Windows targets must use the Windows 10/11 _WIN32_WINNT=0x0A00 floor")
     check("enable_language(RC)" in cmake_text,
-          "Windows build must enable the RC language for future resources")
+          "Windows build must enable the RC language for resources")
     check("mw_win_hardening" in cmake_text and
           "--dynamicbase" in cmake_text and "--nxcompat" in cmake_text and
           "--high-entropy-va" in cmake_text,
@@ -758,9 +758,37 @@ def main():
                      "win_runtime", "win_core", "win_http", "win_net",
                      "win_ipc", "win_service", "win_dns",
                      "win_dns_takeover", "win_svc_dns_restore",
-                     "win_daemon"):
+                     "win_daemon", "win_packaging"):
         check(f"add_test(NAME {win_test}" in cmake_text,
               f"Windows build must register CTest test {win_test}")
+    ci_text = (repo / ".github" / "workflows" / "ci.yml").read_text()
+    check("windows-msys2:" in ci_text and "windows-cross-wine:" in ci_text,
+          "CI must define MSYS2 and Linux-cross/Wine Windows jobs")
+    check("msys2/setup-msys2" in ci_text and
+          "scripts/fetch_windows_cross_deps.py" in ci_text,
+          "Windows CI must install MSYS2 deps and fetch cross-build libraries")
+    check("xvfb-run" in ci_text and " wine " in ci_text and
+          "wine64" not in ci_text,
+          "Linux-cross Wine CI must install wine, xvfb and run under Xvfb")
+    release_wf = (repo / ".github" / "workflows" /
+                  "release-windows.yml").read_text()
+    check("workflow_dispatch" in release_wf and
+          "actions/upload-artifact" in release_wf and
+          "build_package.py" in release_wf and
+          "sha256sum -c" in release_wf,
+          "Windows release workflow must build/verify/upload package artifact")
+    pages_text = (repo / ".github" / "workflows" / "pages.yml").read_text()
+    check("packaging/windows/release.sha256" in pages_text,
+          "Pages workflow paths must include the tracked Windows release hash")
+    check("gh release" not in release_wf and
+          "action-gh-release" not in release_wf,
+          "Windows release workflow must not publish an external release")
+    fetch_script = repo / "scripts" / "fetch_windows_cross_deps.py"
+    fetch_text = fetch_script.read_text() if fetch_script.is_file() else ""
+    check(fetch_script.is_file() and os.access(fetch_script, os.X_OK) and
+          "mingw64.db.tar.zst" in fetch_text and "SHA256SUM" in fetch_text and
+          "zstd" in fetch_text,
+          "scripts/fetch_windows_cross_deps.py must fetch/verify MSYS2 packages")
     tests_cmake = (repo / "tests" / "CMakeLists.txt").read_text()
     check("MW_FORTIFY_SOURCE_FLAG" in cmake_text and
           "MW_FORTIFY_SOURCE_FLAG" in tests_cmake and
@@ -787,6 +815,14 @@ def main():
                                cmake_text, re.M)
     project_version = proj_version_m.group(1) if proj_version_m else ""
     check(bool(project_version), "CMakeLists.txt must declare project VERSION")
+    if project_version:
+        release_path = repo / "packaging" / "windows" / "release.sha256"
+        release_text = release_path.read_text() if release_path.is_file() else ""
+        check(re.match(
+            rf"^[0-9a-f]{{64}}  {re.escape(product_name)}-"
+            rf"{re.escape(project_version)}-windows-x64\.zip\n$",
+            release_text) is not None,
+            "packaging/windows/release.sha256 must name current Windows ZIP and hash")
 
     rpm_metadata = {
         "CPACK_RPM_PACKAGE_NAME": product_slug,

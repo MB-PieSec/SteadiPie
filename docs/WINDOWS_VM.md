@@ -92,3 +92,18 @@ signing pipeline), verify `Get-AuthenticodeSignature` is `Valid` on every
 installed `.exe`, and that `SHA256SUMS.txt` matches the signed files. Unsigned
 VM tests are acceptable for logic/acceptance but public downloads should be
 signed before release.
+
+The 0.4.0 preview artifact is built locally (`SteadiPie-0.4.0-windows-x64.zip`
+plus `.sha256`; tracked hash in `packaging/windows/release.sha256` in the
+source repository). Verify `Get-FileHash` matches the sidecar and tracked hash
+before installing. No v0.4.0 GitHub Release asset is uploaded yet; after the
+signed VM-accepted artifact exists, the owner publishes it manually (CI's
+release workflow only uploads a workflow artifact):
+
+```bash
+gh release create v0.4.0 --title "SteadiPie 0.4.0 Beta" --notes-file CHANGELOG.md
+gh release upload v0.4.0 SteadiPie-0.4.0-windows-x64.zip \
+  SteadiPie-0.4.0-windows-x64.zip.sha256
+```
+
+Only then update site release links from the honest local/dev-preview note.

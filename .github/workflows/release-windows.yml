@@ -1,0 +1,46 @@
+name: Windows Release Package
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  windows-release-package:
+    name: Build Windows x64 Release ZIP
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install cross-build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake git curl ca-certificates zstd python3 \
+            nodejs openssl gcc-mingw-w64-x86-64
+      - name: Fetch MSYS2 cross-build libraries
+        run: python3 scripts/fetch_windows_cross_deps.py --prefix /tmp/msys2/mingw64
+      - name: Configure Release
+        run: |
+          MW_MINGW_PREFIX=/tmp/msys2/mingw64 \
+          cmake -S . -B build-win -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64-x86_64.toolchain.cmake
+      - name: Build
+        run: cmake --build build-win -j"$(nproc)"
+      - name: Package checks
+        run: python3 tests/test_windows_package.py --build-dir build-win
+      - name: Build ZIP and SHA-256 sidecar
+        run: python3 packaging/windows/build_package.py --build-dir build-win --output-dir dist/windows
+      - name: Verify sidecar
+        run: cd dist/windows && sha256sum -c ./*.sha256
+      - name: Upload package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64-package
+          path: |
+            dist/windows/*.zip
+            dist/windows/*.zip.sha256
+          if-no-files-found: error

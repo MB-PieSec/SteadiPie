@@ -17,6 +17,7 @@ on:
       - "extension/README.md"
       - "packaging/desktop/icon.svg"
       - "packaging/desktop/logo-mark-light.svg.in"
+      - "packaging/windows/release.sha256"
   workflow_dispatch:
 
 permissions:

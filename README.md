@@ -6,15 +6,15 @@
 
 **Keep your network identity consistent and leak-free around the connection you already have.**
 
-`0.3.3 Beta` · **Linux** · C99 + CUI · `GPL-3.0-or-later`
+`0.4.0 Beta` · **Linux + Windows preview** · C99 + CUI · `GPL-3.0-or-later`
 
 <p align="center">
   <a href="https://github.com/MB-PieSec/SteadiPie/actions/workflows/ci.yml"><img src="https://github.com/MB-PieSec/SteadiPie/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/MB-PieSec/SteadiPie/releases/download/v0.3.3/steadipie_0.3.3_amd64.deb"><strong>Download 0.3.3 Beta (.deb — Debian/Ubuntu amd64)</strong></a><br>
-  <sub><a href="https://github.com/MB-PieSec/SteadiPie/releases/tag/v0.3.3">Release notes &amp; known limitations</a> · <a href="#install">Install</a> · <a href="#build-from-source">Build from source</a></sub>
+  <a href="https://github.com/MB-PieSec/SteadiPie/releases"><strong>Published releases on GitHub</strong></a><br>
+  <sub>0.4.0 Linux and Windows preview artifacts are built locally from this source tree; no 0.4.0 GitHub release assets are uploaded yet · <a href="#install">Install</a> · <a href="#build-from-source">Build from source</a></sub>
 </p>
 
 <p align="center">
@@ -54,28 +54,17 @@ SteadiPie works **with** the connection you already use — a VPN tunnel or your
 | Platform | Status |
 |---|---|
 | **Linux** | Primary platform. Full daemon, CUI desktop UI, CLI, launcher, systemd unit, browser extension and packaging definitions for DEB, RPM and Arch. |
-| **Windows** | Partial. CUI window, WFP firewall and per-app rules, service, named-pipe IPC and timezone backend are built and cross-compiled; the full app has not been ported yet. See [Windows build](docs/WINDOWS.md). |
+| **Windows** | **Preview port complete (0.4.0).** Shared CUI desktop app, WFP firewall and per-app rules, Windows service, named-pipe IPC, local DNS resolver and takeover, encrypted site history, browser native host, launcher/hardened browser, hotkey helper and PowerShell ZIP installer are implemented and tested locally with MinGW/Wine; CI jobs are wired for native MSYS2 and Linux-cross/Wine. Real elevated Windows VM acceptance and Authenticode signing still remain; see [Windows build](docs/WINDOWS.md), [Windows install](docs/WINDOWS_INSTALL.md) and [VM checklist](docs/WINDOWS_VM.md). |
 
 ---
 
 ## Install
 
-### Debian / Ubuntu — prebuilt beta
+### Linux packages — build 0.4.0 locally
 
-<p>
-  <a href="https://github.com/MB-PieSec/SteadiPie/releases/download/v0.3.3/steadipie_0.3.3_amd64.deb"><strong>Download 0.3.3 Beta (.deb — amd64)</strong></a>
-  · <a href="https://github.com/MB-PieSec/SteadiPie/releases/tag/v0.3.3">Release notes, known limitations &amp; SHA256SUMS</a>
-</p>
-
-```bash
-sudo apt install ./steadipie_0.3.3_amd64.deb
-```
-
-> [!NOTE]
-> This is a Beta release. The acceptance gates and other known limitations
-> are listed on the [release page](https://github.com/MB-PieSec/SteadiPie/releases/tag/v0.3.3).
-
-### Build packages yourself
+0.4.0 Linux packages are not uploaded to GitHub Releases yet. Build them from
+this source tree; the latest published beta packages remain available on the
+[GitHub Releases page](https://github.com/MB-PieSec/SteadiPie/releases).
 
 Build a Release tree configured for `/usr` and create a package:
 
@@ -85,7 +74,7 @@ cmake --build build-pkg -j
 
 # Debian / Ubuntu
 (cd build-pkg && cpack -G DEB)
-sudo apt install ./build-pkg/steadipie_0.3.3_amd64.deb
+sudo apt install ./build-pkg/steadipie_0.4.0_amd64.deb
 
 # RPM (Fedora/RHEL with rpmbuild installed)
 (cd build-pkg && cpack -G RPM)
@@ -94,11 +83,38 @@ sudo apt install ./build-pkg/steadipie_0.3.3_amd64.deb
 # See docs/INSTALL_TEST.md for the source tarball + makepkg flow.
 ```
 
-RPM and Arch package generation is verified on Fedora 42 and current Arch
-Linux. Actual `.rpm` and Arch install/remove/upgrade runs still need a
-disposable VM. RPM output is `steadipie-0.3.3-1.x86_64.rpm`; Arch output is
-`steadipie-0.3.3-1-x86_64.pkg.tar.zst`. Full commands and the clean-VM
+RPM and Arch package generation was last verified on Fedora 42 and current
+Arch Linux at 0.3.3; the same packaging rules apply to 0.4.0. Actual `.rpm`
+and Arch install/remove/upgrade runs still need a disposable VM. RPM output is
+`steadipie-0.4.0-1.x86_64.rpm`; Arch output is
+`steadipie-0.4.0-1-x86_64.pkg.tar.zst`. Full commands and the clean-VM
 checklist are in [Install and acceptance test](docs/INSTALL_TEST.md).
+
+### Windows 10/11 x64 — preview
+
+The 0.4.0 Windows artifact is `SteadiPie-0.4.0-windows-x64.zip` with a `.sha256`
+sidecar. It is currently a local/dev-preview build: no 0.4.0 GitHub release
+asset has been uploaded, the package is unsigned, and real elevated Windows VM
+acceptance is still pending. Build it from Linux with the MinGW-w64 cross
+toolchain after fetching the MSYS2 libraries:
+
+```bash
+python3 scripts/fetch_windows_cross_deps.py --prefix "$HOME/msys2/mingw64"
+MW_MINGW_PREFIX="$HOME/msys2/mingw64" \
+cmake -S . -B build-win-release \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64-x86_64.toolchain.cmake
+cmake --build build-win-release -j
+ctest --test-dir build-win-release --output-on-failure
+python3 packaging/windows/build_package.py \
+  --build-dir build-win-release --output-dir dist/windows
+```
+
+Verify the sidecar with `(cd dist/windows && sha256sum -c ./*.sha256)`, extract the ZIP on
+a disposable Windows 10/11 x64 VM snapshot, and run `install.ps1` from an
+elevated prompt. Follow [Windows installation](docs/WINDOWS_INSTALL.md) and the
+[Windows VM checklist](docs/WINDOWS_VM.md) for install/upgrade/uninstall,
+signing and WFP/DNS/timezone verification.
 
 ### What gets installed
 
@@ -111,7 +127,8 @@ checklist are in [Install and acceptance test](docs/INSTALL_TEST.md).
   `/usr/share/icons/hicolor/scalable/apps`; logrotate snippet under
   `/etc/logrotate.d/`; documentation, `LICENSE` and CUI third-party notices
   under `/usr/share/doc/steadipie/`.
-- No AppImage or Windows installer yet.
+- No AppImage. Windows uses the elevated PowerShell ZIP installer described in
+  [Windows installation](docs/WINDOWS_INSTALL.md).
 
 ### Service and configuration
 
@@ -184,7 +201,7 @@ Ten curated captures from real CUI states, generated by `scripts/ui_shots.sh` an
 
 ## Build from source
 
-Prefer the ready-made package? [Download the Debian beta](#install) instead.
+Prefer a packaged install? [Build or install 0.4.0 packages](#install) instead.
 
 ### Requirements
 
@@ -194,6 +211,10 @@ Prefer the ready-made package? [Download the Debian beta](#install) instead.
 - **libmaxminddb** (optional offline geo database)
 - **libX11** (window activation and global panic helper)
 - **git** — CUI is fetched by CMake at a pinned release tag on first configure
+
+For Windows builds (MSYS2 MinGW-w64 or Linux cross-build; MSVC is not supported
+yet), see [Windows build](docs/WINDOWS.md) for toolchain packages and the Wine
+test workflow.
 
 ```bash
 # Debian / Ubuntu
@@ -441,7 +462,9 @@ steadipiectl tz-restore      # restore the original system timezone
 | [Performance](docs/PERFORMANCE.md) | CPU, memory, startup, DNS/IPC latency and large-history measurements |
 | [UI tests](docs/UI_TESTS.md) | Click-through, lifecycle, stress and screenshot tests |
 | [UI screenshots](docs/screenshots/README.md) | How the curated 10-image screenshot set is generated |
-| [Windows build](docs/WINDOWS.md) | WFP backend, service, named-pipe IPC, timezone and what is unverified |
+| [Windows build](docs/WINDOWS.md) | Windows port architecture, WFP/DNS/service/UI/installer, CI and remaining VM checks |
+| [Windows installation](docs/WINDOWS_INSTALL.md) | Windows ZIP layout, elevated PowerShell install/upgrade/uninstall and signing hook |
+| [Windows VM checklist](docs/WINDOWS_VM.md) | Elevated real-Windows acceptance checklist and read-only smoke check |
 | [Progress](docs/PROGRESS.md) | Milestone and task status |
 | [Old-name cleanup](docs/LEFTOVER_CLEANUP.md) | Manual cleanup for leftovers from the previous project name |
 | [License](LICENSE) | GNU GPL v3.0 or later |

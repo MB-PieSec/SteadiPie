@@ -3,6 +3,40 @@
 All notable changes to SteadiPie are recorded here. Versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.4.0] - 2026-12-28
+
+### Added
+
+- Full Windows 10/11 x64 port: shared CUI desktop app and tray/autostart
+  lifecycle, WFP firewall backend with kill-switch parity and per-app
+  executable rules, Windows service runtime with SCM recovery and clean-stop
+  restore, multiplexed named-pipe IPC with per-user SID allow-list, Windows
+  local DNS resolver and per-interface DNS takeover/restore journal, IP/geo
+  monitoring, encrypted site history and mismatch actions, profile/rules/apps
+  data, browser context/status, geo/reputation, leak self-test, diagnostics,
+  Windows native messaging host registration, Tier-2 launcher and hardened
+  browser profiles, and the global panic hotkey helper.
+- Windows release packaging: icon/version resources on all six production
+  executables, `packaging/windows/build_package.py` producing
+  `SteadiPie-0.4.0-windows-x64.zip` with bundled MSYS2 runtime DLLs, extension
+  bundles, licenses, docs and a full `SHA256SUMS.txt` manifest plus `.sha256`
+  sidecar, an elevated PowerShell installer/uninstaller, Authenticode signing
+  hook and read-only VM smoke check (`docs/WINDOWS_INSTALL.md`,
+  `docs/WINDOWS_VM.md`).
+- CI coverage for Windows x64 native MSYS2 builds and Linux-cross MinGW/Wine
+  tests, plus a manual Windows release-package workflow and dependency fetch
+  helper (`scripts/fetch_windows_cross_deps.py`).
+- Site and docs now list the Windows dev-preview artifact, install/VM guides,
+  platform status and honest limitations; landing page download rows use
+  local build instructions instead of dead 0.4.0 GitHub release links.
+
+### Changed
+
+- Version bumped from 0.3.3 to 0.4.0.
+- Windows binaries remain unsigned and real elevated VM acceptance of WFP,
+  DNS takeover, service/installer and interactive desktop flows is still
+  pending; Wine/CI tests cover logic, packaging and fake-service paths only.
+
 ## [0.3.3] - 2026-12-26
 
 ### Fixed
