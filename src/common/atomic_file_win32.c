@@ -144,7 +144,6 @@ static mw_err rename_open_file(HANDLE hFile, HANDLE hDir,
     FILE_RENAME_INFO *ri;
     size_t need;
     size_t base_len;
-    DWORD err;
     mw_err rc = mw_win_wide_alloc(leaf, &base_w);
 
     if (rc != MW_OK)
@@ -172,15 +171,11 @@ static mw_err rename_open_file(HANDLE hFile, HANDLE hDir,
         free(base_w);
         return MW_OK;
     }
-    err = GetLastError();
     free(ri);
     free(base_w);
-    if (err != ERROR_INVALID_PARAMETER && err != ERROR_NOT_SUPPORTED &&
-        err != ERROR_CALL_NOT_IMPLEMENTED)
-        return MW_ERR_IO;
 
-    /* Wine lacks RootDirectory renames; Windows 10 normally takes the
-     * handle-relative path above. Fall back to the same rename operation
+    /* Wine may lack the extended handle-relative rename form; Windows 10
+     * normally takes the path above. Fall back to FileRenameInfo (class 3)
      * using the canonical directory path derived from the validated handle. */
     rc = mw_win_join_wide_leaf(dir_final, leaf, &target_w);
     if (rc != MW_OK)
@@ -195,16 +190,13 @@ static mw_err rename_open_file(HANDLE hFile, HANDLE hDir,
             free(target_w);
             return MW_ERR_NOMEM;
         }
-#ifdef FILE_RENAME_FLAG_REPLACE_IF_EXISTS
-        ri->Flags = FILE_RENAME_FLAG_REPLACE_IF_EXISTS |
-                    FILE_RENAME_FLAG_POSIX_SEMANTICS;
-#else
+        /* FileRenameInfo (class 3) works on Wine 10 where the extended
+         * class-22 form is not implemented. ReplaceIfExists is a BOOLEAN. */
         ri->ReplaceIfExists = TRUE;
-#endif
         ri->RootDirectory = NULL;
         ri->FileNameLength = (DWORD)(target_len * sizeof(WCHAR));
         memcpy(ri->FileName, target_w, target_len * sizeof(WCHAR));
-        if (!SetFileInformationByHandle(hFile, MW_FILE_RENAME_INFO_EX, ri,
+        if (!SetFileInformationByHandle(hFile, FileRenameInfo, ri,
                                         (DWORD)need)) {
             free(ri);
             free(target_w);

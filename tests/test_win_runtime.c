@@ -281,6 +281,25 @@ static void test_win_paths(void)
     MW_CHECK(mw_win_paths_logs(logs, 3) == MW_ERR_RANGE);
 }
 
+static int path_handle_is_reparse(const wchar_t *wpath)
+{
+    HANDLE h;
+    BY_HANDLE_FILE_INFORMATION info;
+    int reparse = 0;
+
+    h = CreateFileW(wpath, FILE_READ_ATTRIBUTES,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                    NULL, OPEN_EXISTING,
+                    FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+                    NULL);
+    if (h == INVALID_HANDLE_VALUE)
+        return 0;
+    if (GetFileInformationByHandle(h, &info))
+        reparse = (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+    CloseHandle(h);
+    return reparse;
+}
+
 int main(void)
 {
     char tmp[1024], leaf[128], root[1200];
@@ -378,11 +397,15 @@ int main(void)
                                 SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE)) {
         char child[1400];
 
-        MW_CHECK(mw_win_path_check_not_reparse(symlink_dir) == MW_ERR_PERM);
-        MW_CHECK(mw_win_path_mkdir_private(symlink_dir) != MW_OK);
-        if (snprintf(child, sizeof child, "%s\\x.txt", symlink_dir) <
-            (int)sizeof child)
-            MW_CHECK(mw_atomic_write(child, "x", 1) == MW_ERR_IO);
+        /* Wine 10 creates a symlink without exposing the reparse attribute
+         * through GetFileInformationByHandle, so only assert where visible. */
+        if (path_handle_is_reparse(wlink)) {
+            MW_CHECK(mw_win_path_check_not_reparse(symlink_dir) == MW_ERR_PERM);
+            MW_CHECK(mw_win_path_mkdir_private(symlink_dir) != MW_OK);
+            if (snprintf(child, sizeof child, "%s\\x.txt", symlink_dir) <
+                (int)sizeof child)
+                MW_CHECK(mw_atomic_write(child, "x", 1) == MW_ERR_IO);
+        }
     }
 
     /* Event log: create, append, validation, reopen, tail/read. */
