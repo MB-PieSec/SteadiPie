@@ -14,8 +14,12 @@
 
 <p align="center">
   <a href="https://github.com/MB-PieSec/SteadiPie/releases/download/v0.4.0/SteadiPie-0.4.0-windows-x64.zip"><strong>Download 0.4.0 Beta Windows x64 ZIP preview (unsigned)</strong></a><br>
-  <a href="https://github.com/MB-PieSec/SteadiPie/releases/download/v0.4.0/steadipie_0.4.0_amd64.deb"><strong>Download 0.4.0 Beta Linux .deb (Debian/Ubuntu amd64)</strong></a><br>
-  <sub>Windows ZIP and Debian/RPM/Arch packages are published as GitHub Release assets; Windows is unsigned/VM-pending · <a href="#install">Install</a> · <a href="#build-from-source">Build from source</a></sub>
+  <a href="https://github.com/MB-PieSec/SteadiPie/releases/download/v0.4.0/steadipie_0.4.0_amd64.deb"><strong>Download 0.4.0 Beta Linux .deb (Debian/Ubuntu amd64)</strong></a>
+</p>
+
+<p align="center">
+  <sub>All 0.4.0 packages and SHA256SUMS are on the GitHub release.<br>
+  Windows is unsigned/VM-pending · <a href="#install">Install</a> · <a href="#build-from-source">Build from source</a></sub>
 </p>
 
 <p align="center">
