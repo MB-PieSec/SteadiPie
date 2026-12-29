@@ -3,6 +3,19 @@
 All notable changes to SteadiPie are recorded here. Versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.4.6] - 2026-12-30
+
+### Changed
+
+- Health diagnostics (`steadipiectl doctor` and the UI Health panel) now run
+  in the privileged daemon through a new restricted `diagnostics` IPC command,
+  so unprivileged users see real nftables and root-only config results without
+  false root/CAP_NET_ADMIN warnings. If the daemon is unreachable, both fall
+  back to local diagnostics as before.
+- Version bumped from 0.4.5 to 0.4.6.
+- Linux and Windows preview packages rebuilt for 0.4.6; Windows remains
+  unsigned and pending real elevated VM acceptance.
+
 ## [0.4.5] - 2026-12-30
 
 ### Changed

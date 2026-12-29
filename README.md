@@ -6,19 +6,19 @@
 
 **Keep your network identity consistent and leak-free around the connection you already have.**
 
-`0.4.5 Beta` · **Linux + Windows preview** · C99 + CUI · `GPL-3.0-or-later`
+`0.4.6 Beta` · **Linux + Windows preview** · C99 + CUI · `GPL-3.0-or-later`
 
 <p align="center">
   <a href="https://github.com/MB-PieSec/SteadiPie/actions/workflows/ci.yml"><img src="https://github.com/MB-PieSec/SteadiPie/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/MB-PieSec/SteadiPie/releases/download/v0.4.5/SteadiPie-0.4.5-windows-x64-setup.exe"><strong>Download 0.4.5 Beta Windows x64 setup (.exe, unsigned)</strong></a><br>
-  <a href="https://github.com/MB-PieSec/SteadiPie/releases/download/v0.4.5/steadipie_0.4.5_amd64.deb"><strong>Download 0.4.5 Beta Linux .deb (Debian/Ubuntu amd64)</strong></a>
+  <a href="https://github.com/MB-PieSec/SteadiPie/releases/download/v0.4.6/SteadiPie-0.4.6-windows-x64-setup.exe"><strong>Download 0.4.6 Beta Windows x64 setup (.exe, unsigned)</strong></a><br>
+  <a href="https://github.com/MB-PieSec/SteadiPie/releases/download/v0.4.6/steadipie_0.4.6_amd64.deb"><strong>Download 0.4.6 Beta Linux .deb (Debian/Ubuntu amd64)</strong></a>
 </p>
 
 <p align="center">
-  <sub>All 0.4.5 packages and SHA256SUMS are on the GitHub release.<br>
+  <sub>All 0.4.6 packages and SHA256SUMS are on the GitHub release.<br>
   Windows is unsigned/VM-pending · <a href="#install">Install</a> · <a href="#build-from-source">Build from source</a></sub>
 </p>
 
@@ -59,18 +59,18 @@ SteadiPie works **with** the connection you already use — a VPN tunnel or your
 | Platform | Status |
 |---|---|
 | **Linux** | Primary platform. Full daemon, CUI desktop UI, CLI, launcher, systemd unit, browser extension and packaging definitions for DEB, RPM and Arch. |
-| **Windows** | **Preview port complete (0.4.5).** Shared CUI desktop app, WFP firewall and per-app rules, Windows service, named-pipe IPC, local DNS resolver and takeover, encrypted site history, browser native host, launcher/hardened browser, hotkey helper, unsigned NSIS setup .exe wrapper and PowerShell ZIP installer are implemented and tested locally with MinGW/Wine; CI jobs are wired for native MSYS2 and Linux-cross/Wine. Real elevated Windows VM acceptance and Authenticode signing still remain; see [Windows build](docs/WINDOWS.md), [Windows install](docs/WINDOWS_INSTALL.md) and [VM checklist](docs/WINDOWS_VM.md). |
+| **Windows** | **Preview port complete (0.4.6).** Shared CUI desktop app, WFP firewall and per-app rules, Windows service, named-pipe IPC, local DNS resolver and takeover, encrypted site history, browser native host, launcher/hardened browser, hotkey helper, unsigned NSIS setup .exe wrapper and PowerShell ZIP installer are implemented and tested locally with MinGW/Wine; CI jobs are wired for native MSYS2 and Linux-cross/Wine. Real elevated Windows VM acceptance and Authenticode signing still remain; see [Windows build](docs/WINDOWS.md), [Windows install](docs/WINDOWS_INSTALL.md) and [VM checklist](docs/WINDOWS_VM.md). |
 
 ---
 
 ## Install
 
-### Linux packages — 0.4.5
+### Linux packages — 0.4.6
 
-All three Linux packages are published on the [0.4.5 release](https://github.com/MB-PieSec/SteadiPie/releases/tag/v0.4.5) with [SHA256SUMS](https://github.com/MB-PieSec/SteadiPie/releases/download/v0.4.5/SHA256SUMS):
-[steadipie_0.4.5_amd64.deb](https://github.com/MB-PieSec/SteadiPie/releases/download/v0.4.5/steadipie_0.4.5_amd64.deb),
-[steadipie-0.4.5-1.x86_64.rpm](https://github.com/MB-PieSec/SteadiPie/releases/download/v0.4.5/steadipie-0.4.5-1.x86_64.rpm) and
-[steadipie-0.4.5-1-x86_64.pkg.tar.zst](https://github.com/MB-PieSec/SteadiPie/releases/download/v0.4.5/steadipie-0.4.5-1-x86_64.pkg.tar.zst).
+All three Linux packages are published on the [0.4.6 release](https://github.com/MB-PieSec/SteadiPie/releases/tag/v0.4.6) with [SHA256SUMS](https://github.com/MB-PieSec/SteadiPie/releases/download/v0.4.6/SHA256SUMS):
+[steadipie_0.4.6_amd64.deb](https://github.com/MB-PieSec/SteadiPie/releases/download/v0.4.6/steadipie_0.4.6_amd64.deb),
+[steadipie-0.4.6-1.x86_64.rpm](https://github.com/MB-PieSec/SteadiPie/releases/download/v0.4.6/steadipie-0.4.6-1.x86_64.rpm) and
+[steadipie-0.4.6-1-x86_64.pkg.tar.zst](https://github.com/MB-PieSec/SteadiPie/releases/download/v0.4.6/steadipie-0.4.6-1-x86_64.pkg.tar.zst).
 
 Build a Release tree configured for `/usr` and create a package:
 
@@ -80,7 +80,7 @@ cmake --build build-pkg -j
 
 # Debian / Ubuntu
 (cd build-pkg && cpack -G DEB)
-sudo apt install ./build-pkg/steadipie_0.4.5_amd64.deb
+sudo apt install ./build-pkg/steadipie_0.4.6_amd64.deb
 
 # RPM (Fedora/RHEL with rpmbuild installed)
 (cd build-pkg && cpack -G RPM)
@@ -89,21 +89,21 @@ sudo apt install ./build-pkg/steadipie_0.4.5_amd64.deb
 # See docs/INSTALL_TEST.md for the source tarball + makepkg flow.
 ```
 
-0.4.5 RPM and Arch packages were built by the GitHub Actions
+0.4.6 RPM and Arch packages were built by the GitHub Actions
 `Linux Packages` workflow on Fedora 42 and Arch Linux containers; actual
 `.rpm`/Arch install/remove/upgrade runs still need disposable VMs. RPM output
-is `steadipie-0.4.5-1.x86_64.rpm`; Arch output is
-`steadipie-0.4.5-1-x86_64.pkg.tar.zst`. Full commands and the clean-VM
+is `steadipie-0.4.6-1.x86_64.rpm`; Arch output is
+`steadipie-0.4.6-1-x86_64.pkg.tar.zst`. Full commands and the clean-VM
 checklist are in [Install and acceptance test](docs/INSTALL_TEST.md).
 
 ### Windows 10/11 x64 — preview
 
-The 0.4.5 Windows preview is published as **unsigned GitHub Release assets**:
+The 0.4.6 Windows preview is published as **unsigned GitHub Release assets**:
 
-- [SteadiPie-0.4.5-windows-x64-setup.exe](https://github.com/MB-PieSec/SteadiPie/releases/download/v0.4.5/SteadiPie-0.4.5-windows-x64-setup.exe) ·
-  [SHA-256](https://github.com/MB-PieSec/SteadiPie/releases/download/v0.4.5/SteadiPie-0.4.5-windows-x64-setup.exe.sha256)
-- [SteadiPie-0.4.5-windows-x64.zip](https://github.com/MB-PieSec/SteadiPie/releases/download/v0.4.5/SteadiPie-0.4.5-windows-x64.zip) ·
-  [SHA-256](https://github.com/MB-PieSec/SteadiPie/releases/download/v0.4.5/SteadiPie-0.4.5-windows-x64.zip.sha256)
+- [SteadiPie-0.4.6-windows-x64-setup.exe](https://github.com/MB-PieSec/SteadiPie/releases/download/v0.4.6/SteadiPie-0.4.6-windows-x64-setup.exe) ·
+  [SHA-256](https://github.com/MB-PieSec/SteadiPie/releases/download/v0.4.6/SteadiPie-0.4.6-windows-x64-setup.exe.sha256)
+- [SteadiPie-0.4.6-windows-x64.zip](https://github.com/MB-PieSec/SteadiPie/releases/download/v0.4.6/SteadiPie-0.4.6-windows-x64.zip) ·
+  [SHA-256](https://github.com/MB-PieSec/SteadiPie/releases/download/v0.4.6/SteadiPie-0.4.6-windows-x64.zip.sha256)
 
 The setup .exe embeds the same ZIP payload, requests elevation, and runs the
 bundled `install.ps1`; the ZIP remains for manual extraction. The packages are
@@ -124,7 +124,7 @@ ctest --test-dir build-win-release --output-on-failure
 python3 packaging/windows/build_package.py \
   --build-dir build-win-release --output-dir dist/windows
 python3 packaging/windows/build_setup.py \
-  --zip dist/windows/SteadiPie-0.4.5-windows-x64.zip --output-dir dist/windows
+  --zip dist/windows/SteadiPie-0.4.6-windows-x64.zip --output-dir dist/windows
 ```
 
 Verify the sidecars with `(cd dist/windows && sha256sum -c ./*.sha256)`, then run
@@ -219,7 +219,7 @@ Ten curated captures from real CUI states, generated by `scripts/ui_shots.sh` an
 
 ## Build from source
 
-Prefer a packaged install? [Build or install 0.4.5 packages](#install) instead.
+Prefer a packaged install? [Build or install 0.4.6 packages](#install) instead.
 
 ### Requirements
 
