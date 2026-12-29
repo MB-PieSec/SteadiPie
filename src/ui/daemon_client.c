@@ -1,3 +1,8 @@
+/* glibc hides MAP_ANONYMOUS behind _DEFAULT_SOURCE under strict C99. */
+#ifndef _DEFAULT_SOURCE
+#define _DEFAULT_SOURCE
+#endif
+
 /* Every IPC call the UI makes. The UI never holds a connection: each call
  * opens one, sends one request and closes. */
 #include <mw/branding.h>

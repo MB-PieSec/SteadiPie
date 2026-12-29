@@ -1,3 +1,4 @@
+#define _DEFAULT_SOURCE
 /* Kill switch interface exemptions (M5.6): the list is a set with a hard cap,
  * kept in sync when a Protect switch is toggled, and the real settings page
  * draws the loaded state and toggles a switch through the page (BUG-090). */

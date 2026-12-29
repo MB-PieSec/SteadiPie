@@ -28,6 +28,7 @@ jobs:
         run: |
           MW_MINGW_PREFIX=/tmp/msys2/mingw64 \
           cmake -S . -B build-win -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_TESTING=OFF \
             -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64-x86_64.toolchain.cmake
       - name: Build
         run: cmake --build build-win -j"$(nproc)"

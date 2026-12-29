@@ -1,3 +1,4 @@
+#define _DEFAULT_SOURCE
 /* Drives the Site history screen with synthetic input (M7.1): the lock/unlock
  * and create forms, the passphrase buffer, and what a missing daemon does. */
 #define main ui_main_unused

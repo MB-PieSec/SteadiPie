@@ -1,3 +1,4 @@
+#define _DEFAULT_SOURCE
 /* Drives the Rules screen's real drawing code with synthetic mouse input:
  * Add appends a card, Move up/down reorder the list (order is the rule's
  * meaning) and Delete removes the card that was clicked. */

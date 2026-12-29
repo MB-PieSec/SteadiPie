@@ -1,3 +1,4 @@
+#define _DEFAULT_SOURCE
 /* Drives the Profiles screen's real drawing code with synthetic mouse input:
  * Add must add a card every time, and Delete must remove the card that was
  * clicked, not the last one (both were broken once, see reports.md M6.1b). */

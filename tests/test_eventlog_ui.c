@@ -1,3 +1,4 @@
+#define _DEFAULT_SOURCE
 /* The event log page splits each daemon line into stamp, level and message
  * (DESIGN 6.3). A parse failure must never hide an event: unmatched lines
  * fall back to verbatim INFO. Also drives the real page drawing so the

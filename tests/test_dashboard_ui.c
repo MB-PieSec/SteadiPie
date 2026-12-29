@@ -1,4 +1,5 @@
 #define _POSIX_C_SOURCE 200809L
+#define _DEFAULT_SOURCE
 /* The dashboard hero picks its state from the status reply alone (DESIGN.md
  * §5.1), and its animation is gated by state (§5.3): only Protected gets the
  * travelling beam and the drifting headline, only Blocked pulses its icon,
