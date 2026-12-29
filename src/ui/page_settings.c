@@ -76,6 +76,8 @@ static void save_done(cui_ctx *ui, int rc, const char *saved,
     if (rc == 1) {
         cui_toast(ui, saved, .tone = CUI_TONE_SUCCESS);
         *dirty = 0;
+        *notice = NULL;
+        *tone = CUI_TONE_NEUTRAL;
         return;
     }
     *notice = rc < 0 ? daemon_client_error_into(errbuf, errcap, invalid)
@@ -144,6 +146,8 @@ static void hotkey_toggle(const char *socket_path,
         goto fail;
 #endif
     dashboard->hotkey_pid = (int)pid;
+    if (dashboard->kill_switch.notice == text.hotkey_failed)
+        dashboard->kill_switch.notice = NULL;
     return;
 fail:
     dashboard->kill_switch.notice = text.hotkey_failed;
@@ -297,11 +301,13 @@ static void reconnect_run_done(cui_ctx *ui, dashboard_state *dashboard,
     reconnect_settings_state *r = &dashboard->reconnect;
 
     (void)arg;
-    if (rc == 1)
+    if (rc == 1) {
+        r->notice = NULL;
         cui_toast(ui, text.rc_ran_ok, .tone = CUI_TONE_SUCCESS);
-    else if (rc == 0)
+    } else if (rc == 0) {
+        r->notice = NULL;
         cui_toast(ui, text.rc_ran_fail, .tone = CUI_TONE_DANGER);
-    else {
+    } else {
         r->notice = daemon_client_error_into(
             r->error_notice, sizeof r->error_notice,
             text.rc_run_unavailable);

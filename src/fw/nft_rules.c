@@ -164,6 +164,14 @@ mw_err mw_nft_ruleset(const mw_nft_config *cfg, char *out, size_t cap)
         put(&o, line);
     }
 
+    /* Link bootstrap must survive the kill switch or a fresh boot cannot
+     * renew a lease or bring up IPv6; all three rules are link-scoped. */
+    put(&o, "        meta nfproto ipv4 udp sport 68 udp dport 67 accept\n"
+            "        ip6 daddr { fe80::/10, ff02::/16 } udp sport 546 udp dport 547 accept\n"
+            "        ip6 daddr { fe80::/10, ff02::/16 } icmpv6 type {"
+            " nd-router-solicit, nd-neighbor-solicit, nd-neighbor-advert }"
+            " accept\n");
+
     if (cfg->exempt_count > 0) {
         put(&o, "        oifname { ");
         for (i = 0; i < cfg->exempt_count; i++) {
@@ -655,6 +663,16 @@ mw_err mw_nft_parse_live(const char *text, mw_nft_live *out)
                 malformed = 1;
             continue;
         }
+        if (nft_line_is(s, len, "meta nfproto ipv4 udp sport 68 udp dport 67 accept") ||
+            nft_line_is(s, len, "ip6 daddr { fe80::/10, ff02::/16 } udp sport 546 udp dport 547 accept") ||
+            nft_line_is(s, len, "ip6 daddr { fe80::/10, ff02::/16 }"
+                              " icmpv6 type { nd-router-solicit,"
+                              " nd-neighbor-solicit, nd-neighbor-advert }"
+                              " accept")) {
+            if (!nft_take_rank(&last_rank, 2))
+                malformed = 1;
+            continue;
+        }
         if (nft_line_starts(s, len, "oifname { ")) {
             if (!nft_take_rank(&last_rank, 3))
                 malformed = 1;
@@ -867,6 +885,14 @@ mw_err mw_nft_ruleset_armed(const mw_nft_config *cfg, const char *lines,
                  MW_FW_MARK);
         put(&o, line);
     }
+
+    /* Same link bootstrap as the blocked ruleset: DHCP renewals and NDP
+     * must keep working while protection is armed. */
+    put(&o, "        meta nfproto ipv4 udp sport 68 udp dport 67 accept\n"
+            "        ip6 daddr { fe80::/10, ff02::/16 } udp sport 546 udp dport 547 accept\n"
+            "        ip6 daddr { fe80::/10, ff02::/16 } icmpv6 type {"
+            " nd-router-solicit, nd-neighbor-solicit, nd-neighbor-advert }"
+            " accept\n");
 
     if (cfg->exempt_count > 0) {
         put(&o, "        oifname { ");

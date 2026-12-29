@@ -404,6 +404,31 @@ int main(void)
     click(ui, &d, text.rc_run);
     CHECK(d.reconnect.notice == NULL);
 
+    /* A successful save clears the inline failure from an earlier rejected
+     * or unavailable attempt instead of leaving the red alert beside the
+     * success toast. A successful reconnect run does the same. */
+    {
+        dashboard_state nd;
+        int dirty = 1;
+        const char *notice = text.ks_unavailable;
+        cui_tone tone = CUI_TONE_DANGER;
+
+        memset(&nd, 0, sizeof nd);
+        save_done(ui, 1, text.ks_saved, text.ks_invalid, text.ks_unavailable,
+                  &dirty, &notice, &tone, nd.kill_switch.error_notice,
+                  sizeof nd.kill_switch.error_notice);
+        CHECK(notice == NULL && dirty == 0 &&
+              tone == CUI_TONE_NEUTRAL);
+        nd.reconnect.notice = text.rc_run_unavailable;
+        nd.reconnect.notice_tone = CUI_TONE_DANGER;
+        reconnect_run_done(ui, &nd, 1, NULL, "/tmp/no-such-socket");
+        CHECK(nd.reconnect.notice == NULL);
+        nd.reconnect.notice = text.rc_run_unavailable;
+        nd.reconnect.notice_tone = CUI_TONE_DANGER;
+        reconnect_run_done(ui, &nd, 0, NULL, "/tmp/no-such-socket");
+        CHECK(nd.reconnect.notice == NULL);
+    }
+
     /* BUG-190: a successful Check now clears the old "no public IP" red
      * alert; a settings save that only fixed IP-check endpoints also clears
      * it, while a failed reputation save keeps its own alert. */

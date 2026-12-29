@@ -109,6 +109,7 @@ Related: [firewall and kill switch](FIREWALL.md) · [DNS](DNS.md) ·
   `ARMED_OK` is reached, even with no user cgroup rules: output policy `drop`,
   with first-match accepts for loopback (output interface `lo` or destination
   127.0.0.0/8 / ::1, covering local nft redirect proxies), the daemon mark,
+  DHCPv4/DHCPv6 client packets and link-local ICMPv6 router/neighbor discovery,
   configured exempt interfaces, pinned endpoints (tcp/udp), and IPv4 traffic
   over recognized
   tunnel interfaces (IPv6 over the tunnel only when `ipv6_allow_tunnel` is

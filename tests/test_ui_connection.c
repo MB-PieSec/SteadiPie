@@ -547,6 +547,40 @@ int main(void)
           d.reconnect.ok == 0 && d.reconnect.loaded == 0);
     stop_fake(&fake);
 
+    /* A dashboard action error clears when the kill-switch state it named
+     * changes; unrelated status refreshes keep it, and info notices stay. */
+    memset(&d, 0, sizeof d);
+    d.tab = MW_PAGE_DASHBOARD;
+    CHECK(start_fake(&fake, "notice",
+                     &(fake_opts){ .pid_value = 3334, .ks = "init",
+                                   .events = "notice" }, NULL));
+    dashboard_refresh(fake.path, &d, 13.5);
+    CHECK(ui_link_state_of(&d) == UI_LINK_CONNECTED && d.connected == 1);
+    d.notice = "The kill switch is not armed.";
+    d.notice_tone = CUI_TONE_DANGER;
+    stop_fake(&fake);
+    CHECK(start_fake(&fake, "notice",
+                     &(fake_opts){ .pid_value = 3334, .ks = "init",
+                                   .events = "notice" }, NULL));
+    dashboard_refresh(fake.path, &d, 14.0);
+    CHECK(d.notice != NULL && d.notice_tone == CUI_TONE_DANGER);
+    stop_fake(&fake);
+    CHECK(start_fake(&fake, "notice",
+                     &(fake_opts){ .pid_value = 3334, .ks = "armed-ok",
+                                   .events = "notice" }, NULL));
+    dashboard_refresh(fake.path, &d, 14.5);
+    CHECK(d.notice == NULL && d.notice_tone == CUI_TONE_NEUTRAL);
+    d.notice = "Protection resumed.";
+    d.notice_tone = CUI_TONE_INFO;
+    stop_fake(&fake);
+    CHECK(start_fake(&fake, "notice",
+                     &(fake_opts){ .pid_value = 3334,
+                                   .ks = "paused-by-user",
+                                   .events = "notice" }, NULL));
+    dashboard_refresh(fake.path, &d, 15.0);
+    CHECK(d.notice != NULL && d.notice_tone == CUI_TONE_INFO);
+    stop_fake(&fake);
+
     /* Version mismatch is distinct from unreachable and recovers after the
      * daemon is replaced with a matching build. */
     memset(&d, 0, sizeof d);

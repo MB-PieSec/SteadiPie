@@ -36,6 +36,9 @@ table inet steadipie {
         ip daddr 127.0.0.0/8 accept
         ip6 daddr ::1 accept
         meta mark 0x4d570001 accept
+        meta nfproto ipv4 udp sport 68 udp dport 67 accept
+        ip6 daddr { fe80::/10, ff02::/16 } udp sport 546 udp dport 547 accept
+        ip6 daddr { fe80::/10, ff02::/16 } icmpv6 type { nd-router-solicit, nd-neighbor-solicit, nd-neighbor-advert } accept
         ip daddr 203.0.113.9 tcp dport 51820 accept
         ip daddr 203.0.113.9 udp dport 51820 accept
         ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } accept
@@ -55,6 +58,11 @@ table inet steadipie {
   DNS lookups carry `SO_MARK` with that value. Without it the daemon could
   never check the IP again, and the machine would stay blocked forever. A mark
   is per-socket and unguessable for other programs; they cannot opt in.
+- DHCPv4/DHCPv6 client packets and link-local ICMPv6 router/neighbor discovery
+  are always allowed so a new boot can renew a lease and keep IPv6 on-link
+  discovery working. DHCPv4 is limited to IPv4 source port 68 and destination
+  port 67; DHCPv6 and discovery are limited to the DHCP client/server ports and
+  `fe80::/10`/`ff02::/16` destinations, never ordinary LAN or internet traffic.
 - `--pin IP:PORT` allows tcp and udp to that literal address and port (covers
   WireGuard and OpenVPN). Hostnames are rejected: resolving DNS to find the
   kill-switch exception would defeat it.
@@ -128,7 +136,8 @@ pass it.)
 - `ARMED_OK` always installs a persistent default-deny armed baseline
   (`mw_nft_ruleset_armed()`), even when no user cgroup rules exist. It is not
   policy-accept and not unfiltered. Output policy is `drop`; first-match order
-  is loopback accept; daemon mark accept; configured exempt interfaces accept;
+  is loopback accept; daemon mark accept; DHCPv4/DHCPv6 and link-local ICMPv6
+  discovery accepts; configured exempt interfaces accept;
   pinned endpoints accept (tcp and udp); DNS-takeover udp/tcp 53 and 853 drops
   when enabled; compiled user cgroup block/direct statements; IPv4
   tunnel-interface accept over kernel link kinds `tun`, `wireguard`, `vti`,
@@ -244,7 +253,9 @@ If it is not, the machine is offline until you run `steadipiectl disarm`. A
 wrong expected IP keeps the machine offline after reboot until you stop the
 service, disarm and fix the configuration. That failure mode is the point of a
 kill switch, but it is sharp; do not turn it on for a machine you cannot get a
-console on.
+console on. DHCP/NDP bootstrap is always allowed, but unmarked DNS to the
+router is not: a VPN app that connects by hostname needs "Allow LAN traffic"
+or the local DNS forwarder so it can resolve its server while blocked.
 
 ## Testing policy
 

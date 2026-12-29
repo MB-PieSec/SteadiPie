@@ -39,15 +39,17 @@ int mw_nft_ifname_valid(const char *name);
 mw_err mw_nft_pin_parse(const char *text, mw_nft_pin *out);
 mw_err mw_nft_pin_format(const mw_nft_pin *pin, char *out, size_t cap);
 
-/* Renders the "blocked" ruleset: drop all output except loopback, the pinned
- * endpoints, exempt interfaces, and (optionally) LAN ranges. The text replaces
- * the product's table as a whole. MW_ERR_INVALID for bad arguments/pins/names,
- * MW_ERR_RANGE when out is too small. */
+/* Renders the "blocked" ruleset: drop all output except loopback, DHCP and
+ * link-local neighbor discovery bootstrap, the pinned endpoints, exempt
+ * interfaces, and (optionally) LAN ranges. The text replaces the product's
+ * table as a whole. MW_ERR_INVALID for bad arguments/pins/names, MW_ERR_RANGE
+ * when out is too small. */
 mw_err mw_nft_ruleset(const mw_nft_config *cfg, char *out, size_t cap);
 
 /* Renders the persistent ARMED_OK baseline (BUG-140/141 fix): a default-deny
  * table like the blocked ruleset (loopback, the daemon's marked sockets,
- * exempt interfaces, and the pinned tunnel endpoints), the DNS-takeover
+ * DHCP/NDP bootstrap, exempt interfaces, and the pinned tunnel endpoints), the
+ * DNS-takeover
  * drops when enabled, any compiled user cgroup block/direct statements
  * (lines, possibly empty), and -- unlike the blocked ruleset -- a general
  * accept for IPv4 traffic over the recognized tunnel interface names (IPv6

@@ -7,6 +7,7 @@
 #define _GNU_SOURCE
 
 #include "mw_test.h"
+#include <mw/nft_rules.h>
 #include <mw/priv.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -16,6 +17,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
@@ -271,6 +273,32 @@ static int userns_available(void)
     return WIFEXITED(st) && WEXITSTATUS(st) == 0;
 }
 
+/* The network worker drops all capabilities; its tiny marker child must keep
+ * only CAP_NET_ADMIN and still set the fixed kill-switch mark on sockets the
+ * worker passes it. Uses a user+net namespace so SO_MARK is permitted without
+ * host privileges. */
+static void child_check_mark_helper(void)
+{
+    uint64_t eff = 99;
+    int fd;
+    int mark = 0;
+    socklen_t mark_len = sizeof mark;
+
+    MW_CHECK(become_userns_root());
+    if (unshare(CLONE_NEWNET) != 0)
+        _exit(77);
+    MW_CHECK(mw_priv_net_worker() == MW_OK);
+    MW_CHECK(status_get("CapEff:", &eff) && eff == 0);
+    fd = socket(AF_INET, SOCK_DGRAM, 0);
+    MW_CHECK(fd >= 0);
+    if (fd >= 0) {
+        mw_nft_mark_socket(fd);
+        MW_CHECK(getsockopt(fd, SOL_SOCKET, SO_MARK, &mark, &mark_len) == 0);
+        MW_CHECK(mark == (int)MW_FW_MARK);
+        (void)close(fd);
+    }
+}
+
 int main(void)
 {
     if (userns_available()) {
@@ -290,6 +318,23 @@ int main(void)
             if (pid > 0) {
                 MW_CHECK(waitpid(pid, &st, 0) == pid);
                 MW_CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 0);
+            }
+        }
+        {
+            pid_t pid = fork();
+            int st = 0;
+
+            MW_CHECK(pid >= 0);
+            if (pid == 0) {
+                child_check_mark_helper();
+                _exit(mw_test_failures ? 1 : 0);
+            }
+            if (pid > 0) {
+                MW_CHECK(waitpid(pid, &st, 0) == pid);
+                if (WIFEXITED(st) && WEXITSTATUS(st) == 77)
+                    printf("priv: SKIP marker helper netns unavailable\n");
+                else
+                    MW_CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 0);
             }
         }
     } else {

@@ -204,6 +204,7 @@ Defined by `TestPhase.md` (process authority for this phase). Reports go to `bug
 | F1   | Documentation sync                                                      | confirmed   |
 | F2   | Changelog and version                                                   | confirmed   |
 | F3   | Final regression                                                        | confirmed   |
+| PostF3 | Post-F3 fixes: clear resolved UI error/warning notices and allow DHCP/NDP kill-switch bootstrap | confirmed |
 
 ## Fix-phase review queue
 

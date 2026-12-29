@@ -154,13 +154,20 @@ static int keep_connected_on_timeout(dashboard_state *d, double now)
 void dashboard_refresh(const char *socket_path, dashboard_state *d, double now)
 {
     char daemon_version[MW_IPC_MAX_VERSION];
+    char old_ks[32] = "";
+    const char *old_ks_text = NULL;
     mw_json_obj status;
     uint64_t pid = 0;
+    int old_connected;
     int hello;
     int all_ok = 1;
 
     if (!socket_path || !d || !ui_link_is_due(d, now))
         return;
+    old_connected = d->connected;
+    old_ks_text = mw_json_str(&d->status, MW_IPC_F_KILLSWITCH);
+    if (old_ks_text)
+        (void)snprintf(old_ks, sizeof old_ks, "%s", old_ks_text);
     d->link_state = UI_LINK_CONNECTING;
     daemon_client_begin_cycle(MW_UI_IPC_TIMEOUT_MS, MW_UI_REFRESH_BUDGET_MS);
 
@@ -401,6 +408,17 @@ void dashboard_refresh(const char *socket_path, dashboard_state *d, double now)
     d->service_stopping = 0;
     d->last_updated = now;
     d->have_updated = 1;
+    if (d->notice &&
+        (d->notice_tone == CUI_TONE_DANGER ||
+         d->notice_tone == CUI_TONE_WARNING)) {
+        const char *new_ks = mw_json_str(&d->status, MW_IPC_F_KILLSWITCH);
+
+        if ((!old_connected && d->connected) ||
+            (new_ks && strcmp(old_ks, new_ks) != 0)) {
+            d->notice = NULL;
+            d->notice_tone = CUI_TONE_NEUTRAL;
+        }
+    }
 out:
     daemon_client_end_cycle();
 }

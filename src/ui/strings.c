@@ -142,7 +142,7 @@ const ui_strings text = {
     "Settings file: %s",
     "Unsaved changes",
     "The public IP you expect to see. The switch stays blocked while the real one differs.",
-    "Weakening: traffic to devices on your local network is let through while blocked.",
+    "Weakening: traffic to devices on your local network is let through while blocked. Needed if a VPN app resolves its server through a local DNS resolver.",
     "Weakening: allows IPv6 only through the tunnel interface. Leave off unless your VPN carries IPv6.",
     "Off: stopping the service removes the firewall rules. On: a clean stop keeps them until you run the disarm command. Crashes and restarts always keep them.",
     "Resumes by itself when the expected IP returns within this many seconds; 0 means you confirm every resume.",
@@ -499,7 +499,7 @@ const ui_strings text = {
     "Could not build diagnostics. Check that the daemon is reachable and try again.",
     "Run the checks to see installation health.",
     "Arm the kill switch at startup",
-    "Off by default. When on, the service arms the kill switch when it starts, using the expected IP and pins on this tab; a wrong expected IP leaves the machine blocked until you resume or run the disarm command.",
+    "Off by default. When on, the service arms the kill switch when it starts, using the expected IP and pins on this tab; a wrong expected IP leaves the machine blocked until you resume or run the disarm command. If your VPN connects by hostname, enable Allow LAN traffic or the DNS forwarder so it can resolve its server.",
     "Set up IP checks",
     "No IP-check endpoint is configured yet, so " MW_PRODUCT_NAME
     " cannot see your public IP or know what to align. Nothing is contacted until you choose an endpoint.",
