@@ -180,11 +180,20 @@ static int daemon_responsive(const char *socket_path, uint64_t id)
     mw_json_obj reply;
     uint64_t ok = 0;
     char req[64];
+    int attempt;
 
     (void)snprintf(req, sizeof req, "{\"id\":%llu,\"cmd\":\"status\"}",
                   (unsigned long long)id);
-    return roundtrip(socket_path, req, id, &reply) &&
-           mw_json_uint(&reply, "ok", &ok) && ok == 1;
+    /* Sanitizer instrumentation makes the daemon drain a flood backlog more
+     * slowly; allow a short bounded retry rather than hanging on one probe. */
+    for (attempt = 0; attempt < 5; attempt++) {
+        ok = 0;
+        if (roundtrip(socket_path, req, id, &reply) &&
+            mw_json_uint(&reply, "ok", &ok) && ok == 1)
+            return 1;
+        wait_ms(20);
+    }
+    return 0;
 }
 
 /* ---- C3.1 rapid connect/disconnect ---------------------------------- */

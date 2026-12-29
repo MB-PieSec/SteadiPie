@@ -1,0 +1,5 @@
+@MW_PRODUCT_NAME@ (@PROJECT_VERSION@) unstable; urgency=medium
+
+  * Release @PROJECT_VERSION@.
+
+ -- @MW_PRODUCT_NAME@ contributors <MB-PieSec@gmail.com>  Tue, 29 Dec 2026 00:00:00 +0000

@@ -373,7 +373,7 @@ int main(void)
     MW_CHECK(mw_atomic_write("Q:\\no-such-dir-wp2\\x", "x", 1) == MW_ERR_IO);
 
     /* A directory whose DACL grants Everyone write is refused as a parent;
-     * mkdir_private tightens it back to the private DACL. */
+     * mkdir_private must not rewrite an existing broad DACL (VF-010). */
     MW_CHECK(mw_win_path_mkdir_private(broad_dir) == MW_OK);
     {
         char bad_path[1400];
@@ -382,9 +382,8 @@ int main(void)
             (int)sizeof bad_path) {
             MW_CHECK(make_broad_dacl(broad_dir));
             MW_CHECK(mw_atomic_write(bad_path, "x", 1) == MW_ERR_IO);
-            MW_CHECK(mw_win_path_mkdir_private(broad_dir) == MW_OK);
-            MW_CHECK(mw_atomic_write(bad_path, "x", 1) == MW_OK);
-            delete_path(bad_path);
+            MW_CHECK(mw_win_path_mkdir_private(broad_dir) != MW_OK);
+            MW_CHECK(mw_atomic_write(bad_path, "x", 1) == MW_ERR_IO);
         }
     }
 

@@ -613,7 +613,8 @@ if(MW_BUILD_FUZZER)
 
     add_executable(fuzz_ipc_recv fuzz_ipc_recv.c
         ${CMAKE_SOURCE_DIR}/src/daemon/ipc_linux.c
-        ${CMAKE_SOURCE_DIR}/src/common/mem.c)
+        ${CMAKE_SOURCE_DIR}/src/common/mem.c
+        ${CMAKE_SOURCE_DIR}/src/common/mono.c)
     target_include_directories(fuzz_ipc_recv PRIVATE
         ${CMAKE_BINARY_DIR}/include
         ${CMAKE_SOURCE_DIR}/include)

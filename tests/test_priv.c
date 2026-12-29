@@ -254,25 +254,47 @@ static void child_check_no_setpcap(void)
     MW_CHECK(status_get("CapEff:", &eff) && eff == (net_admin | chown));
 }
 
+static int userns_available(void)
+{
+    pid_t pid = fork();
+    int st = 0;
+
+    if (pid < 0)
+        return 0;
+    if (pid == 0) {
+        if (unshare(CLONE_NEWUSER) != 0)
+            _exit(1);
+        _exit(0);
+    }
+    if (waitpid(pid, &st, 0) != pid)
+        return 0;
+    return WIFEXITED(st) && WEXITSTATUS(st) == 0;
+}
+
 int main(void)
 {
-    run_case(MW_PRIV_KEEP_NET_ADMIN | MW_PRIV_KEEP_NET_BIND_SERVICE |
-                 MW_PRIV_KEEP_CHOWN,
-             1);
-    run_case(MW_PRIV_KEEP_NET_ADMIN | MW_PRIV_KEEP_CHOWN, 0);
-    {
-        pid_t pid = fork();
-        int st = 0;
+    if (userns_available()) {
+        run_case(MW_PRIV_KEEP_NET_ADMIN | MW_PRIV_KEEP_NET_BIND_SERVICE |
+                     MW_PRIV_KEEP_CHOWN,
+                 1);
+        run_case(MW_PRIV_KEEP_NET_ADMIN | MW_PRIV_KEEP_CHOWN, 0);
+        {
+            pid_t pid = fork();
+            int st = 0;
 
-        MW_CHECK(pid >= 0);
-        if (pid == 0) {
-            child_check_no_setpcap();
-            _exit(mw_test_failures ? 1 : 0);
+            MW_CHECK(pid >= 0);
+            if (pid == 0) {
+                child_check_no_setpcap();
+                _exit(mw_test_failures ? 1 : 0);
+            }
+            if (pid > 0) {
+                MW_CHECK(waitpid(pid, &st, 0) == pid);
+                MW_CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 0);
+            }
         }
-        if (pid > 0) {
-            MW_CHECK(waitpid(pid, &st, 0) == pid);
-            MW_CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 0);
-        }
+    } else {
+        printf("priv: SKIP user namespace cases unavailable"
+               " (TSan or host restriction)\n");
     }
     if (geteuid() != 0) {
         pid_t pid = fork();

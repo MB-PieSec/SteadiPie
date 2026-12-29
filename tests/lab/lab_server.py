@@ -126,6 +126,35 @@ class LabHTTPServer(http.server.ThreadingHTTPServer):
         pass
 
 
+class LabHTTPSServer(LabHTTPServer):
+    """TLS handshake runs in the per-connection thread, not the accept loop.
+
+    A client whose route changes mid-handshake must not stall every later
+    connection while the single accept loop blocks on wrap_socket()."""
+
+    def __init__(self, server_address, handler, ssl_ctx):
+        self.ssl_ctx = ssl_ctx
+        super().__init__(server_address, handler)
+
+    def process_request_thread(self, request, client_address):
+        try:
+            request.settimeout(5)
+            tls = self.ssl_ctx.wrap_socket(request, server_side=True)
+        except Exception:
+            try:
+                request.close()
+            except OSError:
+                pass
+            return
+        try:
+            super().process_request_thread(tls, client_address)
+        except Exception:
+            try:
+                tls.close()
+            except OSError:
+                pass
+
+
 class WebHandler(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         if self.path != '/dns-query':
@@ -183,8 +212,7 @@ def run_web():
                         os.path.join(WORK, 'key.pem'))
     plain = LabHTTPServer(('0.0.0.0', 80), WebHandler)
     threading.Thread(target=plain.serve_forever, daemon=True).start()
-    srv = LabHTTPServer(('0.0.0.0', 8443), WebHandler)
-    srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
+    srv = LabHTTPSServer(('0.0.0.0', 8443), WebHandler, ctx)
     srv.serve_forever()
 
 

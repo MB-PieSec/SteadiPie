@@ -2617,7 +2617,7 @@ int main(int argc, char **argv)
         MW_CHECK(request_ok(d,
                             "{\"id\":113,\"cmd\":\"set-settings\","
                             "\"interval\":5,\"endpoint_count\":0}",
-                            sid, 0, reply, sizeof reply));
+                            sid, 1, reply, sizeof reply));
         MW_CHECK(config_value_is(config_path, "ks_arm_at_startup", "1"));
         mw_win_daemon_close(d);
         d = NULL;

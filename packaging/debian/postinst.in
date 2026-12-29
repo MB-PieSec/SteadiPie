@@ -370,8 +370,6 @@ systemd_invoke() {
     fi
     if command -v deb-systemd-invoke >/dev/null 2>&1; then
         deb-systemd-invoke "$@" >/dev/null 2>&1
-    elif command -v systemctl >/dev/null 2>&1; then
-        systemctl "$@" >/dev/null 2>&1
     else
         return 127
     fi
@@ -384,8 +382,6 @@ systemd_enable_unit() {
     fi
     if command -v deb-systemd-helper >/dev/null 2>&1; then
         deb-systemd-helper enable "$unit" >/dev/null 2>&1
-    elif command -v systemctl >/dev/null 2>&1; then
-        systemctl enable "$unit" >/dev/null 2>&1
     else
         return 127
     fi
@@ -408,8 +404,7 @@ case "${1:-}" in
             fi
         fi
         if [ "$service_ok" -eq 1 ] &&
-            { command -v deb-systemd-invoke >/dev/null 2>&1 ||
-              command -v systemctl >/dev/null 2>&1; }; then
+            command -v deb-systemd-invoke >/dev/null 2>&1; then
             systemd_invoke daemon-reload || true
             if [ -z "${2:-}" ] || [ "$was_removed" -eq 1 ]; then
                 # Fresh install or reinstall after remove: enable and start.
@@ -430,15 +425,13 @@ case "${1:-}" in
         fi
         ;;
     abort-upgrade)
-        if command -v deb-systemd-invoke >/dev/null 2>&1 ||
-            command -v systemctl >/dev/null 2>&1; then
+        if command -v deb-systemd-invoke >/dev/null 2>&1; then
             systemd_invoke daemon-reload || true
             systemd_invoke try-restart "$unit" || true
         fi
         ;;
     abort-remove|abort-deconfigure)
-        if command -v deb-systemd-invoke >/dev/null 2>&1 ||
-            command -v systemctl >/dev/null 2>&1; then
+        if command -v deb-systemd-invoke >/dev/null 2>&1; then
             systemd_invoke daemon-reload || true
             systemd_invoke try-restart "$unit" || true
             systemd_invoke start "$unit" || true

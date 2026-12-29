@@ -876,14 +876,33 @@ configure_file(
     packaging/debian/copyright.in
     ${CMAKE_BINARY_DIR}/copyright
     @ONLY)
+configure_file(
+    packaging/debian/changelog.in
+    ${CMAKE_BINARY_DIR}/changelog.Debian
+    @ONLY)
+configure_file(
+    packaging/debian/lintian-overrides.in
+    ${CMAKE_BINARY_DIR}/${MW_PRODUCT_SLUG}.lintian-overrides
+    @ONLY)
+execute_process(COMMAND chmod 0644 ${CMAKE_BINARY_DIR}/conffiles
+                RESULT_VARIABLE MW_CONFFILES_CHMOD)
+if(NOT MW_CONFFILES_CHMOD EQUAL 0)
+    message(FATAL_ERROR "cannot chmod generated conffiles")
+endif()
 find_program(MW_GZIP_EXECUTABLE gzip)
 if(MW_GZIP_EXECUTABLE)
     execute_process(
-        COMMAND ${MW_GZIP_EXECUTABLE} -n -c ${CMAKE_SOURCE_DIR}/CHANGELOG.md
+        COMMAND ${MW_GZIP_EXECUTABLE} -9 -n -c ${CMAKE_SOURCE_DIR}/CHANGELOG.md
         OUTPUT_FILE ${CMAKE_BINARY_DIR}/changelog.gz
         RESULT_VARIABLE MW_CHANGELOG_GZIP_RC)
-    if(NOT MW_CHANGELOG_GZIP_RC EQUAL 0)
-        message(FATAL_ERROR "cannot compress CHANGELOG.md with gzip")
+    execute_process(
+        COMMAND ${MW_GZIP_EXECUTABLE} -9 -n -c
+                ${CMAKE_BINARY_DIR}/changelog.Debian
+        OUTPUT_FILE ${CMAKE_BINARY_DIR}/changelog.Debian.gz
+        RESULT_VARIABLE MW_DEB_CHANGELOG_GZIP_RC)
+    if(NOT MW_CHANGELOG_GZIP_RC EQUAL 0 OR
+       NOT MW_DEB_CHANGELOG_GZIP_RC EQUAL 0)
+        message(FATAL_ERROR "cannot compress changelog with gzip")
     endif()
 endif()
 configure_file(
@@ -1129,6 +1148,13 @@ if(EXISTS ${CMAKE_BINARY_DIR}/changelog.gz)
     install(FILES ${CMAKE_BINARY_DIR}/changelog.gz
             DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/${MW_PRODUCT_SLUG})
 endif()
+if(EXISTS ${CMAKE_BINARY_DIR}/changelog.Debian.gz)
+    install(FILES ${CMAKE_BINARY_DIR}/changelog.Debian.gz
+            DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/${MW_PRODUCT_SLUG})
+endif()
+install(FILES ${CMAKE_BINARY_DIR}/${MW_PRODUCT_SLUG}.lintian-overrides
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/lintian/overrides
+        RENAME ${MW_PRODUCT_SLUG})
 install(DIRECTORY docs/
         DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/${MW_PRODUCT_SLUG}/docs
         FILES_MATCHING PATTERN "*.md" PATTERN "*.png" PATTERN "SHA256SUMS")
@@ -1154,6 +1180,8 @@ set(CPACK_PACKAGE_NAME ${MW_PRODUCT_SLUG})
 set(CPACK_PACKAGE_VENDOR "${MW_PRODUCT_NAME} contributors")
 set(CPACK_PACKAGE_DESCRIPTION_SUMMARY
     "Keeps network identity consistent and leak-free around the current public IP")
+set(CPACK_DEBIAN_PACKAGE_DESCRIPTION
+    "${MW_PRODUCT_NAME} keeps DNS, IPv6, timezone, locale, geolocation and browser\nfingerprint settings aligned with the current public IP.\n.\nIt runs a fail-closed kill switch backed by nftables, a local DNS\nforwarder, per-site encrypted memory and profile-driven rules.")
 set(CPACK_DEBIAN_PACKAGE_MAINTAINER "${MW_PRODUCT_NAME} contributors <MB-PieSec@gmail.com>")
 set(CPACK_COMPONENTS_ALL Runtime)
 # Keep package file locations consistent with the configure prefix; the
@@ -1242,9 +1270,7 @@ foreach(_lib IN LISTS MW_DEB_LINKED_LIBS)
     endif()
 endforeach()
 list(REMOVE_DUPLICATES MW_DEB_RUNTIME_PACKAGES)
-list(APPEND MW_DEB_RUNTIME_PACKAGES
-    init-system-helpers nftables systemd)
-list(APPEND MW_DEB_RUNTIME_PACKAGES awk)
+list(APPEND MW_DEB_RUNTIME_PACKAGES nftables systemd "mawk | gawk")
 list(SORT MW_DEB_RUNTIME_PACKAGES)
 string(REPLACE ";" ", " MW_DEB_DEPENDS "${MW_DEB_RUNTIME_PACKAGES}")
 set(CPACK_DEBIAN_PACKAGE_DEPENDS "${MW_DEB_DEPENDS}")

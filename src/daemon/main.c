@@ -8107,12 +8107,26 @@ static void startup_cleanup(struct daemon *d, int lock_fd, int signal_fd,
         (void)close(lock_fd);
 }
 
+static int root_in_initial_userns(void)
+{
+    FILE *fp = fopen("/proc/self/uid_map", "r");
+    unsigned long inside = 0, outside = 1, count = 0;
+    int ok;
+
+    if (!fp)
+        return 0;
+    ok = fscanf(fp, "%lu %lu %lu", &inside, &outside, &count) == 3;
+    (void)fclose(fp);
+    return ok && inside == 0 && outside == 0;
+}
+
 int main(int argc, char **argv)
 {
     struct daemon d;
 
-    /* Root helpers must never resolve through /usr/local or a user PATH. */
-    if (geteuid() == 0)
+    /* Root helpers must never resolve through /usr/local or a user PATH.
+     * A root-in-userns test process is not host root and keeps its test PATH. */
+    if (geteuid() == 0 && root_in_initial_userns())
         (void)setenv("PATH", "/usr/sbin:/usr/bin:/sbin:/bin", 1);
 
     if (argc >= 2 && strcmp(argv[1], "--internal-netjob") == 0)

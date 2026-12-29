@@ -8,6 +8,7 @@
 #include <grp.h>
 #include <pwd.h>
 #include <linux/capability.h>
+#include <stdio.h>
 #include <signal.h>
 #include <stdint.h>
 #include <string.h>
@@ -186,6 +187,26 @@ static int caps_equal(const struct cap_io *a, const struct cap_io *b)
     return memcmp(a, b, sizeof *a) == 0;
 }
 
+static int id_is_mapped(const char *map_path, unsigned long id)
+{
+    FILE *fp = fopen(map_path, "r");
+    char line[256];
+
+    if (!fp)
+        return 1; /* unable to inspect: keep the normal drop behavior */
+    while (fgets(line, sizeof line, fp)) {
+        unsigned long inside, outside, count;
+
+        if (sscanf(line, "%lu %lu %lu", &inside, &outside, &count) == 3 &&
+            id >= inside && id - inside < count) {
+            (void)fclose(fp);
+            return 1;
+        }
+    }
+    (void)fclose(fp);
+    return 0;
+}
+
 /* Changes to the worker/marker UID/GID and capability set. When
  * keep_net_admin is set the caller is the tiny marker helper and retains only
  * CAP_NET_ADMIN; otherwise every capability is dropped. */
@@ -199,12 +220,17 @@ static int drop_worker_ids(uid_t uid, gid_t gid, int keep_net_admin)
         return -1;
     if (keep_net_admin && prctl(PR_SET_KEEPCAPS, 1, 0, 0, 0) != 0)
         return -1;
-    if (setgroups(0, NULL) != 0)
-        return -1;
-    if (setresgid(gid, gid, gid) != 0)
-        return -1;
-    if (setresuid(uid, uid, uid) != 0)
-        return -1;
+    if (uid != geteuid() || gid != getegid()) {
+        if (setgroups(0, NULL) != 0)
+            return -1;
+        if (setresgid(gid, gid, gid) != 0)
+            return -1;
+        if (setresuid(uid, uid, uid) != 0)
+            return -1;
+    } else {
+        /* Root inside a single-UID user namespace cannot map/clear groups. */
+        (void)setgroups(0, NULL);
+    }
     if (cap_get(&old_caps) != 0)
         return -1;
     memset(&new_caps, 0, sizeof new_caps);
@@ -329,6 +355,13 @@ mw_err mw_priv_net_worker(void)
         uid = pw->pw_uid;
         gid = pw->pw_gid;
     }
+    /* A root-in-user-namespace test process maps only its own host UID; the
+     * namespace root is already unprivileged on the host, so keep it when the
+     * target UID/GID is not mapped instead of failing the worker. */
+    if (!id_is_mapped("/proc/self/uid_map", (unsigned long)uid))
+        uid = geteuid();
+    if (!id_is_mapped("/proc/self/gid_map", (unsigned long)gid))
+        gid = getegid();
     if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0)
         return MW_ERR_IO;
     pid = fork();

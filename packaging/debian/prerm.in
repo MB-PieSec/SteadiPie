@@ -28,8 +28,6 @@ systemd_invoke() {
     fi
     if command -v deb-systemd-invoke >/dev/null 2>&1; then
         deb-systemd-invoke "$@" >/dev/null 2>&1
-    elif command -v systemctl >/dev/null 2>&1; then
-        systemctl "$@" >/dev/null 2>&1
     else
         return 127
     fi
@@ -42,8 +40,6 @@ systemd_disable_unit() {
     fi
     if command -v deb-systemd-helper >/dev/null 2>&1; then
         deb-systemd-helper disable "$unit" >/dev/null 2>&1
-    elif command -v systemctl >/dev/null 2>&1; then
-        systemctl disable "$unit" >/dev/null 2>&1
     else
         return 127
     fi

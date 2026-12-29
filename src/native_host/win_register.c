@@ -166,24 +166,28 @@ static int delete_utf8_file(const char *path)
 /* Open a directory with FILE_FLAG_OPEN_REPARSE_POINT and no DELETE sharing.
  * While this handle is open no other process can rename or delete the
  * directory or replace it with a junction, so subsequent path-based child
- * operations cannot be redirected through a newly swapped reparse point. */
-static HANDLE open_locked_dir_wide(const wchar_t *path, int create)
+ * operations cannot be redirected through a newly swapped reparse point.
+ * DELETE access is requested only when the open handle itself will mark the
+ * directory for deletion; holding it earlier would conflict with the
+ * path-based enumeration handle's delete share on Wine. */
+static HANDLE open_locked_dir_wide(const wchar_t *path, int create,
+                                   int for_delete)
 {
     HANDLE h;
     BY_HANDLE_FILE_INFORMATION info;
     DWORD flags = FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT;
+    DWORD access = FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | READ_CONTROL;
 
+    if (for_delete)
+        access |= DELETE;
     if (create && !CreateDirectoryW(path, NULL)) {
         DWORD e = GetLastError();
 
         if (e != ERROR_ALREADY_EXISTS)
             return INVALID_HANDLE_VALUE;
     }
-    h = CreateFileW(path,
-                    FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | DELETE |
-                        READ_CONTROL,
-                    FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
-                    flags, NULL);
+    h = CreateFileW(path, access, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                    OPEN_EXISTING, flags, NULL);
     if (h == INVALID_HANDLE_VALUE)
         return INVALID_HANDLE_VALUE;
     if (!GetFileInformationByHandle(h, &info) ||
@@ -232,89 +236,99 @@ static int delete_file_wide(const wchar_t *path)
     return ok;
 }
 
-static int delete_tree_under(const wchar_t *path, HANDLE dir)
+static int same_dir_identity(const BY_HANDLE_FILE_INFORMATION *a,
+                             const BY_HANDLE_FILE_INFORMATION *b)
+{
+    return a->dwVolumeSerialNumber == b->dwVolumeSerialNumber &&
+           a->nFileIndexHigh == b->nFileIndexHigh &&
+           a->nFileIndexLow == b->nFileIndexLow;
+}
+
+static int delete_tree_under(const wchar_t *path)
 {
     wchar_t pattern[4096];
     WIN32_FIND_DATAW fd;
-    HANDLE h;
+    BY_HANDLE_FILE_INFORMATION info;
+    HANDLE dir, h;
     int ok = 1;
 
-    if (swprintf(pattern, sizeof pattern / sizeof pattern[0], L"%ls\\*",
-                 path) < 0)
-        return 0;
-    h = FindFirstFileW(pattern, &fd);
-    if (h == INVALID_HANDLE_VALUE) {
+    dir = open_locked_dir_wide(path, 0, 0);
+    if (dir == INVALID_HANDLE_VALUE) {
         DWORD e = GetLastError();
 
         return e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND;
     }
-    do {
-        wchar_t child[4096];
+    if (!GetFileInformationByHandle(dir, &info)) {
+        CloseHandle(dir);
+        return 0;
+    }
+    if (swprintf(pattern, sizeof pattern / sizeof pattern[0], L"%ls\\*",
+                 path) < 0) {
+        CloseHandle(dir);
+        return 0;
+    }
+    h = FindFirstFileW(pattern, &fd);
+    if (h == INVALID_HANDLE_VALUE) {
+        DWORD e = GetLastError();
 
-        if (wcscmp(fd.cFileName, L".") == 0 ||
-            wcscmp(fd.cFileName, L"..") == 0)
-            continue;
-        if (swprintf(child, sizeof child / sizeof child[0], L"%ls\\%ls",
-                     path, fd.cFileName) < 0) {
+        if (e != ERROR_FILE_NOT_FOUND && e != ERROR_PATH_NOT_FOUND)
             ok = 0;
-            break;
-        }
-        if (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) {
-            ok = 0;
-            break;
-        }
-        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-            HANDLE sub = open_locked_dir_wide(child, 0);
+    } else {
+        do {
+            wchar_t child[4096];
 
-            if (sub == INVALID_HANDLE_VALUE) {
+            if (wcscmp(fd.cFileName, L".") == 0 ||
+                wcscmp(fd.cFileName, L"..") == 0)
+                continue;
+            if (swprintf(child, sizeof child / sizeof child[0], L"%ls\\%ls",
+                         path, fd.cFileName) < 0) {
                 ok = 0;
                 break;
             }
-            if (!delete_tree_under(child, sub))
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) {
                 ok = 0;
-            else {
-                FILE_DISPOSITION_INFO di;
-
-                di.DeleteFile = TRUE;
-                if (!SetFileInformationByHandle(sub, FileDispositionInfo,
-                                                &di, (DWORD)sizeof di))
+                break;
+            }
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+                if (!delete_tree_under(child)) {
                     ok = 0;
-            }
-            CloseHandle(sub);
-            if (!ok)
+                    break;
+                }
+            } else if (!delete_file_wide(child)) {
+                ok = 0;
                 break;
-        } else if (!delete_file_wide(child)) {
+            }
+        } while (FindNextFileW(h, &fd));
+        if (ok && GetLastError() != ERROR_NO_MORE_FILES)
             ok = 0;
-            break;
-        }
-    } while (FindNextFileW(h, &fd));
-    if (ok && GetLastError() != ERROR_NO_MORE_FILES)
-        ok = 0;
-    FindClose(h);
+        FindClose(h);
+    }
+    CloseHandle(dir);
     if (ok) {
         FILE_DISPOSITION_INFO di;
+        BY_HANDLE_FILE_INFORMATION after;
 
-        di.DeleteFile = TRUE;
-        if (!SetFileInformationByHandle(dir, FileDispositionInfo, &di,
-                                        (DWORD)sizeof di))
+        /* Reopen with DELETE only after enumeration, and verify the directory
+         * is still the same object before marking it for deletion. */
+        dir = open_locked_dir_wide(path, 0, 1);
+        if (dir == INVALID_HANDLE_VALUE) {
             ok = 0;
+        } else {
+            di.DeleteFile = TRUE;
+            if (!GetFileInformationByHandle(dir, &after) ||
+                !same_dir_identity(&info, &after) ||
+                !SetFileInformationByHandle(dir, FileDispositionInfo, &di,
+                                            (DWORD)sizeof di))
+                ok = 0;
+            CloseHandle(dir);
+        }
     }
     return ok;
 }
 
 static int delete_tree_wide(const wchar_t *path)
 {
-    HANDLE root = open_locked_dir_wide(path, 0);
-    int ok;
-
-    if (root == INVALID_HANDLE_VALUE) {
-        DWORD e = GetLastError();
-
-        return e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND;
-    }
-    ok = delete_tree_under(path, root);
-    CloseHandle(root);
-    return ok;
+    return delete_tree_under(path);
 }
 
 static int delete_tree_utf8(const char *path)
@@ -333,7 +347,7 @@ static int copy_file_locked(const wchar_t *src_path, const wchar_t *dst_path)
     wchar_t tmp[4096];
     unsigned char buf[16384];
     DWORD seed = GetCurrentProcessId() ^ GetTickCount();
-    int attempt, ok = 0;
+    int attempt, ok = 1;
 
     src = CreateFileW(src_path, GENERIC_READ | FILE_READ_ATTRIBUTES,
                       FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
@@ -368,10 +382,8 @@ static int copy_file_locked(const wchar_t *src_path, const wchar_t *dst_path)
             ok = 0;
             break;
         }
-        if (got == 0) {
-            ok = 1;
+        if (got == 0)
             break;
-        }
         while (wrote < got) {
             DWORD n = 0;
 
@@ -449,8 +461,8 @@ static int copy_dir_contents(const wchar_t *src, const wchar_t *dst,
                 ok = 0;
                 break;
             }
-            sh = open_locked_dir_wide(spath, 0);
-            dh = open_locked_dir_wide(dpath, 1);
+            sh = open_locked_dir_wide(spath, 0, 0);
+            dh = open_locked_dir_wide(dpath, 1, 0);
             if (sh == INVALID_HANDLE_VALUE || dh == INVALID_HANDLE_VALUE) {
                 if (sh != INVALID_HANDLE_VALUE)
                     CloseHandle(sh);
@@ -487,8 +499,8 @@ static int copy_tree(const wchar_t *src, const wchar_t *dst, int depth,
         return 0;
     if (!wide_dir_safe(dst))
         return 0;
-    sh = open_locked_dir_wide(src, 0);
-    dh = open_locked_dir_wide(dst, 1);
+    sh = open_locked_dir_wide(src, 0, 0);
+    dh = open_locked_dir_wide(dst, 1, 0);
     if (sh == INVALID_HANDLE_VALUE || dh == INVALID_HANDLE_VALUE) {
         if (sh != INVALID_HANDLE_VALUE)
             CloseHandle(sh);
@@ -826,10 +838,10 @@ int mw_native_host_win_register(int unregister)
         HANDLE base_h = INVALID_HANDLE_VALUE, dir_h = INVALID_HANDLE_VALUE;
 
         if (wide_utf8(base, wbase, sizeof wbase / sizeof wbase[0])) {
-            base_h = open_locked_dir_wide(wbase, 0);
+            base_h = open_locked_dir_wide(wbase, 0, 0);
             if (base_h != INVALID_HANDLE_VALUE &&
                 wide_utf8(dir, wdir, sizeof wdir / sizeof wdir[0]))
-                dir_h = open_locked_dir_wide(wdir, 0);
+                dir_h = open_locked_dir_wide(wdir, 0, 0);
         }
         for (i = 0; i < 5; i++)
             if (!unregister_one(keys[i]))
@@ -856,8 +868,8 @@ int mw_native_host_win_register(int unregister)
         if (!wide_utf8(base, wbase, sizeof wbase / sizeof wbase[0]) ||
             !wide_utf8(dir, wdir, sizeof wdir / sizeof wdir[0]))
             return 1;
-        base_h = open_locked_dir_wide(wbase, 1);
-        dir_h = open_locked_dir_wide(wdir, 1);
+        base_h = open_locked_dir_wide(wbase, 1, 0);
+        dir_h = open_locked_dir_wide(wdir, 1, 0);
         if (base_h == INVALID_HANDLE_VALUE ||
             dir_h == INVALID_HANDLE_VALUE) {
             if (base_h != INVALID_HANDLE_VALUE)
@@ -923,7 +935,7 @@ int mw_native_host_win_register(int unregister)
                 ok = 0;
                 goto rollback_locked;
             }
-            check = open_locked_dir_wide(w_live, 0);
+            check = open_locked_dir_wide(w_live, 0, 0);
             if (check != INVALID_HANDLE_VALUE) {
                 CloseHandle(check);
                 if (!MoveFileExW(w_live, w_backup, 0)) {
@@ -939,7 +951,7 @@ int mw_native_host_win_register(int unregister)
             moved_new = 1;
             /* Verify the published directory is still a plain directory,
              * not a junction swapped in during the rename. */
-            check = open_locked_dir_wide(w_live, 0);
+            check = open_locked_dir_wide(w_live, 0, 0);
             if (check == INVALID_HANDLE_VALUE) {
                 ok = 0;
                 goto rollback_locked;

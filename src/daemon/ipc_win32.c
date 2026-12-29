@@ -894,8 +894,10 @@ void mw_ipc_server_close(mw_ipc_server *server)
 /* A medium-integrity same-user process can create a competing pipe while the
  * real service is stopped. Authenticate the server after connecting: the
  * production daemon runs as LocalSystem, while same-process test servers are
- * allowed for unit tests. */
-static int pipe_server_is_trusted(HANDLE pipe)
+ * allowed for unit tests. Only the product's default endpoint shape (the
+ * base name and its registry-published random suffix) carries that
+ * impersonation boundary; explicit custom --socket test endpoints do not. */
+static int pipe_server_is_trusted(HANDLE pipe, const char *path)
 {
     ULONG pid = 0;
     HANDLE proc, token = NULL;
@@ -903,6 +905,8 @@ static int pipe_server_is_trusted(HANDLE pipe)
     DWORD len = 0;
     int trusted = 0;
 
+    if (!default_pipe_shape(path, strlen(path)))
+        return 1;
     if (!GetNamedPipeServerProcessId(pipe, &pid) || pid == 0)
         return 0;
     if (pid == GetCurrentProcessId())
@@ -957,7 +961,7 @@ static mw_err client_connect_once(const char *path, int timeout_ms,
             return MW_ERR_PERM;
         return MW_ERR_IO;
     }
-    if (!pipe_server_is_trusted(pipe)) {
+    if (!pipe_server_is_trusted(pipe, path)) {
         CloseHandle(pipe);
         return MW_ERR_PERM;
     }

@@ -355,10 +355,12 @@ Related: [firewall and kill switch](FIREWALL.md) · [DNS](DNS.md) ·
   allowlisted (`users.conf`). Reconnect, service-stop, timezone, DNS and geo
   commands require an enabled Administrators token, so an allowlisted
   medium-integrity user cannot configure or execute privileged daemon
-  operations. Clients verify the pipe server token is LocalSystem (or same
-  process in unit tests) before trusting replies. The pipe DACL still limits
-  local access to SYSTEM/Administrators/interactive users and rejects remote
-  clients.
+  operations. Clients verify the product's default pipe server token is
+  LocalSystem (or same process in unit tests) before trusting replies;
+  explicit custom diagnostic `--socket` paths (used by tests and advanced
+  callers, not by the shipped UI/service) retain same-user trust. The pipe
+  DACL still limits local access to SYSTEM/Administrators/interactive users
+  and rejects remote clients.
 - The daemon takes an exclusive lock on the product-wide fixed path
   `/run/<slug>/daemon.lock` before opening DNS, initializing firewall state,
   capturing or changing timezone state, applying rules, or binding the IPC
@@ -905,10 +907,12 @@ Related: [firewall and kill switch](FIREWALL.md) · [DNS](DNS.md) ·
   Interactive users can send read-only queries/panic, but state-changing
   commands require an allowlisted SID (`users.conf`), and reconnect,
   service-stop, timezone, DNS and geo commands additionally require an
-  elevated Administrators token. IPC clients verify the pipe server runs as
-  LocalSystem. This keeps allowlisted medium-integrity processes from
-  executing privileged daemon operations; it is not a boundary against
-  malware already running as the same elevated administrator.
+  elevated Administrators token. IPC clients verify the default product
+  pipe server runs as LocalSystem (explicit custom diagnostic `--socket`
+  paths used by tests/advanced callers retain same-user trust). This keeps
+  allowlisted medium-integrity processes from executing privileged daemon
+  operations; it is not a boundary against malware already running as the
+  same elevated administrator.
 - Security review pass (historical note): no forbidden functions
   (`gets`, `strcpy`, `strcat`, `sprintf`, `system`, `popen`) in `src/`;
   randomness is libsodium `randombytes_buf`; the libFuzzer harnesses ran clean

@@ -106,10 +106,41 @@ def serve_dot():
 
 
 threading.Thread(target=serve_dot, daemon=True).start()
+class LabHTTPSServer(http.server.ThreadingHTTPServer):
+    """Run the TLS handshake in the handler thread so one stalled client cannot
+    block the single accept loop for every later daemon check."""
+
+    allow_reuse_address = True
+    daemon_threads = True
+
+    def __init__(self, server_address, handler, ssl_ctx):
+        self.ssl_ctx = ssl_ctx
+        super().__init__(server_address, handler)
+
+    def handle_error(self, request, client_address):
+        pass
+
+    def process_request_thread(self, request, client_address):
+        try:
+            request.settimeout(5)
+            tls = self.ssl_ctx.wrap_socket(request, server_side=True)
+        except Exception:
+            try:
+                request.close()
+            except OSError:
+                pass
+            return
+        try:
+            super().process_request_thread(tls, client_address)
+        except Exception:
+            try:
+                tls.close()
+            except OSError:
+                pass
+
+
 ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
 ctx.load_cert_chain(os.path.join(WORK, 'cert.pem'),
                     os.path.join(WORK, 'key.pem'))
-srv = http.server.ThreadingHTTPServer(('0.0.0.0', 8443), Handler)
-srv.daemon_threads = True
-srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
+srv = LabHTTPSServer(('0.0.0.0', 8443), Handler, ctx)
 srv.serve_forever()

@@ -55,6 +55,7 @@
 #define MW_DNS_TCP_CLIENT_WAIT_MS 250
 #define MW_DNS_TCP_WRITE_WAIT_MS 500
 #define MW_DNS_BIND_RETRIES 16
+#define MW_DNS_UDP_MAX 4096u
 
 #ifndef _WIN32
 #define MW_DNS_ASYNC_MAX_JOBS 256u
@@ -68,7 +69,6 @@
 #define MW_DNS_ASYNC_RATE_GLOBAL_BURST 256u
 #define MW_DNS_ASYNC_RATE_GLOBAL_PER_SEC 64u
 #define MW_DNS_ASYNC_MAX_PER_SOURCE 32u
-#define MW_DNS_UDP_MAX 4096u
 
 static size_t refused_reply(const unsigned char *q, size_t qlen,
                             unsigned char *reply, size_t cap);

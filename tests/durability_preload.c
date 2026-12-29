@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/syscall.h>
 #include <sys/types.h>
 #include <time.h>
 #include <unistd.h>
@@ -42,6 +43,7 @@ static time_fn get_time(void)
     return u.fn;
 }
 
+#ifndef SYS_clock_gettime
 static clock_gettime_fn get_clock_gettime(void)
 {
     union {
@@ -52,6 +54,7 @@ static clock_gettime_fn get_clock_gettime(void)
     u.sym = dlsym(RTLD_NEXT, "clock_gettime");
     return u.fn;
 }
+#endif
 
 static long long time_offset(void)
 {
@@ -136,15 +139,20 @@ time_t time(time_t *out)
 
 int clock_gettime(clockid_t clk, struct timespec *ts)
 {
+#ifdef SYS_clock_gettime
+    if (syscall(SYS_clock_gettime, clk, ts) != 0)
+        return -1;
+#else
     clock_gettime_fn real = get_clock_gettime();
-    int rc;
 
     if (!real) {
         errno = ENOSYS;
         return -1;
     }
-    rc = real(clk, ts);
-    if (rc == 0 && clk == CLOCK_REALTIME)
+    if (real(clk, ts) != 0)
+        return -1;
+#endif
+    if (clk == CLOCK_REALTIME)
         ts->tv_sec += (time_t)time_offset();
-    return rc;
+    return 0;
 }

@@ -1,0 +1,2 @@
+# Chrome's documented Linux native-messaging host manifest path is /etc/opt.
+@MW_PRODUCT_SLUG@: dir-or-file-in-etc-opt

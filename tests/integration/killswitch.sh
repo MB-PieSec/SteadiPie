@@ -215,6 +215,15 @@ expect_file() { # file, pattern
     done
     return 1
 }
+expect_count() { # file, pattern, minimum count
+    local i n
+    for ((i = 0; i < 100; i++)); do
+        n=$(grep -c "$2" "$1" 2>/dev/null) || n=0
+        [ "$n" -ge "$3" ] && return 0
+        sleep 0.1
+    done
+    return 1
+}
 # Takes over $2 while $3 is the listen spec, so the port-53 rule can be tested.
 # Any extra arguments are passed through (e.g. --nm-conf for scenario I).
 start_takeover_daemon() { # expected IP, resolv.conf path, listen spec, [extra]
@@ -222,7 +231,8 @@ start_takeover_daemon() { # expected IP, resolv.conf path, listen spec, [extra]
     shift 3
     rm -f "$W/d.sock"
     "$D" --socket "$W/d.sock" --log "$W/events.log" \
-        --kill-switch --expect-ip "$ip" --pin 203.0.113.9:51820 \
+        --users "$W/users.conf" --nm-conf "$W/nm.conf" \
+        --kill-switch --expect-ip "$ip" \
         --dns-listen "$lis" --dns-upstream 10.9.0.2:53 \
         --dns-takeover --resolvconf "$rc" "$@" >>"$W/daemon.out" 2>&1 &
     DPID=$!
@@ -253,8 +263,9 @@ PY
 start_daemon() { # expected IP
     rm -f "$W/d.sock"
     "$D" --socket "$W/d.sock" --log "$W/events.log" \
+        --users "$W/users.conf" \
         --endpoint https://check.test:8443/ip --interval 1 \
-        --kill-switch --expect-ip "$1" --pin 203.0.113.9:51820 \
+        --kill-switch --expect-ip "$1" \
         --auto-resume 30 >>"$W/daemon.out" 2>&1 &
     DPID=$!
 }
@@ -262,7 +273,8 @@ start_daemon() { # expected IP
 start_dns_daemon() { # expected IP
     rm -f "$W/d.sock"
     "$D" --socket "$W/d.sock" --log "$W/events.log" \
-        --kill-switch --expect-ip "$1" --pin 203.0.113.9:51820 \
+        --users "$W/users.conf" \
+        --kill-switch --expect-ip "$1" \
         --dns-listen 127.0.0.1:15353 --dns-upstream 10.9.0.2:53 \
         >>"$W/daemon.out" 2>&1 &
     DPID=$!
@@ -324,6 +336,10 @@ if [ -e /run/systemd/resolve/resolv.conf ]; then
     mount --bind "$W/empty.conf" /run/systemd/resolve/resolv.conf || exit 1
 fi
 
+# Use a private allow-list file so a host installation's /etc/<slug>/users.conf
+# cannot make this namespace daemon refuse to start.
+: > "$W/users.conf"
+chmod 0600 "$W/users.conf"
 TABLE=$("$C" fw dry-run | sed -n 's/^table inet \([^ ]*\) { }$/\1/p' | head -n 1)
 if [ -z "$TABLE" ]; then
     echo "cannot read the table name from 'fw dry-run'" >&2
@@ -334,7 +350,7 @@ ip link set lo up
 echo "== A: boot with no network"
 start_daemon 203.0.113.55
 chk "blocks before any check succeeded" "expect_fw 100"
-chk "state stays init" "state_is init"
+chk "state is blocked-no-connection" "expect_state blocked-no-connection 100"
 chk "the startup failure is logged" "expect_log 'ip check failed'"
 
 ip link add veth0 type veth peer name veth1 || exit 1
@@ -348,14 +364,14 @@ for _ in $(seq 1 50); do
 done
 ip link set veth1 netns "$PEER" || exit 1
 chk "arms once the network returns" "expect_state armed-ok 150"
-chk "rules removed after arming" "! fw_on"
+chk "armed baseline ruleset is installed" fw_on
 stop_daemon
 
 echo "== B: mismatch, leak check, auto-resume"
 set_answer 198.51.100.7
 start_daemon 198.51.100.7
 chk "arms with the matching address" "expect_state armed-ok 100"
-chk "no rules while armed" "! fw_on"
+chk "armed baseline ruleset exists" fw_on
 set_answer 203.0.113.55
 chk "a changed address blocks" "expect_fw 100"
 chk "unmarked DNS is dropped" dns_dropped
@@ -365,7 +381,7 @@ chk "unmarked HTTPS is dropped" \
         >/dev/null 2>&1"
 set_answer 198.51.100.7
 chk "the marked check auto-resumes" "expect_state armed-ok 150"
-chk "rules cleared after resume" "! fw_on"
+chk "armed baseline returns after resume" fw_on
 stop_daemon
 
 echo "== C: rules survive a crash; a restart reconciles them"
@@ -375,8 +391,8 @@ chk "mismatch blocks" "expect_fw 100"
 stop_daemon
 chk "rules are still there after the daemon exits" fw_on
 start_daemon 203.0.113.55
-chk "restart arms and clears the stale table" \
-    "expect_state armed-ok 100 && ! fw_on"
+chk "restart arms and installs the armed baseline" \
+    "expect_state armed-ok 100 && fw_on"
 stop_daemon
 
 echo "== D: READY is sent only after the ruleset exists"
@@ -386,8 +402,8 @@ python3 "$W/notify_probe.py" "$W/notify.sock" "$W" "$TABLE" & LIS=$!
 for _ in $(seq 1 50); do [ -S "$W/notify.sock" ] && break; sleep 0.1; done
 rm -f "$W/d.sock"
 NOTIFY_SOCKET="$W/notify.sock" "$D" --socket "$W/d.sock" \
-    --log "$W/events.log" --endpoint https://check.test:8443/ip --interval 1 \
-    --kill-switch --expect-ip 198.51.100.7 --pin 203.0.113.9:51820 \
+    --log "$W/events.log" --users "$W/users.conf" --endpoint https://check.test:8443/ip --interval 1 \
+    --kill-switch --expect-ip 198.51.100.7 \
     --auto-resume 30 >>"$W/daemon.out" 2>&1 &
 DPID=$!
 chk "READY=1 is received" expect_ready
@@ -409,7 +425,7 @@ else
     set_answer 203.0.113.55
     chk "resolves through the upstream list while blocked" \
         "expect_state armed-ok 150"
-    chk "rules cleared" "! fw_on"
+    chk "armed baseline ruleset exists" fw_on
     stop_daemon
 fi
 
@@ -425,6 +441,13 @@ chk "direct DoT TCP 853 is dropped" \
 stop_daemon
 
 echo "== G: resolv.conf takeover on port 53"
+# NetworkManager is not running in this private network namespace; stub its
+# CLI so the drop-in path is exercised without host D-Bus (scenario I replaces
+# this stub with a logging one).
+mkdir -p "$W/bin"
+printf '#!/bin/sh\nexit 8\n' > "$W/bin/nmcli"
+chmod +x "$W/bin/nmcli"
+export PATH="$W/bin:$PATH"
 printf 'nameserver 192.0.2.53\nsearch takeover.test\n' > "$W/rc.conf"
 cp "$W/rc.conf" "$W/rc.orig"
 rm -f "$W"/rc.conf.*-backup
@@ -480,7 +503,7 @@ chk "the default-route link is pointed at the forwarder" \
 # A route flap must set it again: DHCP or NetworkManager replaces link DNS.
 ip route replace default via 10.9.0.2 dev veth0 metric 50 || exit 1
 chk "an existing link is set again after a route change" \
-    "expect_file '$W/resolved.calls' '^dns veth0 127.0.0.1$' && [ \$(grep -c '^dns veth0 127.0.0.1$' '$W/resolved.calls') -ge 2 ]"
+    "expect_count '$W/resolved.calls' '^dns veth0 127.0.0.1$' 2"
 # A new default route on another link must be picked up while running.
 ip link add veth2 type veth peer name veth3 || exit 1
 ip addr add 10.10.0.1/24 dev veth2
@@ -559,7 +582,8 @@ echo "== K: DNS-over-HTTPS upstream"
 export SSL_CERT_FILE="$W/bundle.pem"
 rm -f "$W/d.sock"
 "$D" --socket "$W/d.sock" --log "$W/events.log" \
-    --kill-switch --expect-ip 198.51.100.7 --pin 203.0.113.9:51820 \
+        --users "$W/users.conf" \
+    --kill-switch --expect-ip 198.51.100.7 \
     --dns-listen 127.0.0.1:15353 \
     --dns-doh https://10.9.0.2:8443/dns-query \
     >>"$W/daemon.out" 2>&1 &
@@ -575,7 +599,8 @@ echo "== L: DNS-over-TLS upstream"
 export SSL_CERT_FILE="$W/bundle.pem"
 rm -f "$W/d.sock"
 "$D" --socket "$W/d.sock" --log "$W/events.log" \
-    --kill-switch --expect-ip 198.51.100.7 --pin 203.0.113.9:51820 \
+        --users "$W/users.conf" \
+    --kill-switch --expect-ip 198.51.100.7 \
     --dns-listen 127.0.0.1:15353 --dns-dot check.test:853 \
     >>"$W/daemon.out" 2>&1 &
 DPID=$!

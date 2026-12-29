@@ -203,7 +203,7 @@ Defined by `TestPhase.md` (process authority for this phase). Reports go to `bug
 | E5   | Release-build checks                                                    | confirmed   |
 | F1   | Documentation sync                                                      | confirmed   |
 | F2   | Changelog and version                                                   | confirmed   |
-| F3   | Final regression                                                        | pending     |
+| F3   | Final regression                                                        | confirmed   |
 
 ## Fix-phase review queue
 

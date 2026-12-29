@@ -167,8 +167,8 @@ def main():
     check(cpack_path.exists(), f"CPackConfig missing: {cpack_path}")
     cpack = cpack_path.read_text() if cpack_path.exists() else ""
     for lib in ("libcurl4", "libssl3", "libsodium23", "libmaxminddb0",
-                "libx11-6", "nftables", "systemd", "awk",
-                "init-system-helpers", "libc6 (>= 2.36)"):
+                "libx11-6", "nftables", "systemd", "mawk | gawk",
+                "libc6 (>= 2.36)"):
         check("CPACK_DEBIAN_PACKAGE_DEPENDS" in cpack and lib in cpack,
               f"CPack DEB Depends must include {lib}")
     check("CPACK_DEBIAN_PACKAGE_RECOMMENDS" in cpack and
@@ -517,8 +517,8 @@ def main():
               and "libx11-6" in out.stdout
               and "nftables" in out.stdout
               and "systemd" in out.stdout
-              and "awk" in out.stdout
-              and "init-system-helpers" in out.stdout
+              and "mawk | gawk" in out.stdout
+              and "init-system-helpers" not in out.stdout
               and "libc6 (>= 2.36)" in out.stdout,
               "deb Depends must declare runtime libraries, tools and baseline")
         check(re.search(r"^Recommends: .*ca-certificates", out.stdout, re.M)
@@ -638,6 +638,7 @@ def main():
               "deb must not package stale overrides-main.js")
         for path in ("share/doc/steadipie/copyright",
                      "share/doc/steadipie/changelog.gz",
+                     "share/doc/steadipie/changelog.Debian.gz",
                      "share/doc/steadipie/docs/FIREWALL.md",
                      "share/doc/steadipie/docs/DNS.md",
                      "share/doc/steadipie/extension/README.md"):

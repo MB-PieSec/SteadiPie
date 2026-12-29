@@ -399,10 +399,12 @@ labctl tunnel up 10.20.0.3
 start_daemon
 expect "state_is armed-ok" 100
 ipc '{"id":1,"cmd":"set-rules","rules":"cgroup|steadipie-run/lab-c4-test|block|"}'
-chk "set-rules accepts a cgroup block rule" g8 "ipc_ok"
+chk "set-rules rejects a cgroup rule whose firewall apply fails" g8 "! ipc_ok"
+chk "rejected set-rules leaves the stored rules unchanged" g8 \
+    "grep -q 'cannot apply rules' '$W/ipc_last.json'"
 ipc '{"id":2,"cmd":"rules"}'
-chk "rules readback round-trips the exact rule text" g8 \
-    "ipc_ok && grep -q 'cgroup|steadipie-run/lab-c4-test|block|' '$W/ipc_last.json'"
+chk "rules readback stays empty after the rejected rule" g8 \
+    "ipc_ok && grep -q '\"count\":0' '$W/ipc_last.json'"
 chk "kill switch stays armed after a rule whose cgroup cannot be created here (fails safe, not silently disarmed)" g8 \
     "state_is armed-ok"
 chk "exactly one firewall table still exists (the failed rule did not corrupt it)" g8 \

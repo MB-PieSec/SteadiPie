@@ -169,7 +169,7 @@ static inline void mw_test_sandbox_enter(int argc, char **argv)
 
         mw_test_sandbox_mkdir("/run/mw-test-empty-etc", 0755);
         if (lstat(etc_slug, &etcst) == 0 &&
-            mount("/run/mw-test-empty-etc", etc_slug, NULL, MS_BIND,
+            mount("/run/mw-test-empty-etc", etc_slug, "none", MS_BIND,
                   NULL) != 0)
             mw_test_sandbox_fail("hide /etc product dir");
     }

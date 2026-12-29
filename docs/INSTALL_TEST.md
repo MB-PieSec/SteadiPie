@@ -43,12 +43,12 @@ dpkg-deb -c build-pkg/steadipie_*.deb | sed -n '1,120p'
 Release `.deb` builds use the Debian 12 glibc 2.36 baseline (not the host's
 newer glibc); the workflow builds inside a `debian:12` container and CI checks
 the version floor. Check that `Depends:` includes the linked libraries plus
-`nftables`, `systemd`, `init-system-helpers`, `awk`, and `libc6 (>= 2.36)`,
+`nftables`, `systemd`, `mawk | gawk`, and `libc6 (>= 2.36)`,
 `Recommends:` includes `ca-certificates`/`logrotate`/`pkexec`, control archive
 scripts `postinst`/`prerm`/`postrm` are executable, and `conffiles` lists
 `/etc/steadipie/users.conf.example`, `/etc/logrotate.d/steadipie`, and the
 Chrome/Chromium native manifests. The package also installs Debian-required
-`copyright`, compressed `changelog.gz`, and the full documentation tree under
+`copyright`, compressed `changelog.gz`/`changelog.Debian.gz`, and the full documentation tree under
 `/usr/share/doc/steadipie/`. Maintainer scripts use `deb-systemd-helper` /
 `deb-systemd-invoke` (honoring `policy-rc.d` and skipping dynamic host actions
 under a non-root `DPKG_ROOT`), record a cleanup-pending marker when DNS/firewall/

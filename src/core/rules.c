@@ -257,7 +257,7 @@ static mw_err parse_text(mw_rule_set *out, const char *text, size_t len,
 
     if (!out || (!text && len > 0))
         return MW_ERR_INVALID;
-    parsed.count = 0;
+    memset(&parsed, 0, sizeof parsed);
 
     while (pos < len) {
         const char *line = text + pos;
