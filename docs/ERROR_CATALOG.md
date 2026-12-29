@@ -63,6 +63,7 @@ Every literal `reply_error()` message in `src/daemon/main.c` is mapped here. `sr
 | `cannot arm kill switch` | The kill switch could not be armed. | Check the event log and firewall permissions, then retry. |
 | `cannot change geo source` | The location source could not be changed. | Check the online URL or offline database path and retry. |
 | `cannot create history` | The history file could not be created. | Check the daemon's data directory permissions and the event log. |
+| `cannot unlock history` | The saved history key could not unlock the history file. | Unlock with your passphrase to save a new key, or check the daemon log. |
 | `cannot disable kill switch` | The kill switch could not be disabled safely. | Check the event log; disarm locally with `steadipiectl disarm` if needed. |
 | `cannot forget site` | The daemon could not remove that remembered site. | Unlock the history, check the event log, then retry. |
 | `cannot format apps` | The daemon could not format the stored list. | Check the saved file and the event log for corrupt data. |
@@ -151,3 +152,4 @@ Every literal `reply_error()` message in `src/daemon/main.c` is mapped here. `sr
 | `too many allowed sites` | The allow-once list is full. | Choose Remember or Block for this site, or restart the daemon. |
 | `unsafe periods reply too large` | The unsafe-periods reply was too large. | Update app and daemon to matching versions. |
 | `wrong passphrase` | The history passphrase is wrong. | Re-enter the passphrase and try again. |
+| `cannot unlock history` | The saved history key could not unlock the history file. | Unlock with your passphrase to save a new key, or check the daemon log. |

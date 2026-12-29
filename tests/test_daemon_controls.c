@@ -245,6 +245,14 @@ static int status(const char *socket_path, mw_json_obj *reply)
                      reply);
 }
 
+static void unlink_history_key(const char *history_path)
+{
+    char key_path[600];
+
+    if (snprintf(key_path, sizeof key_path, "%s.key", history_path) > 0)
+        (void)unlink(key_path);
+}
+
 static int wait_ks_state(const char *socket_path, const char *want)
 {
     int i;
@@ -658,6 +666,7 @@ int main(int argc, char **argv)
         MW_CHECK(rmdir(run_dir) == 0);
         for (i = 0; i < 8; i++)
             (void)unlink(rt_paths[i]);
+        unlink_history_key(rt_hist);
     }
 
     /* Upgrade/migration and restrictive-umask checks for the runtime dir and
@@ -764,6 +773,7 @@ int main(int argc, char **argv)
         (void)unlink(mig_rules);
         (void)unlink(mig_apps);
         (void)unlink(mig_hist);
+        unlink_history_key(mig_hist);
         (void)unlink(mig_cfg);
     }
 
@@ -885,6 +895,7 @@ int main(int argc, char **argv)
         (void)unlink(def_rules);
         (void)unlink(def_apps);
         (void)unlink(def_hist);
+        unlink_history_key(def_hist);
         (void)unlink(def_cfg);
     }
 
@@ -1351,27 +1362,20 @@ int main(int argc, char **argv)
     {
         uint64_t value;
         struct stat st;
+        char key_path[300];
         /* The two passphrases below are "test passphrase" and a
          * one-letter-different variant, hex-encoded. */
 
-        MW_CHECK(history_status(socket_path, &reply) == 1);
-        MW_CHECK(mw_json_uint(&reply, "locked", &value) && value == 1);
-        MW_CHECK(mw_json_uint(&reply, "exists", &value) && value == 0);
-
-        /* Nothing to unlock before the file exists. */
-        MW_CHECK(send_json(socket_path,
-                           "{\"id\":14,\"cmd\":\"unlock-history\","
-                           "\"passphrase_hex\":\"746573742070617373706872617365\"}",
-                           14, &reply) == -1);
-
-        MW_CHECK(send_json(socket_path,
-                           "{\"id\":15,\"cmd\":\"create-history\","
-                           "\"passphrase_hex\":\"746573742070617373706872617365\"}",
-                           15, &reply) == 1);
+        MW_CHECK(snprintf(key_path, sizeof key_path, "%s.key",
+                          history_path) > 0);
+        /* Fresh startup auto-creates history and the private auto-unlock key. */
         MW_CHECK(history_status(socket_path, &reply) == 1);
         MW_CHECK(mw_json_uint(&reply, "locked", &value) && value == 0);
         MW_CHECK(mw_json_uint(&reply, "exists", &value) && value == 1);
+        MW_CHECK(mw_json_uint(&reply, "has_key", &value) && value == 1);
         MW_CHECK(stat(history_path, &st) == 0 &&
+                 (st.st_mode & 0777) == 0600);
+        MW_CHECK(stat(key_path, &st) == 0 &&
                  (st.st_mode & 0777) == 0600);
 
         /* Creating a second time is refused; the file stays as it is. */
@@ -1428,9 +1432,10 @@ int main(int argc, char **argv)
                            "{\"id\":14,\"cmd\":\"unlock-history\"}",
                            14, &reply) == -1);
 
+        /* The failed attempts did not overwrite the saved key. */
         MW_CHECK(send_json(socket_path,
                            "{\"id\":14,\"cmd\":\"unlock-history\","
-                           "\"passphrase_hex\":\"746573742070617373706872617365\"}",
+                           "\"use_key\":1}",
                            14, &reply) == 1);
         MW_CHECK(history_status(socket_path, &reply) == 1);
         MW_CHECK(mw_json_uint(&reply, "locked", &value) && value == 0);
@@ -2533,12 +2538,18 @@ int main(int argc, char **argv)
         MW_CHECK(WIFEXITED(status_code) && WEXITSTATUS(status_code) == 0);
 
         /* Seed one record, so the site list and Forget see a real store and
-         * not only the empty case. */
+         * not only the empty case. Start from a legacy passphrase-only file
+         * (no key file) so the manual unlock also saves the auto-unlock key. */
         {
             mw_history store;
+            char key_path[300];
 
+            MW_CHECK(snprintf(key_path, sizeof key_path, "%s.key",
+                              history_path) > 0);
+            (void)unlink(history_path);
+            (void)unlink(key_path);
             MW_CHECK(mw_history_open(&store, history_path) == MW_OK);
-            MW_CHECK(mw_history_unlock(&store, "test passphrase") == MW_OK);
+            MW_CHECK(mw_history_create(&store, "test passphrase") == MW_OK);
             MW_CHECK(mw_history_put(&store, "bank.example",
                                     "203.0.113.7") == MW_OK);
             MW_CHECK(mw_history_save(&store) == MW_OK);
@@ -2700,10 +2711,8 @@ int main(int argc, char **argv)
         for (i = 0; i < 500 && access(socket_path, F_OK) != 0; i++)
             wait_ms(10);
         MW_CHECK(i < 500);
-        MW_CHECK(send_json(socket_path,
-                           "{\"id\":14,\"cmd\":\"unlock-history\","
-                           "\"passphrase_hex\":\"746573742070617373706872617365\"}",
-                           14, &reply) == 1);
+        MW_CHECK(history_status(socket_path, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "locked", &value) && value == 0);
         MW_CHECK(send_json(socket_path,
                            "{\"id\":18,\"cmd\":\"history-sites\","
                            "\"offset\":0}", 18, &reply) == 1);
@@ -3660,6 +3669,7 @@ int main(int argc, char **argv)
      * in sync, and history create/forget/wipe reply ok with a warning log. */
     {
         char dur_log[256], dur_err[256], logbuf[16384], filebuf[2048];
+        char dur_key[512];
         mw_history seed;
         uint64_t value;
         const char *stored;
@@ -3667,11 +3677,13 @@ int main(int argc, char **argv)
 
         MW_CHECK(snprintf(dur_log, sizeof dur_log, "%s/dur.log", dir) > 0);
         MW_CHECK(snprintf(dur_err, sizeof dur_err, "%s/dur.err", dir) > 0);
+        MW_CHECK(snprintf(dur_key, sizeof dur_key, "%s.key", history_path) > 0);
         (void)unlink(profiles_path);
         (void)unlink(rules_path);
         (void)unlink(apps_path);
         (void)unlink(config_path);
         (void)unlink(history_path);
+        (void)unlink(dur_key);
         (void)unlink(socket_path);
         (void)unlink(dur_log);
         (void)unlink(dur_err);
@@ -3798,8 +3810,10 @@ int main(int argc, char **argv)
         MW_CHECK(mw_history_count(&seed) == 0);
         MW_CHECK(mw_history_lock(&seed) == MW_OK);
 
-        /* create-history also commits on post-rename directory-fsync failure. */
+        /* Startup auto-create also commits on post-rename directory-fsync
+         * failure (key file + empty history). */
         (void)unlink(history_path);
+        (void)unlink(dur_key);
         (void)unlink(socket_path);
         (void)unlink(dur_log);
         (void)unlink(dur_err);
@@ -3809,11 +3823,6 @@ int main(int argc, char **argv)
         MW_CHECK(pid > 0);
         if (pid > 0) {
             MW_CHECK(wait_listen(socket_path));
-            MW_CHECK(send_json(socket_path,
-                               "{\"id\":15,\"cmd\":\"create-history\","
-                               "\"passphrase_hex\":"
-                               "\"746573742070617373706872617365\"}",
-                               15, &reply) == 1);
             MW_CHECK(history_status(socket_path, &reply) == 1);
             MW_CHECK(mw_json_uint(&reply, "locked", &value) && value == 0);
             MW_CHECK(mw_json_uint(&reply, "exists", &value) && value == 1);
@@ -3827,14 +3836,17 @@ int main(int argc, char **argv)
             MW_CHECK(count_substr(logbuf,
                      "site history: saved, but durability not confirmed") >= 1);
         MW_CHECK(access(history_path, F_OK) == 0);
+        MW_CHECK(access(dur_key, F_OK) == 0);
         MW_CHECK(mw_history_open(&seed, history_path) == MW_OK);
-        MW_CHECK(mw_history_unlock(&seed, "test passphrase") == MW_OK);
+        MW_CHECK(mw_history_auto_unlock(&seed) == MW_OK);
         MW_CHECK(mw_history_count(&seed) == 0);
         MW_CHECK(mw_history_lock(&seed) == MW_OK);
 
         (void)unlink(socket_path);
         (void)unlink(dur_log);
         (void)unlink(dur_err);
+        (void)unlink(history_path);
+        (void)unlink(dur_key);
     }
 
     /* Batch H: CLI flags override persisted kill-switch config (BUG-030);
@@ -4236,7 +4248,7 @@ int main(int argc, char **argv)
      * with a permissive umask (002), independent of any socket-group egid. */
     {
         char p_sock[512], p_log[512], p_prof[512], p_rules[512], p_apps[512];
-        char p_hist[512], p_cfg[512];
+        char p_hist[512], p_hist_key[520], p_cfg[512];
         struct stat st;
         pid_t ppid;
 
@@ -4250,6 +4262,8 @@ int main(int argc, char **argv)
                           dir) > 0);
         MW_CHECK(snprintf(p_hist, sizeof p_hist, "%s/priv-history.bin",
                           dir) > 0);
+        MW_CHECK(snprintf(p_hist_key, sizeof p_hist_key, "%s.key",
+                          p_hist) > 0);
         MW_CHECK(snprintf(p_cfg, sizeof p_cfg, "%s/priv-settings.conf",
                           dir) > 0);
         ppid = start_daemon_extra(p_sock, p_log, p_prof, p_rules, p_apps,
@@ -4273,10 +4287,6 @@ int main(int argc, char **argv)
                                "{\"id\":30,\"cmd\":\"set-apps\","
                                "\"apps\":\"browser|/bin/true||p1|0\\n\"}",
                                30, &reply) == 1);
-            MW_CHECK(send_json(p_sock,
-                               "{\"id\":15,\"cmd\":\"create-history\","
-                               "\"passphrase_hex\":\"746573742070617373706872617365\"}",
-                               15, &reply) == 1);
             MW_CHECK(stat(p_log, &st) == 0 && S_ISREG(st.st_mode) &&
                      (st.st_mode & 0777) == 0600);
             MW_CHECK(stat(p_cfg, &st) == 0 && S_ISREG(st.st_mode) &&
@@ -4289,6 +4299,8 @@ int main(int argc, char **argv)
                      (st.st_mode & 0777) == 0600);
             MW_CHECK(stat(p_hist, &st) == 0 && S_ISREG(st.st_mode) &&
                      (st.st_mode & 0777) == 0600);
+            MW_CHECK(stat(p_hist_key, &st) == 0 && S_ISREG(st.st_mode) &&
+                     (st.st_mode & 0777) == 0600);
             (void)kill(ppid, SIGTERM);
             MW_CHECK(waitpid(ppid, &status_code, 0) == ppid);
             MW_CHECK(WIFEXITED(status_code) && WEXITSTATUS(status_code) == 0);
@@ -4299,6 +4311,7 @@ int main(int argc, char **argv)
         (void)unlink(p_rules);
         (void)unlink(p_apps);
         (void)unlink(p_hist);
+        (void)unlink(p_hist_key);
         (void)unlink(p_cfg);
     }
 
@@ -4833,6 +4846,7 @@ cleanup_outer:
     (void)unlink(rules_path);
     (void)unlink(apps_path);
     (void)unlink(history_path);
+    unlink_history_key(history_path);
     (void)unlink(config_path);
     MW_CHECK(rmdir(dir) == 0);
     return mw_test_failures ? 1 : 0;

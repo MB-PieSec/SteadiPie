@@ -467,18 +467,26 @@ Related: [firewall and kill switch](FIREWALL.md) · [DNS](DNS.md) ·
   `pkexec --disable-internal-agent /usr/bin/systemctl start steadipie.service`
   with a fixed argv; the UI remains unprivileged and no shell is involved.
 - The site history file is one XChaCha20-Poly1305 secretstream
-  message. Its key comes from the user's passphrase with Argon2id; the salt and
-  cost parameters are stored in the file, the passphrase never is. A stolen
-  copy of the file is useless without the passphrase, and only hostnames and
-  the IP they were seen with are stored, never paths or queries. While locked
-  no key material exists in the daemon and the resolver enforces no site
-  policy. What this does not cover: the passphrase travels hex-encoded over the
-  local IPC socket (the daemon authenticates the peer uid against
+  message. Its key comes from a passphrase with Argon2id; the salt and
+  cost parameters are stored in the file. The passphrase is kept in a private
+  key file next to it (`history.bin.key`, mode 0600 root-owned on Linux and a
+  private ACL on Windows), so the daemon auto-unlocks history at startup; new
+  installs generate a random key and create an empty history automatically.
+  A manual passphrase unlock/create also saves the passphrase there. A stolen
+  copy of the history file alone is useless without that key file, and only
+  hostnames and the IP they were seen with are stored, never paths or queries.
+  What this does not cover: someone who copies both files, has root, or can
+  read the daemon's memory/key file can decrypt it; locking site checks is a
+  temporary in-memory lock that lasts until the daemon next starts. While
+  locked no key material exists in the daemon and the resolver enforces no
+  site policy. Legacy passphrase-only files stay locked until unlocked once
+  (which saves a key). The passphrase travels hex-encoded over the local IPC
+  socket (the daemon authenticates the peer uid against
   `/etc/<slug>/users.conf` / `--users` at accept, before reading or parsing;
-  runtime dir 0755 and socket mode 0666 make the allow-list the sole gate; per-uid pending slots and connection rate are capped) and the daemon holds
-  the derived key in memory until it locks, so a privileged attacker on the
-  host, or one who can read the daemon's memory, is outside its protection. A
-  forgotten passphrase means the history cannot be recovered.
+  runtime dir 0755 and socket mode 0666 make the allow-list the sole gate; per-uid
+  pending slots and connection rate are capped); after unlock the passphrase
+  is in the private key file rather than the daemon's memory. Deleting the key
+  file makes an auto-generated history unrecoverable.
 
 - Site checks run in the daemon's resolver, not in the browser: every
   forwarded query is reduced to its registrable domain (Public Suffix List) and, while the history is unlocked,
@@ -767,9 +775,11 @@ Related: [firewall and kill switch](FIREWALL.md) · [DNS](DNS.md) ·
   profiles/rules/apps/appearance IPC (validated and persisted atomically in
   the private data dir, with resolver rules synced to the forwarder),
   event log/export and unsafe-period tracking, encrypted site history with
-  mismatch/action IPC and resolver history checks (locked until
-  unlocked/created, passphrases hex-only and wiped, hostnames only; new
-  records come only from authenticated browser site-visit IPC), browser
+  mismatch/action IPC and resolver history checks (auto-unlocked from the
+  private `history.bin.key` file, created on first start; manual passphrase
+  unlock/create also saves that key; passphrases hex-only and wiped from
+  memory, hostnames only; new records come only from authenticated browser
+  site-visit IPC), browser
   context/status, geo/reputation, leak self-test and Windows diagnostics are
   all implemented. Windows executable-path rules map to WFP app-id filters
   and clear/replace the app key range in the same WFP transaction, with live

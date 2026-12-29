@@ -91,6 +91,9 @@ static const msg_fix message_fixes[] = {
     { "cannot create history",
       "The history file could not be created.",
       "Check the daemon's data directory permissions and the event log." },
+    { "cannot unlock history",
+      "The saved history key could not unlock the history file.",
+      "Unlock with your passphrase to save a new key, or check the daemon log." },
     { "cannot save",
       "The daemon could not save the change.",
       "Check disk space, file permissions and the event log, then retry." },
@@ -2576,15 +2579,17 @@ int read_history(const char *socket_path, history_state *history)
 {
     static const char request[] = "{\"" MW_IPC_F_ID "\":13,\"" MW_IPC_F_CMD "\":\"" MW_IPC_CMD_HISTORY_STATUS "\"}";
     mw_json_obj reply;
-    uint64_t locked, exists, count;
+    uint64_t locked, exists, count, has_key = 0;
 
     if (call_daemon(socket_path, request, 13, &reply) != 1 ||
         !mw_json_uint(&reply, MW_IPC_F_LOCKED, &locked) ||
         !mw_json_uint(&reply, MW_IPC_F_EXISTS, &exists) ||
         !mw_json_uint(&reply, MW_IPC_F_COUNT, &count))
         return 0;
+    (void)mw_json_uint(&reply, MW_IPC_F_HAS_KEY, &has_key);
     history->locked = locked != 0;
     history->exists = exists != 0;
+    history->has_key = has_key != 0;
     history->count = (size_t)count;
     return 1;
 }
@@ -2666,6 +2671,15 @@ int history_unlock(const char *socket_path, const char *passphrase)
 {
     return history_call(socket_path, MW_IPC_CMD_UNLOCK_HISTORY, passphrase,
                         14);
+}
+
+int history_unlock_key(const char *socket_path)
+{
+    static const char request[] = "{\"" MW_IPC_F_ID "\":14,\"" MW_IPC_F_CMD "\":\"" MW_IPC_CMD_UNLOCK_HISTORY "\",\"" MW_IPC_F_USE_KEY "\":1}";
+    mw_json_obj reply;
+
+    return call_daemon_timeout(socket_path, request, 14,
+                               MW_UI_HISTORY_TIMEOUT_MS, &reply);
 }
 
 int history_create(const char *socket_path, const char *passphrase)

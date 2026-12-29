@@ -94,6 +94,20 @@ int main(void)
     CHECK(d.history.notice_tone == CUI_TONE_DANGER);
     CHECK(d.history.passphrase[0] == '\0');
 
+    /* With a saved auto-unlock key, Unlock works without a typed passphrase. */
+    d.history.ok = 1;
+    d.history.checked = 1;
+    d.history.locked = 1;
+    d.history.exists = 1;
+    d.history.has_key = 1;
+    d.history.notice = NULL;
+    frames(ui, &d, 2);
+    click(ui, &d, text.history_unlock);
+    CHECK(d.history.notice == text.history_unavailable);
+    CHECK(d.history.notice_tone == CUI_TONE_DANGER);
+    d.history.has_key = 0;
+    d.history.notice = NULL;
+
     /* No file yet: Create is disabled under the minimum length. */
     d.history.exists = 0;
     d.history.notice = NULL;

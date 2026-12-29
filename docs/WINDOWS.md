@@ -521,9 +521,13 @@ Windows IPC also supports encrypted site history (`history-status`,
 `create-history`, `unlock-history`, `lock-history` with hex passphrases,
 `history-sites` paging, `forget-site`, `wipe-history`, `site-mismatches`,
 `site-action`, `site-visit` and `set-browser-mode`). The history file
-(`history.bin`) lives in the private ProgramData directory and starts locked
-at every daemon start; unlocking/create installs the site/domain resolver
-policy and history hook, while locking clears them. Site visits use the
+(`history.bin`) and its private key file (`history.bin.key`) live in the
+private ProgramData directory. Startup auto-unlocks existing history with the
+key or creates both; history stays locked only when the key is missing (legacy
+passphrase-only file) or invalid. Unlocking/creating installs the site/domain
+resolver policy and history hook, while locking clears them until the next
+daemon start; `unlock-history` also accepts `use_key:1` to unlock with the saved
+key. Site visits use the
 bundled PSL registrable domain, skip daemon endpoint/DoH/DoT hosts, support
 allow-once/remember/block mismatch actions (block appends a persisted site
 block rule), and reopen the unlocked resolver/history hooks on DNS swaps/IP

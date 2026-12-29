@@ -49,7 +49,7 @@ Installed layout on Windows:
 | Path | Contents |
 | --- | --- |
 | `%ProgramFiles%\SteadiPie\` | six binaries + runtime DLLs, `extension\chromium`, `extension\firefox`, docs/licenses, and `uninstall.ps1` |
-| `%ProgramData%\steadipie\` | service private state (`settings.conf`, optional `users.conf`, `history.bin`, logs, DNS journal) |
+| `%ProgramData%\steadipie\` | service private state (`settings.conf`, optional `users.conf`, `history.bin`, `history.bin.key`, logs, DNS journal) |
 | `%LOCALAPPDATA%\steadipie\` | per-user staged extension/native-host manifests and hardened browser profiles (`browsers\<profile>\<kind>`) |
 | Start Menu (`%ProgramData%\Microsoft\Windows\Start Menu\Programs`) | SteadiPie shortcut and Uninstall shortcut |
 | Registry `HKLM\...\Uninstall\steadipie` | Add/Remove Programs metadata |

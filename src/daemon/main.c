@@ -316,8 +316,9 @@ struct daemon {
      * through the launcher. Profiles referenced by name must exist. */
     mw_app_set apps;
     const char *apps_path;
-    /* Encrypted site memory (M7.1). Always starts locked; the passphrase never
-     * reaches the disk, only the key it derives, and only while unlocked. */
+    /* Encrypted site memory (M7.1/M7.5). The passphrase is saved in a
+     * root-only key file so startup auto-unlocks it; the derived key alone
+     * stays in memory while unlocked. */
     mw_history history;
     int store_warned; /* one warning per unlock when visits cannot be saved */
     /* Newest site mismatch (M7.3): the last site refused because it was seen
@@ -573,8 +574,8 @@ static void usage(void)
             "  --apps is the launchable app file (default /var/lib/%s/apps"
             ".conf);\n  the Apps screen writes it over IPC.\n"
             "  --history is the encrypted site history file (default\n"
-            "  /var/lib/%s/history.bin); it starts locked and site checks stay"
-            " off\n  until the UI unlocks it.\n"
+            "  /var/lib/%s/history.bin); a private key file (<path>.key) "
+            "auto-unlocks\n  it so site checks start on.\n"
             "  --config is the settings file (default /var/lib/%s/settings"
             ".conf); it is loaded at startup and rewritten on every settings"
             " save.\n"
@@ -3413,12 +3414,13 @@ too_large:
 
 static void reply_history(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
 {
-    char buf[192];
+    char buf[224];
     int n = snprintf(buf, sizeof buf,
                      "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK "\":1,\"" MW_IPC_F_LOCKED "\":%d,\"" MW_IPC_F_EXISTS "\":%d,"
-                     "\"" MW_IPC_F_COUNT "\":%zu}",
+                     "\"" MW_IPC_F_COUNT "\":%zu,\"" MW_IPC_F_HAS_KEY "\":%d}",
                      (unsigned long long)id, d->history.locked,
-                     d->history.exists, mw_history_count(&d->history));
+                     d->history.exists, mw_history_count(&d->history),
+                     mw_history_has_saved_key(&d->history) ? 1 : 0);
 
     if (n < 0 || (size_t)n >= sizeof buf) {
         reply_error(d, conn, id, "history reply too large");
@@ -4153,36 +4155,66 @@ static int decode_passphrase(const char *hex, char *out, size_t cap)
 }
 
 /* Unlock or create the encrypted site history (M7.1). The daemon keeps no
- * copy of the passphrase, only the key Argon2id derives from it, and only
- * while the store is unlocked. A failed attempt changes nothing. */
+ * copy of the passphrase in memory, only the key Argon2id derives from it,
+ * and only while the store is unlocked. A successful manual unlock/create
+ * also saves the passphrase in the private auto-unlock key file (M7.5); a
+ * `use_key:1` request unlocks with that saved key without a passphrase. A
+ * failed attempt changes nothing. */
 static void handle_history_pass(struct daemon *d, mw_ipc_conn *conn,
                                 const mw_json_obj *req, uint64_t id, int create)
 {
     char pass[MW_HISTORY_PASS_MAX + 1];
-    mw_err rc;
+    mw_err rc, key_rc = MW_OK;
+    uint64_t use_key = 0;
+    int keyed = !create &&
+                mw_json_uint(req, MW_IPC_F_USE_KEY, &use_key) && use_key;
 
-    if (!decode_passphrase(mw_json_str(req, MW_IPC_F_PASSPHRASE_HEX), pass,
-                           sizeof pass)) {
+    if (keyed) {
+        rc = mw_history_auto_unlock(&d->history);
+        if (!mw_err_committed(rc)) {
+            log_line(d, MW_LOG_WARN, "history: unlock with saved key failed: %s",
+                     mw_strerror(rc));
+            reply_error(d, conn, id, "cannot unlock history");
+            return;
+        }
+    } else {
+        if (!decode_passphrase(mw_json_str(req, MW_IPC_F_PASSPHRASE_HEX),
+                               pass, sizeof pass)) {
+            mw_memzero(pass, sizeof pass);
+            reply_error(d, conn, id, "bad passphrase encoding");
+            return;
+        }
+        rc = create ? mw_history_create(&d->history, pass)
+                    : mw_history_unlock(&d->history, pass);
+        if (mw_err_committed(rc))
+            key_rc = mw_history_save_key(&d->history, pass);
         mw_memzero(pass, sizeof pass);
-        reply_error(d, conn, id, "bad passphrase encoding");
-        return;
-    }
-    rc = create ? mw_history_create(&d->history, pass)
-                : mw_history_unlock(&d->history, pass);
-    mw_memzero(pass, sizeof pass);
-    if (!mw_err_committed(rc)) {
-        log_line(d, MW_LOG_WARN, "history: %s failed: %s",
-                 create ? "create" : "unlock", mw_strerror(rc));
-        reply_error(d, conn, id, create ? "cannot create history"
-                                        : "wrong passphrase");
-        return;
+        if (!mw_err_committed(rc)) {
+            log_line(d, MW_LOG_WARN, "history: %s failed: %s",
+                     create ? "create" : "unlock", mw_strerror(rc));
+            reply_error(d, conn, id, create ? "cannot create history"
+                                            : "wrong passphrase");
+            return;
+        }
+        if (mw_err_committed(key_rc)) {
+            if (key_rc == MW_ERR_DURABILITY)
+                log_durability_warning(d, "site history key", key_rc);
+            else
+                log_line(d, MW_LOG_INFO, "history: auto-unlock key saved");
+        } else {
+            log_line(d, MW_LOG_WARN,
+                     "history: cannot save auto-unlock key: %s",
+                     mw_strerror(key_rc));
+        }
     }
     log_durability_warning(d, "site history", rc);
     d->store_warned = 0;
     allow_clear(d); /* a new session starts with no one-off allowances */
     apply_rules(d); /* the resolver plane returns with the unlock */
     log_line(d, MW_LOG_INFO, "site history %s over ipc: %zu site(s)",
-             create ? "created" : "unlocked", mw_history_count(&d->history));
+             create ? "created" : keyed ? "unlocked with saved key"
+                                        : "unlocked",
+             mw_history_count(&d->history));
     reply_ok(d, conn, id);
 }
 
@@ -8964,9 +8996,25 @@ int main(int argc, char **argv)
         d.history.locked = 1;
         log_line(&d, MW_LOG_ERROR, "history: cannot use %s", history_path);
     } else {
-        log_line(&d, MW_LOG_INFO, "site history at %s: %s", history_path,
-                 d.history.exists ? "locked, site checks off"
-                                  : "no file yet; create one from the UI");
+        mw_err hrc = mw_history_auto_unlock(&d.history);
+
+        if (mw_err_committed(hrc)) {
+            if (hrc == MW_ERR_DURABILITY)
+                log_durability_warning(&d, "site history", hrc);
+            log_line(&d, MW_LOG_INFO,
+                     "site history at %s: auto-unlocked (%zu site(s))",
+                     history_path, mw_history_count(&d.history));
+        } else if (hrc == MW_ERR_NOTFOUND && d.history.exists) {
+            log_line(&d, MW_LOG_INFO,
+                     "site history at %s: locked, site checks off "
+                     "(no auto-unlock key; unlock once to save one)",
+                     history_path);
+        } else {
+            log_line(&d, MW_LOG_WARN,
+                     "site history at %s: locked, site checks off "
+                     "(auto-unlock failed: %s)",
+                     history_path, mw_strerror(hrc));
+        }
     }
     /* Timezone (M8.1/M8.2): first put back a zone a previous run left applied
      * (its shutdown revert failed or was turned off), then remember the zone

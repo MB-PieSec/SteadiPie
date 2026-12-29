@@ -85,12 +85,15 @@ static void history_result(cui_ctx *ui, dashboard_state *dashboard, int rc,
 typedef struct history_pass_ctx {
     char passphrase[MW_HISTORY_PASS_MAX + 1];
     int create;
+    int use_key;
 } history_pass_ctx;
 
 static int history_pass_worker(const char *socket_path, void *arg)
 {
     history_pass_ctx *ctx = arg;
 
+    if (ctx->use_key)
+        return history_unlock_key(socket_path);
     return ctx->create
                ? history_create(socket_path, ctx->passphrase)
                : history_unlock(socket_path, ctx->passphrase);
@@ -116,10 +119,12 @@ static void history_pass_done(cui_ctx *ui, dashboard_state *dashboard,
             history->sites_loaded = 0;
         }
     } else if (rc < 0) {
+        const char *fallback = create ? text.history_create_failed
+                               : ctx->use_key ? text.history_unavailable
+                                              : text.history_wrong_passphrase;
+
         history->notice = daemon_client_error_into(
-            history->error_notice, sizeof history->error_notice,
-            create ? text.history_create_failed
-                   : text.history_wrong_passphrase);
+            history->error_notice, sizeof history->error_notice, fallback);
         history->notice_tone = CUI_TONE_DANGER;
     } else {
         history->notice = text.history_unavailable;
@@ -215,6 +220,8 @@ static void history_submit(cui_ctx *ui, const char *socket_path,
     (void)snprintf(ctx.passphrase, sizeof ctx.passphrase, "%s",
                    history->passphrase);
     ctx.create = create;
+    if (!create && history->passphrase[0] == '\0')
+        ctx.use_key = 1;
     if (ui_action_submit(ui, dashboard, socket_path, history_pass_worker,
                          &ctx, sizeof ctx, history_pass_done))
         passphrase_wipe(history);
@@ -304,7 +311,9 @@ void draw_history(cui_ctx *ui, const char *socket_path,
                               .password = true,
                               .autofocus = true) &
                     CUI_SUBMITTED)
-                    submit = history->exists ? 1 : 2;
+                    submit = history->exists
+                                 ? ((len > 0 || history->has_key) ? 1 : 0)
+                                 : 2;
                 if (history->notice)
                     cui_alert(ui, history->notice,
                               .tone = history->notice_tone);
@@ -313,7 +322,8 @@ void draw_history(cui_ctx *ui, const char *socket_path,
                             .justify = CUI_JUSTIFY_END) {
                         if (cui_button(ui, text.history_unlock,
                                        .variant = CUI_BUTTON_PRIMARY,
-                                       .disabled = len == 0))
+                                       .disabled = len == 0 &&
+                                                   !history->has_key))
                             submit = 1;
                     }
                 } else {

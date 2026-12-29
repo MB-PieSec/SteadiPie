@@ -1,12 +1,22 @@
 /* Encrypted site memory (F6, task M7.1). See include/mw/history.h for the
  * file layout and the unlock model. */
+#ifndef _WIN32
+#define _POSIX_C_SOURCE 200809L
+#endif
+
 #include <mw/history.h>
 #include <mw/atomic_file.h>
 #include <mw/file_io.h>
 #include <mw/mem.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 #include <sodium.h>
 
@@ -15,6 +25,7 @@
 #define MW_HISTORY_SALT_LEN  16
 #define MW_HISTORY_HEAD_LEN  (MW_HISTORY_MAGIC_LEN + MW_HISTORY_SALT_LEN + 16)
 #define MW_HISTORY_STREAM_HEAD crypto_secretstream_xchacha20poly1305_HEADERBYTES
+#define MW_HISTORY_KEY_PATH_MAX (MW_HISTORY_PATH_MAX + 8)
 /* Bounds a file from a hostile disk: > MW_HISTORY_MAX records can never be
  * legitimate, and Argon2id must not be asked for absurd memory. */
 #define MW_HISTORY_FILE_MAX  (512u * 1024u)
@@ -102,6 +113,126 @@ static mw_err read_all(const char *path, unsigned char **out, size_t *out_len)
 static int history_sodium_ready(void)
 {
     return sodium_init() >= 0;
+}
+
+static int history_secret_ok(const char *secret, size_t len)
+{
+    size_t i;
+
+    if (!secret || len < MW_HISTORY_PASS_MIN || len >= MW_HISTORY_PASS_MAX)
+        return 0;
+    for (i = 0; i < len; i++) {
+        unsigned char ch = (unsigned char)secret[i];
+
+        if (ch < 0x20 || ch >= 0x7f)
+            return 0;
+    }
+    return 1;
+}
+
+static mw_err history_key_path(const char *path, char *out, size_t cap)
+{
+    int n;
+
+    if (!path || !out || cap == 0)
+        return MW_ERR_INVALID;
+    n = snprintf(out, cap, "%s.key", path);
+    if (n < 0 || (size_t)n >= cap)
+        return MW_ERR_RANGE;
+    return MW_OK;
+}
+
+#ifndef _WIN32
+/* The key file is part of the trust boundary: open it once with O_NOFOLLOW,
+ * then check and copy the same fd so a swapped path or symlink cannot redirect
+ * the read. The daemon runs as root (or the test user), so owner == euid and
+ * no group/world permission bits are required. */
+static mw_err history_read_key(const char *path,
+                               char out[MW_HISTORY_PASS_MAX])
+{
+    struct stat st;
+    char tmp[MW_HISTORY_PASS_MAX];
+    size_t used = 0;
+    size_t want;
+    int fd;
+    mw_err rc = MW_ERR_IO;
+
+    fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0)
+        return errno == ENOENT ? MW_ERR_NOTFOUND : MW_ERR_IO;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) ||
+        st.st_uid != geteuid() || (st.st_mode & 0077) != 0 ||
+        st.st_size <= 0 || st.st_size >= MW_HISTORY_PASS_MAX) {
+        rc = MW_ERR_INVALID;
+        goto out;
+    }
+    want = (size_t)st.st_size;
+    while (used < want) {
+        ssize_t n = read(fd, tmp + used, want - used);
+
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n <= 0) {
+            rc = MW_ERR_IO;
+            goto out;
+        }
+        used += (size_t)n;
+    }
+    {
+        char extra = 0;
+        ssize_t n;
+
+        do {
+            n = read(fd, &extra, 1);
+        } while (n < 0 && errno == EINTR);
+        if (n != 0) {
+            rc = n < 0 ? MW_ERR_IO : MW_ERR_INVALID;
+            goto out;
+        }
+    }
+    if (!history_secret_ok(tmp, used)) {
+        rc = MW_ERR_INVALID;
+        goto out;
+    }
+    memcpy(out, tmp, used);
+    out[used] = '\0';
+    rc = MW_OK;
+out:
+    mw_memzero(tmp, sizeof tmp);
+    (void)close(fd);
+    return rc;
+}
+#else
+static mw_err history_read_key(const char *path,
+                               char out[MW_HISTORY_PASS_MAX])
+{
+    unsigned char *buf = NULL;
+    size_t len = 0;
+    mw_err rc;
+
+    rc = mw_file_read_all(path, &buf, &len, MW_HISTORY_PASS_MAX - 1);
+    if (rc != MW_OK)
+        return rc;
+    if (!history_secret_ok((const char *)buf, len))
+        rc = MW_ERR_INVALID;
+    else {
+        memcpy(out, buf, len);
+        out[len] = '\0';
+        rc = MW_OK;
+    }
+    mw_memzero(buf, len);
+    free(buf);
+    return rc;
+}
+#endif
+
+static mw_err history_write_key(const char *path, const char *secret)
+{
+    size_t len = strlen(secret);
+
+    if (!history_secret_ok(secret, len))
+        return MW_ERR_INVALID;
+    return mw_atomic_write(path, secret, len);
 }
 
 static mw_err derive_key(const char *passphrase, const unsigned char *salt,
@@ -243,6 +374,78 @@ mw_err mw_history_create(mw_history *h, const char *passphrase)
         (void)mw_history_lock(h);
         return rc;
     }
+    return rc;
+}
+
+mw_err mw_history_save_key(mw_history *h, const char *passphrase)
+{
+    char keypath[MW_HISTORY_KEY_PATH_MAX];
+    mw_err rc;
+
+    if (!h || !passphrase || h->path[0] == '\0')
+        return MW_ERR_INVALID;
+    if (!history_secret_ok(passphrase, strlen(passphrase)))
+        return MW_ERR_INVALID;
+    rc = history_key_path(h->path, keypath, sizeof keypath);
+    if (rc != MW_OK)
+        return rc;
+    return history_write_key(keypath, passphrase);
+}
+
+int mw_history_has_saved_key(const mw_history *h)
+{
+    char keypath[MW_HISTORY_KEY_PATH_MAX];
+
+    if (!h || h->path[0] == '\0' ||
+        history_key_path(h->path, keypath, sizeof keypath) != MW_OK)
+        return 0;
+    return mw_file_exists(keypath);
+}
+
+mw_err mw_history_auto_unlock(mw_history *h)
+{
+    char keypath[MW_HISTORY_KEY_PATH_MAX];
+    char key[MW_HISTORY_PASS_MAX] = {0};
+    mw_err rc;
+
+    if (!h || h->path[0] == '\0' || h->locked != 1)
+        return MW_ERR_INVALID;
+    if (!history_sodium_ready())
+        return MW_ERR_IO;
+    rc = history_key_path(h->path, keypath, sizeof keypath);
+    if (rc != MW_OK)
+        return rc;
+    rc = history_read_key(keypath, key);
+    if (rc == MW_ERR_NOTFOUND) {
+        unsigned char raw[32];
+        static const char digits[] = "0123456789abcdef";
+        size_t i;
+
+        if (h->exists) {
+            rc = MW_ERR_NOTFOUND;
+            goto out;
+        }
+        randombytes_buf(raw, sizeof raw);
+        for (i = 0; i < sizeof raw; i++) {
+            key[2 * i] = digits[raw[i] >> 4];
+            key[2 * i + 1] = digits[raw[i] & 0x0f];
+        }
+        key[sizeof raw * 2] = '\0';
+        mw_memzero(raw, sizeof raw);
+        rc = history_write_key(keypath, key);
+        if (!mw_err_committed(rc))
+            goto out;
+        rc = mw_history_create(h, key);
+        goto out;
+    }
+    if (rc != MW_OK)
+        goto out;
+    if (h->exists)
+        rc = mw_history_unlock(h, key);
+    else
+        rc = mw_history_create(h, key);
+out:
+    mw_memzero(key, sizeof key);
     return rc;
 }
 

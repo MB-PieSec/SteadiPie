@@ -10,10 +10,12 @@
  * paths, no query strings, no timestamps yet.
  *
  * The whole file is one XChaCha20-Poly1305 secretstream message. The key comes
- * from the user's passphrase with Argon2id (salt and cost parameters in the
- * file), so a copy of the file is useless without it. The store always starts
- * locked: no key material exists until mw_history_unlock(). While locked the
- * daemon's resolver keeps site checks off (F6); the kill switch is unaffected.
+ * from a passphrase with Argon2id (salt and cost parameters in the file), so a
+ * copy of the file is useless without the passphrase. By default the daemon
+ * keeps the passphrase in a root-only/private key file (<path>.key, mode 0600
+ * on Linux) and calls mw_history_auto_unlock() at startup so remembered sites
+ * work without a manual unlock. While locked the daemon's resolver keeps site
+ * checks off (F6); the kill switch is unaffected.
  *
  * File layout (little-endian integers, fixed widths):
  *     8   magic "MWHIST01"
@@ -63,6 +65,19 @@ mw_err mw_history_open(mw_history *h, const char *path);
  * with h->exists set, but directory durability was not confirmed; treat as
  * committed-with-warning. Pre-commit write failures leave the store locked. */
 mw_err mw_history_create(mw_history *h, const char *passphrase);
+
+/* Auto-unlock key file (D3 key-file mode). <path>.key holds the passphrase in
+ * mode 0600 (private ACL on Windows). auto_unlock:
+ *  - key file readable: unlock existing history or create an empty one;
+ *  - neither history nor key file exists: generate a random key, save it, and
+ *    create an empty history;
+ *  - history exists but key file is missing: return MW_ERR_NOTFOUND and leave
+ *    the store locked (legacy passphrase-only file; unlock once to save a key).
+ * The key file is validated (regular, owner, no group/world bits, printable
+ * passphrase) before use. */
+mw_err mw_history_auto_unlock(mw_history *h);
+mw_err mw_history_save_key(mw_history *h, const char *passphrase);
+int mw_history_has_saved_key(const mw_history *h);
 
 /* Reads and decrypts path. MW_ERR_NOTFOUND when there is no file,
  * MW_ERR_INVALID for a wrong passphrase or a modified file (the two are

@@ -534,9 +534,10 @@ int main(int argc, char **argv)
               "{\"id\":23,\"cmd\":\"tz-set\",\"zone\":\"Europe/Berlin\"}");
     MW_CHECK(file_has(g_cfg, "tz_original = UTC"));
     MW_CHECK(file_has(g_cfg, "tz_applied = Europe/Berlin"));
-    expect_ok("create-history",
-              "{\"id\":15,\"cmd\":\"create-history\","
-              "\"passphrase_hex\":\"70617373776f7264313233\"}");
+    get_uint_eq("{\"id\":13,\"cmd\":\"history-status\"}", "locked", 0,
+                "auto-unlocked history");
+    get_uint_eq("{\"id\":13,\"cmd\":\"history-status\"}", "exists", 1,
+                "auto-created history");
     {
         struct stat st;
 
@@ -562,16 +563,8 @@ int main(int argc, char **argv)
     check_after_restart();
     get_str("{\"id\":22,\"cmd\":\"tz-status\"}", "applied", "",
             "timezone restore");
-    {
-        mw_json_obj reply;
-
-        MW_CHECK(send_json(g_sock,
-                           "{\"id\":15,\"cmd\":\"unlock-history\","
-                           "\"passphrase_hex\":\"70617373776f7264313233\"}",
-                           &reply) == 1);
-    }
     get_uint_eq("{\"id\":13,\"cmd\":\"history-status\"}", "locked", 0,
-                "history unlocked");
+                "history auto-unlocked");
     get_uint_eq("{\"id\":13,\"cmd\":\"history-status\"}", "exists", 1,
                 "history exists");
     /* No setting flags were passed on restart: override list is empty. */

@@ -57,6 +57,7 @@ The owner, not the agent, marks a task `confirmed`. The agent moves a task to
 | M7.2  | PSL domain extraction                                                                                                                           | confirmed |
 | M7.3  | Mismatch detection in the resolver (halt) + UI dialog with descriptive message                                                                  | confirmed |
 | M7.4  | Allow once / remember / block actions, wipe/export/forget                                                                                       | confirmed |
+| M7.5  | Auto-unlock site history with a private key file (owner chose key-file mode for D3)                                                             | confirmed |
 | M8.1  | TZ backend (Linux timedate1 D-Bus), store/revert original                                                                                       | confirmed |
 | M8.2  | Global toggle + auto-revert + panic revert                                                                                                      | confirmed |
 | M8.3  | Profile-driven timezone modes                                                                                                                   | confirmed |
@@ -257,7 +258,7 @@ These are owner decisions; the agent must not guess them (AGENTS.md §15).
 |---|---|---|
 | D1 | Geo data source — decided: both, user-selectable. Online first (M2.4a). Offline = user-supplied GeoLite2-City MMDB read by libmaxminddb (Apache-2.0, approved), read-only, never bundled (license forbids redistribution). Language mapping deferred to the locale work. | done |
 | D2 | CUI release tag to pin — decided: v1.5.0 | M0.2 |
-| D3 | History key storage — decided: passphrase only, Argon2id key in memory while unlocked, no OS keyring. Locked history means site checks are off (queries forward); the kill switch and cgroup firewall rules stay on. | done (M7.1) |
+| D3 | History key storage — decided: passphrase only, Argon2id key in memory while unlocked, no OS keyring. Locked history means site checks are off (queries forward); the kill switch and cgroup firewall rules stay on. Owner changed this 2026-12-29 (M7.5): auto-unlock from a private key file (`<history>.key`, mode 0600 / private ACL), generating a random key for new stores; passphrase unlock still works for legacy files and saves the key. | done (M7.1, M7.5) |
 | D4 | Preferred IP-check endpoints / own server — decided: no defaults; ship suggestions and allow own HTTPS endpoints | M2.2 |
 | D5 | Fuzzing tool (libFuzzer vs AFL) — decided: libFuzzer (Clang) | M1.3 |
 | D6 | Final product name | M13.3 |

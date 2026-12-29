@@ -132,6 +132,7 @@ int write_rules(const char *socket_path, const mw_rule_set *set);
  * unlock, existing file on create), 0 when it could not be reached. */
 int read_history(const char *socket_path, history_state *history);
 int history_unlock(const char *socket_path, const char *passphrase);
+int history_unlock_key(const char *socket_path);
 int history_create(const char *socket_path, const char *passphrase);
 int history_lock(const char *socket_path);
 /* The newest site mismatch (M7.3). 1 on success; mismatch->seq stays 0 and

@@ -310,6 +310,14 @@ static int stop_daemon(pid_t pid, int *status)
     return WIFEXITED(*status) && WEXITSTATUS(*status) == 0;
 }
 
+static void unlink_history_key(const char *history_path)
+{
+    char key_path[600];
+
+    if (snprintf(key_path, sizeof key_path, "%s.key", history_path) > 0)
+        (void)unlink(key_path);
+}
+
 static int wait_ip(const char *socket_path, const char *want)
 {
     int i;
@@ -1071,6 +1079,7 @@ int main(int argc, char **argv)
     (void)unlink(rules_path);
     (void)unlink(apps_path);
     (void)unlink(history_path);
+    unlink_history_key(history_path);
     (void)unlink(config_path);
     (void)unlink(cert_path);
     (void)unlink(key_path);

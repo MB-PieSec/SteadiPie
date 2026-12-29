@@ -1068,6 +1068,12 @@ int main(int argc, char **argv)
     (void)unlink(rules_path);
     (void)unlink(apps_path);
     (void)unlink(history_path);
+    {
+        char hist_key[300];
+
+        if (snprintf(hist_key, sizeof hist_key, "%s.key", history_path) > 0)
+            (void)unlink(hist_key);
+    }
     (void)unlink(config_path);
     (void)unlink(fail_path);
     (void)unlink(state_path);

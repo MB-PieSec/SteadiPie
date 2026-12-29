@@ -348,6 +348,87 @@ int main(void)
         MW_CHECK(rmdir(txdir) == 0);
     }
 
+    /* Auto-unlock key file (M7.5): fresh store creates key 0600 and history;
+     * restart auto-unlocks; bad permissions/symlink/key content stay locked;
+     * legacy passphrase-only store unlocks once and saves a key. */
+    {
+        char auto_path[1024], auto_key[1024], legacy_path[1024];
+        char legacy_key[1024], moved_key[1024];
+        mw_history ah;
+        struct stat kst;
+
+        (void)snprintf(auto_path, sizeof auto_path, "%s.auto.bin", TEST_FILE);
+        (void)snprintf(auto_key, sizeof auto_key, "%s.auto.bin.key", TEST_FILE);
+        (void)snprintf(legacy_path, sizeof legacy_path, "%s.legacy.bin",
+                       TEST_FILE);
+        (void)snprintf(legacy_key, sizeof legacy_key, "%s.legacy.bin.key",
+                       TEST_FILE);
+        (void)snprintf(moved_key, sizeof moved_key, "%s.auto.bin.key.save",
+                       TEST_FILE);
+        (void)unlink(auto_path);
+        (void)unlink(auto_key);
+        (void)unlink(moved_key);
+        (void)unlink(legacy_path);
+        (void)unlink(legacy_key);
+
+        MW_CHECK(mw_history_open(&ah, auto_path) == MW_OK);
+        MW_CHECK(!mw_history_has_saved_key(&ah));
+        MW_CHECK(mw_history_auto_unlock(&ah) == MW_OK);
+        MW_CHECK(mw_history_unlocked(&ah));
+        MW_CHECK(ah.exists == 1);
+        MW_CHECK(mw_history_has_saved_key(&ah));
+        MW_CHECK(stat(auto_key, &kst) == 0 && (kst.st_mode & 0777) == 0600);
+        MW_CHECK(mw_history_put(&ah, "auto.example", "203.0.113.7") == MW_OK);
+        MW_CHECK(mw_history_save(&ah) == MW_OK);
+        MW_CHECK(mw_history_lock(&ah) == MW_OK);
+
+        MW_CHECK(mw_history_open(&ah, auto_path) == MW_OK);
+        MW_CHECK(mw_history_auto_unlock(&ah) == MW_OK);
+        MW_CHECK(mw_history_unlocked(&ah));
+        MW_CHECK(mw_history_count(&ah) == 1);
+        MW_CHECK(mw_history_find(&ah, "auto.example") != NULL);
+        MW_CHECK(mw_history_lock(&ah) == MW_OK);
+
+        /* Group-readable key file is refused. */
+        MW_CHECK(chmod(auto_key, 0644) == 0);
+        MW_CHECK(mw_history_open(&ah, auto_path) == MW_OK);
+        MW_CHECK(mw_history_auto_unlock(&ah) == MW_ERR_INVALID);
+        MW_CHECK(!mw_history_unlocked(&ah));
+        MW_CHECK(chmod(auto_key, 0600) == 0);
+
+        /* A symlink at the key path is refused even if its target is valid. */
+        MW_CHECK(rename(auto_key, moved_key) == 0);
+        MW_CHECK(symlink(moved_key, auto_key) == 0);
+        MW_CHECK(mw_history_open(&ah, auto_path) == MW_OK);
+        MW_CHECK(mw_history_auto_unlock(&ah) != MW_OK);
+        MW_CHECK(!mw_history_unlocked(&ah));
+        (void)unlink(auto_key);
+        MW_CHECK(rename(moved_key, auto_key) == 0);
+
+        /* Legacy passphrase-only file stays locked until one manual unlock
+         * saves the key. */
+        MW_CHECK(mw_history_open(&ah, legacy_path) == MW_OK);
+        MW_CHECK(mw_history_create(&ah, passphrase) == MW_OK);
+        MW_CHECK(mw_history_lock(&ah) == MW_OK);
+        (void)unlink(legacy_key);
+        MW_CHECK(mw_history_open(&ah, legacy_path) == MW_OK);
+        MW_CHECK(mw_history_auto_unlock(&ah) == MW_ERR_NOTFOUND);
+        MW_CHECK(!mw_history_unlocked(&ah));
+        MW_CHECK(mw_history_unlock(&ah, passphrase) == MW_OK);
+        MW_CHECK(mw_history_save_key(&ah, passphrase) == MW_OK);
+        MW_CHECK(mw_history_has_saved_key(&ah));
+        MW_CHECK(mw_history_lock(&ah) == MW_OK);
+        MW_CHECK(mw_history_open(&ah, legacy_path) == MW_OK);
+        MW_CHECK(mw_history_auto_unlock(&ah) == MW_OK);
+        MW_CHECK(mw_history_unlocked(&ah));
+        MW_CHECK(mw_history_lock(&ah) == MW_OK);
+
+        (void)unlink(auto_path);
+        (void)unlink(auto_key);
+        (void)unlink(legacy_path);
+        (void)unlink(legacy_key);
+    }
+
     (void)unlink(TEST_FILE);
     if (mw_test_failures)
         fprintf(stderr, "%d failure(s)\n", mw_test_failures);

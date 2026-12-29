@@ -6,6 +6,11 @@ were moved off UID 0.
 
 ## What the daemon keeps
 
+The daemon also keeps the site-history auto-unlock passphrase in
+`/var/lib/<slug>/history.bin.key` (mode 0600, root-owned; private ACL on
+Windows). It is readable only by the privileged daemon and its UID-0
+children; copying both the history file and this key file allows decryption.
+
 The service still runs as UID 0 because it writes root-owned `/etc/resolv.conf`
 and the NetworkManager drop-in, owns `/run/<slug>`, `/var/lib/<slug>` and
 `/var/log/<slug>`, prepares cgroups under the root cgroup tree, and invokes

@@ -510,8 +510,8 @@ usage: steadipie-daemon [--socket PATH] [--log PATH] [--profiles PATH] [--rules 
   --apps is the launchable app file (default /var/lib/steadipie/apps.conf);
   the Apps screen writes it over IPC.
   --history is the encrypted site history file (default
-  /var/lib/steadipie/history.bin); it starts locked and site checks stay off
-  until the UI unlocks it.
+  /var/lib/steadipie/history.bin); a private key file (<path>.key) auto-unlocks
+  it so site checks start on.
   --config is the settings file (default /var/lib/steadipie/settings.conf); it is loaded at startup and rewritten on every settings save.
   --cgroup-root is the cgroup v2 mount for per-app groups (default /sys/fs/cgroup).
 ```
@@ -754,9 +754,9 @@ because the timezone change itself already succeeded.
 
 | Command | Request | Reply | Notes |
 | --- | --- | --- | --- |
-| `history-status` | none | `locked` 0/1, `exists` 0/1, `count` | count only meaningful unlocked |
-| `unlock-history` | `passphrase_hex` (even-length hex, decoded <256 bytes, no decoded byte <0x20) | none | errors `bad passphrase encoding`, `wrong passphrase`; clears allow-once list |
-| `create-history` | `passphrase_hex` | none | `bad passphrase encoding`, `cannot create history` |
+| `history-status` | none | `locked` 0/1, `exists` 0/1, `count`, `has_key` 0/1 | count only meaningful unlocked; `has_key` reports whether `<history>.key` exists |
+| `unlock-history` | `passphrase_hex` (even-length hex, decoded <256 bytes, no decoded byte <0x20), or `use_key:1` with no passphrase | none | errors `bad passphrase encoding`, `wrong passphrase`, `cannot unlock history`; successful passphrase unlock/create saves `<history>.key` (mode 0600/private ACL); clears allow-once list |
+| `create-history` | `passphrase_hex` | none | `bad passphrase encoding`, `cannot create history`; startup normally auto-creates history and its key, so this is only for an explicit manual create after auto-create failed |
 | `lock-history` | none | none | clears mismatch and allow-once list |
 | `history-sites` | `offset` uint (optional, default 0; clamped to count) | `total`, `next`, `chunk` (`host\tip\n` lines) | `history locked` when locked |
 | `forget-site` | `host` | none | `cannot forget site` |
@@ -844,7 +844,7 @@ usage and exits 1; `--help`/`-h` exits 0.
 | `--profiles PATH` | path | `/var/lib/<slug>/profiles.conf` | |
 | `--rules PATH` | path | `/var/lib/<slug>/rules.conf` | |
 | `--apps PATH` | path | `/var/lib/<slug>/apps.conf` | |
-| `--history PATH` | path | `/var/lib/<slug>/history.bin` | |
+| `--history PATH` | path | `/var/lib/<slug>/history.bin` | key file is `<PATH>.key` (0600/private ACL); missing history + key are auto-created at startup |
 | `--config PATH` | path | `/var/lib/<slug>/settings.conf` | loaded at startup, rewritten on settings save; missing from synopsis line 1 |
 | `--endpoint URL` | repeatable up to 4; `https://`, <256 bytes | none | no default endpoint |
 | `--interval SEC` | 1..3600 | 5 | fallback poll; overrides config |

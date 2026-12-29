@@ -2502,9 +2502,27 @@ mw_err mw_win_daemon_open_with_ops(const char *data_dir, mw_eventlog *log,
         d->history.locked = 1;
         daemon_log(d, MW_LOG_ERROR, "history: cannot use %s", d->history_path);
     } else {
-        daemon_log(d, MW_LOG_INFO, "site history at %s: %s", d->history_path,
-                   d->history.exists ? "locked, site checks off"
-                                     : "no file yet; create one from the UI");
+        mw_err hrc = mw_history_auto_unlock(&d->history);
+
+        if (mw_err_committed(hrc)) {
+            if (hrc == MW_ERR_DURABILITY)
+                daemon_log(d, MW_LOG_WARN,
+                           "site history saved but durability unconfirmed");
+            daemon_log(d, MW_LOG_INFO,
+                       "site history at %s: auto-unlocked (%llu site(s))",
+                       d->history_path,
+                       (unsigned long long)mw_history_count(&d->history));
+        } else if (hrc == MW_ERR_NOTFOUND && d->history.exists) {
+            daemon_log(d, MW_LOG_INFO,
+                       "site history at %s: locked, site checks off "
+                       "(no auto-unlock key; unlock once to save one)",
+                       d->history_path);
+        } else {
+            daemon_log(d, MW_LOG_WARN,
+                       "site history at %s: locked, site checks off "
+                       "(auto-unlock failed: %s)",
+                       d->history_path, mw_strerror(hrc));
+        }
     }
 
     /* Restore a crash-left DNS journal before opening anything new. */

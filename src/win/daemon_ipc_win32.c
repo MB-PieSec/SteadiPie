@@ -1627,9 +1627,11 @@ static void reply_history(mw_win_daemon *d, struct out *o, uint64_t id)
 {
     out_printf(o, "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK
                "\":1,\"" MW_IPC_F_LOCKED "\":%d,\"" MW_IPC_F_EXISTS
-               "\":%d,\"" MW_IPC_F_COUNT "\":%llu}",
+               "\":%d,\"" MW_IPC_F_COUNT "\":%llu,\""
+               MW_IPC_F_HAS_KEY "\":%d}",
                (unsigned long long)id, d->history.locked, d->history.exists,
-               (unsigned long long)mw_history_count(&d->history));
+               (unsigned long long)mw_history_count(&d->history),
+               mw_history_has_saved_key(&d->history) ? 1 : 0);
 }
 
 static void reply_mismatch(mw_win_daemon *d, struct out *o, uint64_t id)
@@ -1747,23 +1749,50 @@ static void handle_history_pass(mw_win_daemon *d, struct out *o,
                                 int create)
 {
     char pass[MW_HISTORY_PASS_MAX + 1];
-    mw_err rc;
+    mw_err rc, key_rc = MW_OK;
+    uint64_t use_key = 0;
+    int keyed = !create &&
+                mw_json_uint(req, MW_IPC_F_USE_KEY, &use_key) && use_key;
 
-    if (!decode_passphrase(mw_json_str(req, MW_IPC_F_PASSPHRASE_HEX), pass,
-                           sizeof pass)) {
+    if (keyed) {
+        rc = mw_history_auto_unlock(&d->history);
+        if (!mw_err_committed(rc)) {
+            daemon_log(d, MW_LOG_WARN,
+                       "history: unlock with saved key failed: %s",
+                       mw_strerror(rc));
+            reply_error(o, id, "cannot unlock history");
+            return;
+        }
+    } else {
+        if (!decode_passphrase(mw_json_str(req, MW_IPC_F_PASSPHRASE_HEX),
+                               pass, sizeof pass)) {
+            mw_memzero(pass, sizeof pass);
+            reply_error(o, id, "bad passphrase encoding");
+            return;
+        }
+        rc = create ? mw_history_create(&d->history, pass)
+                    : mw_history_unlock(&d->history, pass);
+        if (mw_err_committed(rc))
+            key_rc = mw_history_save_key(&d->history, pass);
         mw_memzero(pass, sizeof pass);
-        reply_error(o, id, "bad passphrase encoding");
-        return;
-    }
-    rc = create ? mw_history_create(&d->history, pass)
-                : mw_history_unlock(&d->history, pass);
-    mw_memzero(pass, sizeof pass);
-    if (!mw_err_committed(rc)) {
-        daemon_log(d, MW_LOG_WARN, "history: %s failed: %s",
-                   create ? "create" : "unlock", mw_strerror(rc));
-        reply_error(o, id, create ? "cannot create history"
-                                  : "wrong passphrase");
-        return;
+        if (!mw_err_committed(rc)) {
+            daemon_log(d, MW_LOG_WARN, "history: %s failed: %s",
+                       create ? "create" : "unlock", mw_strerror(rc));
+            reply_error(o, id, create ? "cannot create history"
+                                      : "wrong passphrase");
+            return;
+        }
+        if (mw_err_committed(key_rc)) {
+            if (key_rc == MW_ERR_DURABILITY)
+                daemon_log(d, MW_LOG_WARN,
+                           "site history key saved but durability unconfirmed");
+            else
+                daemon_log(d, MW_LOG_INFO, "history: auto-unlock key saved");
+        } else {
+            daemon_log(d, MW_LOG_WARN,
+                       "history: cannot save auto-unlock key: %s",
+                       mw_strerror(key_rc));
+        }
     }
     if (rc == MW_ERR_DURABILITY)
         daemon_log(d, MW_LOG_WARN,
@@ -1772,7 +1801,8 @@ static void handle_history_pass(mw_win_daemon *d, struct out *o,
     allow_clear(d);
     daemon_apply_rules(d);
     daemon_log(d, MW_LOG_INFO, "site history %s over ipc: %llu site(s)",
-               create ? "created" : "unlocked",
+               create ? "created"
+                      : keyed ? "unlocked with saved key" : "unlocked",
                (unsigned long long)mw_history_count(&d->history));
     reply_ok(o, id);
 }

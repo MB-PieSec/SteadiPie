@@ -1182,7 +1182,7 @@ int main(int argc, char **argv)
     char lock_path[1400];
     char profiles_file[1400], rules_file[1400], apps_file[1400];
     char marker_path[1400], log_path[1400], fw_state_path[1400];
-    char history_file[1400];
+    char history_file[1400], history_key_file[1410];
     uint64_t nonce = 0;
     struct fake_state fake;
     const char *sid = "S-1-5-21-1-2-3-1000";
@@ -1228,6 +1228,8 @@ int main(int argc, char **argv)
                               sizeof fw_state_path) == MW_OK);
     MW_CHECK(mw_win_path_join(root, "history.bin", history_file,
                               sizeof history_file) == MW_OK);
+    MW_CHECK(mw_win_path_join(root, "history.bin.key", history_key_file,
+                              sizeof history_key_file) == MW_OK);
     delete_file(users_path);
     delete_file(config_path);
     delete_file(journal_path);
@@ -1379,12 +1381,14 @@ int main(int argc, char **argv)
     MW_CHECK(request_ok(d,
                         "{\"id\":178,\"cmd\":\"history-status\"}", sid, 0,
                         reply, sizeof reply));
-    MW_CHECK(read_int_field(reply, "locked", &nv) && nv == 1);
-    MW_CHECK(read_int_field(reply, "exists", &nv) && nv == 0);
-    MW_CHECK(request_ok(d,
-                        "{\"id\":179,\"cmd\":\"create-history\","
-                        "\"passphrase_hex\":\"70617373776f7264\"}",
-                        sid, 0, reply, sizeof reply));
+    MW_CHECK(read_int_field(reply, "locked", &nv) && nv == 0);
+    MW_CHECK(read_int_field(reply, "exists", &nv) && nv == 1);
+    MW_CHECK(read_int_field(reply, "has_key", &nv) && nv == 1);
+    MW_CHECK(!request_ok(d,
+                         "{\"id\":179,\"cmd\":\"create-history\","
+                         "\"passphrase_hex\":\"70617373776f7264\"}",
+                         sid, 0, reply, sizeof reply));
+    MW_CHECK(json_str_eq(reply, "error", "cannot create history"));
     MW_CHECK(request_ok(d,
                         "{\"id\":180,\"cmd\":\"history-status\"}", sid, 0,
                         reply, sizeof reply));
@@ -1400,7 +1404,7 @@ int main(int argc, char **argv)
     MW_CHECK(json_str_eq(reply, "error", "wrong passphrase"));
     MW_CHECK(request_ok(d,
                         "{\"id\":180,\"cmd\":\"unlock-history\","
-                        "\"passphrase_hex\":\"70617373776f7264\"}",
+                        "\"use_key\":1}",
                         sid, 0, reply, sizeof reply));
     MW_CHECK(!request_ok(d,
                          "{\"id\":180,\"cmd\":\"create-history\","
@@ -2519,8 +2523,9 @@ int main(int argc, char **argv)
     MW_CHECK(request_ok(d,
                         "{\"id\":195,\"cmd\":\"history-status\"}", sid, 0,
                         reply, sizeof reply));
-    MW_CHECK(read_int_field(reply, "locked", &nv) && nv == 1);
+    MW_CHECK(read_int_field(reply, "locked", &nv) && nv == 0);
     MW_CHECK(read_int_field(reply, "exists", &nv) && nv == 1);
+    MW_CHECK(read_int_field(reply, "has_key", &nv) && nv == 1);
     MW_CHECK(request_ok(d, "{\"id\":93,\"cmd\":\"kill-switch-settings\"}",
                         sid, 0, reply, sizeof reply));
     MW_CHECK(read_int_field(reply, "enabled", &nv) && nv == 1);
@@ -2926,6 +2931,7 @@ int main(int argc, char **argv)
     delete_file(rules_file);
     delete_file(apps_file);
     delete_file(history_file);
+    delete_file(history_key_file);
     fake_reset(&fake);
     ops.ctx = &fake;
     MW_CHECK(mw_win_daemon_open_with_ops(root, NULL, &ops, &d) == MW_OK);
@@ -2997,10 +3003,6 @@ int main(int argc, char **argv)
         MW_CHECK(request_ok(d,
                             "{\"id\":166,\"cmd\":\"set-rules\","
                             "\"rules\":\"domain|example.org|block|\\n\"}",
-                            sid, 0, reply, sizeof reply));
-        MW_CHECK(request_ok(d,
-                            "{\"id\":167,\"cmd\":\"create-history\","
-                            "\"passphrase_hex\":\"70617373776f7264\"}",
                             sid, 0, reply, sizeof reply));
         MW_CHECK(request_ok(d, "{\"id\":168,\"cmd\":\"history-status\"}",
                             sid, 0, reply, sizeof reply));
@@ -3387,10 +3389,10 @@ int main(int argc, char **argv)
     delete_file(rules_file);
     delete_file(apps_file);
     delete_file(history_file);
+    delete_file(history_key_file);
     delete_file(marker_path);
     delete_file(log_path);
     delete_file(fw_state_path);
-    delete_file(history_file);
     remove_dir(root);
     test_service_loop();
     return mw_test_failures ? 1 : 0;
