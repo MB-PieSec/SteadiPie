@@ -716,6 +716,7 @@ Notation: fields are exact JSON keys. "req" = request; "rep" = reply beyond
 | `reputation-settings` | none | `enabled` 0/1, `count`, `url0..`, `result` (`off`/`unknown`/`clean`/`flagged`), `detail`, `ip`, `checked` 0/1, `age` seconds, `at` mono time, `running` 0/1 | result reports `unknown` when enabled before first check or when the cached verdict's `ip` differs from the current known public IP; cleared on IP change, endpoint change and `set-reputation`; `running` reports a queued/running reputation fetch |
 | `set-reputation` | `enabled` 0/1, `count` 0..4 (enabled requires count>0), `url0..` valid | none | `invalid reputation settings`, `invalid reputation source`; clears cached verdict, fetches after reply when enabled |
 | `reputation-run` | none | `result:"started"`; fetch runs after reply | errors `reputation check is off`, `no public IP known yet` |
+| `ip-check` | none | `result:"started"`; check runs after reply | error `no IP check endpoints` |
 | `appearance-settings` | none | `theme` 0..2 (0 light, 1 dark, 2 system), `accent` 0..7, `reduce_motion` 0/1 | |
 | `set-appearance` | `theme` 0..`MW_APPEARANCE_THEME_MAX` (2), `accent` 0..`MW_APPEARANCE_ACCENT_MAX` (7), `reduce_motion` 0/1 | none | `invalid appearance settings` |
 
@@ -1046,7 +1047,7 @@ arbitrary ids to verify transparent echo):
 | `set-geo` | 44 | `set-reputation` | 45 |
 | `reputation-run` | 46 | `set-appearance` | 47 |
 | `set-rules` | 48 | `set-browser-mode` | 49 |
-| `subscribe` | 50 |  |  |
+| `subscribe` | 50 | `ip-check` | 52 |
 
 Clients:
 

@@ -108,6 +108,7 @@ int read_reputation_settings(const char *socket_path,
 int write_reputation_settings(const char *socket_path,
                               const reputation_settings_state *s);
 int run_reputation_check(const char *socket_path);
+int run_ip_check(const char *socket_path);
 int read_appearance_settings(const char *socket_path,
                              appearance_settings_state *s, int load_form);
 int write_appearance_settings(const char *socket_path,

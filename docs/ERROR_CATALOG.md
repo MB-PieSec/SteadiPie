@@ -133,6 +133,7 @@ Every literal `reply_error()` message in `src/daemon/main.c` is mapped here. `sr
 | `reconnect reply too large` | The reconnect reply was too large. | Update app and daemon to matching versions. |
 | `reconnect settings reply too large` | The reconnect settings reply was too large. | Update app and daemon to matching versions. |
 | `reply too large` | The daemon reply was too large. | Update app and daemon to matching versions. |
+| `no IP check endpoints` | No IP-check endpoint is configured. | Add an https:// endpoint and apply before checking. |
 | `reputation check is off` | The reputation check is disabled. | Enable the reputation check and save its service list first. |
 | `reputation reply too large` | The reputation reply was too large. | Update app and daemon to matching versions. |
 | `reputation settings reply too large` | The reputation settings reply was too large. | Update app and daemon to matching versions. |

@@ -87,6 +87,7 @@ int daemon_cmd_restricted(const char *cmd)
     static const char *const restricted[] = {
         MW_IPC_CMD_EVENTS_EXPORT,
         MW_IPC_CMD_SET_SETTINGS,
+        MW_IPC_CMD_IP_CHECK,
         MW_IPC_CMD_SET_KILL_SWITCH,
         MW_IPC_CMD_SET_RECONNECT,
         MW_IPC_CMD_RECONNECT_RUN,
@@ -164,6 +165,7 @@ static int cmd_known(const char *cmd)
         MW_IPC_CMD_SELFTEST,
         MW_IPC_CMD_SETTINGS,
         MW_IPC_CMD_SET_SETTINGS,
+        MW_IPC_CMD_IP_CHECK,
         MW_IPC_CMD_KILL_SWITCH_SETTINGS,
         MW_IPC_CMD_SET_KILL_SWITCH,
         MW_IPC_CMD_RECONNECT_SETTINGS,
@@ -2523,6 +2525,19 @@ static void reply_selftest(mw_win_daemon *d, struct out *o,
     out_printf(o, "%s", buf);
 }
 
+static void handle_ip_check(mw_win_daemon *d, struct out *o, uint64_t id)
+{
+    if (d->endpoint_count == 0) {
+        reply_error(o, id, "no IP check endpoints");
+        return;
+    }
+    out_printf(o, "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK
+               "\":1,\"" MW_IPC_F_RESULT "\":\"started\"}",
+               (unsigned long long)id);
+    if (!o->err && !d->ip_job)
+        d->next_check_ms = 0;
+}
+
 static void handle_reputation_run(mw_win_daemon *d, struct out *o,
                                   uint64_t id)
 {
@@ -2681,6 +2696,8 @@ mw_err mw_win_daemon_request(mw_win_daemon *d, const char *peer_sid,
         reply_settings(d, &o, id);
     else if (strcmp(cmd, MW_IPC_CMD_SET_SETTINGS) == 0)
         handle_settings(d, &o, &req, id);
+    else if (strcmp(cmd, MW_IPC_CMD_IP_CHECK) == 0)
+        handle_ip_check(d, &o, id);
     else if (strcmp(cmd, MW_IPC_CMD_KILL_SWITCH_SETTINGS) == 0)
         reply_kill_switch_settings(d, &o, id);
     else if (strcmp(cmd, MW_IPC_CMD_SET_KILL_SWITCH) == 0)

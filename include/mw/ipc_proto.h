@@ -98,6 +98,7 @@
 #define MW_IPC_CMD_SELFTEST                  "selftest"
 #define MW_IPC_CMD_SETTINGS                  "settings"
 #define MW_IPC_CMD_SET_SETTINGS              "set-settings"
+#define MW_IPC_CMD_IP_CHECK                  "ip-check"
 #define MW_IPC_CMD_KILL_SWITCH_SETTINGS      "kill-switch-settings"
 #define MW_IPC_CMD_SET_KILL_SWITCH           "set-kill-switch"
 #define MW_IPC_CMD_RECONNECT_SETTINGS        "reconnect-settings"
@@ -151,6 +152,7 @@
     X(MW_IPC_CMD_SELFTEST) \
     X(MW_IPC_CMD_SETTINGS) \
     X(MW_IPC_CMD_SET_SETTINGS) \
+    X(MW_IPC_CMD_IP_CHECK) \
     X(MW_IPC_CMD_KILL_SWITCH_SETTINGS) \
     X(MW_IPC_CMD_SET_KILL_SWITCH) \
     X(MW_IPC_CMD_RECONNECT_SETTINGS) \

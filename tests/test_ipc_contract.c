@@ -46,6 +46,7 @@ static const contract_case cases[] = {
     { "selftest", ",\"index\":0", 1, "status" },
     { "settings", "", 1, "interval" },
     { "set-settings", ",\"interval\":30,\"endpoint_count\":0", 1, NULL },
+    { "ip-check", "", 0, NULL },
     { "kill-switch-settings", "", 1, "enabled" },
     { "set-kill-switch",
       ",\"enabled\":1,\"expected\":\"198.51.100.7\",\"allow_lan\":0,"

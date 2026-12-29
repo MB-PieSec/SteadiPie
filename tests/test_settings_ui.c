@@ -252,14 +252,24 @@ int main(void)
     /* Network tab: one Apply covers IP checks and the geo source. A clean
      * form saves nothing; each dirty group reports its own failure inline. */
     d.settings.section = 2;
+    d.settings.endpoint_count = 3;
     frames(ui, &d, 3);
     CHECK(ui_draw_nonempty(ui));
     click(ui, &d, text.settings_save);
     CHECK(d.settings.notice == NULL);
     CHECK(d.geo.notice == NULL);
+    /* Check my IP reaches the daemon and reports failure inline when it is
+     * unreachable; it is disabled while the endpoint form has unsaved edits. */
+    click(ui, &d, text.settings_check_ip);
+    CHECK(d.settings.notice == text.settings_check_ip_failed);
+    CHECK(d.settings.notice_tone == CUI_TONE_DANGER);
+    d.settings.notice = NULL;
+    frames(ui, &d, 2);
     click(ui, &d, text.settings_endpoint_defaults);
     frames(ui, &d, 2);
     CHECK(d.settings.dirty == 1);
+    click(ui, &d, text.settings_check_ip);
+    CHECK(d.settings.notice == NULL);
     click(ui, &d, text.settings_save);
     CHECK(d.settings.notice == text.settings_unavailable);
     CHECK(d.settings.dirty == 1);

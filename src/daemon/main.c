@@ -4427,6 +4427,8 @@ static void handle_reputation_settings(struct daemon *d, mw_ipc_conn *conn,
                                        const mw_json_obj *req, uint64_t id);
 static void handle_reputation_run(struct daemon *d, mw_ipc_conn *conn,
                                   uint64_t id);
+static void handle_ip_check(struct daemon *d, mw_ipc_conn *conn,
+                            uint64_t id);
 static void reply_appearance_settings(struct daemon *d, mw_ipc_conn *conn,
                                       uint64_t id);
 static void handle_appearance_settings(struct daemon *d, mw_ipc_conn *conn,
@@ -4749,6 +4751,7 @@ CMD_ID(unsafe_periods, reply_unsafe_periods)
 CMD_REQ(selftest, reply_selftest)
 CMD_ID(settings, reply_settings)
 CMD_REQ(set_settings, handle_settings)
+CMD_ID(ip_check, handle_ip_check)
 CMD_ID(kill_switch_settings, reply_kill_switch_settings)
 CMD_REQ(set_kill_switch, handle_kill_switch_settings)
 CMD_ID(reconnect_settings, reply_reconnect_settings)
@@ -4825,6 +4828,7 @@ static const mw_daemon_cmd daemon_cmds[] = {
     { MW_IPC_CMD_SELFTEST, cmd_selftest },
     { MW_IPC_CMD_SETTINGS, cmd_settings },
     { MW_IPC_CMD_SET_SETTINGS, cmd_set_settings },
+    { MW_IPC_CMD_IP_CHECK, cmd_ip_check },
     { MW_IPC_CMD_KILL_SWITCH_SETTINGS, cmd_kill_switch_settings },
     { MW_IPC_CMD_SET_KILL_SWITCH, cmd_set_kill_switch },
     { MW_IPC_CMD_RECONNECT_SETTINGS, cmd_reconnect_settings },
@@ -7527,6 +7531,33 @@ static void handle_reputation_settings(struct daemon *d, mw_ipc_conn *conn,
         fetch_reputation(d);
     else
         net_job_kick(d);
+}
+
+/* Schedules one IP check now from the settings screen. The reply comes first
+ * ("started") and the fetch runs in the worker afterward, so the UI never
+ * waits on the network; the result lands in the next status refresh. */
+static void handle_ip_check(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
+{
+    char buf[96];
+    int n;
+
+    if (d->endpoint_count == 0) {
+        reply_error(d, conn, id, "no IP check endpoints");
+        return;
+    }
+    if (d->check_running) {
+        if (d->check_kind != MW_NET_JOB_IP)
+            d->check_reschedule = 1;
+    } else {
+        d->next_check = mono_ms();
+    }
+    n = snprintf(buf, sizeof buf,
+                 "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK "\":1,\"" MW_IPC_F_RESULT "\":\"started\"}",
+                 (unsigned long long)id);
+    if (n > 0 && (size_t)n < sizeof buf)
+        send_reply(d, conn, buf, (size_t)n);
+    else
+        reply_error(d, conn, id, "reply too large");
 }
 
 /* Starts one check now, because the owner asked from the settings screen.

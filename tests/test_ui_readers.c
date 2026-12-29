@@ -325,6 +325,19 @@ int main(void)
         CHECK(flag_overridden(&(mw_json_obj){0}, "--interval") == 0);
     }
 
+    /* Manual IP check accepts only the daemon's "started" answer. */
+    child = start_fake(path, "ip-check", "\"ok\":1,\"result\":\"started\"");
+    CHECK(child > 0);
+    CHECK(run_ip_check(path) == 1);
+    stop_fake(child, path);
+    child = start_fake(path, "ip-check",
+                       "\"ok\":0,\"code\":\"failed\","
+                       "\"error\":\"no IP check endpoints\"");
+    CHECK(child > 0);
+    CHECK(run_ip_check(path) == -1);
+    stop_fake(child, path);
+    CHECK(run_ip_check(path) == -1);
+
     if (failed) {
         printf("ui readers: %d check(s) failed\n", failed);
         return 1;

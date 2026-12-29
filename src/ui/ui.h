@@ -53,6 +53,12 @@ typedef struct ui_strings {
     const char *settings_endpoints_hint;
     const char *settings_endpoint_defaults;
     const char *settings_endpoint_filled;
+    const char *settings_check_ip;
+    const char *settings_check_ip_hint;
+    const char *settings_check_ip_started;
+    const char *settings_check_ip_failed;
+    const char *settings_current_ip_format;
+    const char *settings_current_ip_unknown;
     const char *settings_save;
     const char *settings_saved;
     const char *settings_invalid;

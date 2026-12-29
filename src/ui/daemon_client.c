@@ -159,6 +159,9 @@ static const msg_fix message_fixes[] = {
     { "no public IP known yet",
       "No public IP is known yet.",
       "Configure an IP-check endpoint and wait for a successful check." },
+    { "no IP check endpoints",
+      "No IP-check endpoint is configured.",
+      "Add an https:// endpoint and apply before checking." },
     { "reputation check is off",
       "The reputation check is disabled.",
       "Enable the reputation check and save its service list first." },
@@ -2242,6 +2245,20 @@ int run_reputation_check(const char *socket_path)
      * verdict arrives through the regular settings refresh, so the window
      * never waits on the network. */
     if (call_daemon(socket_path, request, 46, &reply) != 1)
+        return -1;
+    result = mw_json_str(&reply, MW_IPC_F_RESULT);
+    return result && strcmp(result, "started") == 0 ? 1 : -1;
+}
+
+int run_ip_check(const char *socket_path)
+{
+    static const char request[] = "{\"" MW_IPC_F_ID "\":52,\"" MW_IPC_F_CMD "\":\"" MW_IPC_CMD_IP_CHECK "\"}";
+    mw_json_obj reply;
+    const char *result;
+
+    /* The daemon schedules the fetch and replies immediately, so the window
+     * never waits on the network; the public IP lands via refresh. */
+    if (call_daemon(socket_path, request, 52, &reply) != 1)
         return -1;
     result = mw_json_str(&reply, MW_IPC_F_RESULT);
     return result && strcmp(result, "started") == 0 ? 1 : -1;

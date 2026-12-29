@@ -2432,6 +2432,10 @@ int main(int argc, char **argv)
         MW_CHECK(send_json(socket_path,
                            "{\"id\":46,\"cmd\":\"reputation-run\"}",
                            46, &reply) == -1);
+        /* No IP-check endpoints configured: manual check is refused too. */
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":52,\"cmd\":\"ip-check\"}",
+                           52, &reply) == -1);
 
         /* Enabling without valid sources is refused. */
         MW_CHECK(send_json(socket_path,
@@ -2556,6 +2560,10 @@ int main(int argc, char **argv)
         MW_CHECK(mw_json_uint(&reply, "endpoint_count", &value) && value == 1);
         MW_CHECK_STR(mw_json_str(&reply, "endpoint0"),
                      "https://127.0.0.1:9/ip");
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":52,\"cmd\":\"ip-check\"}",
+                           52, &reply) == 1);
+        MW_CHECK_STR(mw_json_str(&reply, "result"), "started");
         MW_CHECK(send_json(socket_path,
                            "{\"id\":8,\"cmd\":\"geo-settings\"}",
                            8, &reply) == 1);

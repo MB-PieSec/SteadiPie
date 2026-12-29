@@ -1126,6 +1126,34 @@ static void appearance_tab(cui_ctx *ui, const char *socket_path,
     }
 }
 
+static int ip_check_worker(const char *socket_path, void *arg)
+{
+    (void)arg;
+    return run_ip_check(socket_path);
+}
+
+static void ip_check_done(cui_ctx *ui, dashboard_state *dashboard, int rc,
+                          void *arg, const char *socket_path)
+{
+    settings_state *settings = &dashboard->settings;
+
+    (void)arg;
+    (void)socket_path;
+    if (rc == 1) {
+        settings->notice = NULL;
+        settings->notice_tone = CUI_TONE_NEUTRAL;
+        if (ui)
+            cui_toast(ui, text.settings_check_ip_started,
+                      .tone = CUI_TONE_INFO);
+        dashboard->refresh_now = 1;
+    } else {
+        settings->notice = daemon_client_error_into(
+            settings->error_notice, sizeof settings->error_notice,
+            text.settings_check_ip_failed);
+        settings->notice_tone = CUI_TONE_DANGER;
+    }
+}
+
 /* One Apply for the whole tab: IP checks, the geo source and the reputation
  * check are saved by three daemon commands, so each group reports its own
  * failure inline and a toast only appears when every changed group saved. */
@@ -1139,6 +1167,7 @@ static void network_tab(cui_ctx *ui, const char *socket_path,
     char lines[MW_JSON_STR_MAX];
     char *line;
     int i;
+    int check_clicked = 0;
 
     (void)snprintf(lines, sizeof lines, "%s", settings->interfaces);
     line = lines;
@@ -1177,23 +1206,45 @@ static void network_tab(cui_ctx *ui, const char *socket_path,
             }
             note(ui, text.settings_endpoints_hint, 0);
             override_note(ui, dashboard, "--endpoint");
-            if (cui_button(ui, text.settings_endpoint_defaults,
-                           .variant = CUI_BUTTON_OUTLINE)) {
-                static const char *const defaults[] = {
-                    "https://api.ipify.org", "https://ifconfig.me/ip",
-                    "https://icanhazip.com"};
-                size_t j;
+            {
+                const char *ip = mw_json_str(&dashboard->status, MW_IPC_F_IP);
+                char ip_line[128];
 
-                for (j = 0; j < sizeof defaults / sizeof *defaults &&
-                            j < MW_ENDPOINT_MAX;
-                     j++)
-                    (void)snprintf(settings->endpoints[j],
-                                   sizeof settings->endpoints[j], "%s",
-                                   defaults[j]);
-                settings->dirty = 1;
-                cui_toast(ui, text.settings_endpoint_filled,
-                          .tone = CUI_TONE_INFO);
+                if (ip && ip[0]) {
+                    (void)snprintf(ip_line, sizeof ip_line,
+                                   text.settings_current_ip_format, ip);
+                    cui_secondary(ui, ip_line);
+                } else {
+                    cui_secondary(ui, text.settings_current_ip_unknown);
+                }
             }
+            cui_row(ui, .width = CUI_FILL, .gap = MW_UI_SPACE_2,
+                    .align = CUI_ALIGN_CENTER) {
+                if (cui_button(ui, text.settings_endpoint_defaults,
+                               .variant = CUI_BUTTON_OUTLINE)) {
+                    static const char *const defaults[] = {
+                        "https://api.ipify.org", "https://ifconfig.me/ip",
+                        "https://icanhazip.com"};
+                    size_t j;
+
+                    for (j = 0; j < sizeof defaults / sizeof *defaults &&
+                                j < MW_ENDPOINT_MAX;
+                         j++)
+                        (void)snprintf(settings->endpoints[j],
+                                       sizeof settings->endpoints[j], "%s",
+                                       defaults[j]);
+                    settings->dirty = 1;
+                    cui_toast(ui, text.settings_endpoint_filled,
+                              .tone = CUI_TONE_INFO);
+                }
+                cui_spacer(ui);
+                if (cui_button(ui, text.settings_check_ip,
+                               .variant = CUI_BUTTON_SECONDARY,
+                               .disabled = settings->dirty ||
+                                           settings->endpoint_count == 0))
+                    check_clicked = 1;
+            }
+            note(ui, text.settings_check_ip_hint, 0);
             if (settings->notice)
                 cui_alert(ui, settings->notice,
                           .tone = settings->notice_tone);
@@ -1384,6 +1435,13 @@ static void network_tab(cui_ctx *ui, const char *socket_path,
         cui_secondary(ui, text.settings_interfaces_hint);
     }
 
+    if (check_clicked) {
+        if (!ui_action_submit(ui, dashboard, socket_path, ip_check_worker,
+                              NULL, 0, ip_check_done)) {
+            settings->notice = text.settings_check_ip_failed;
+            settings->notice_tone = CUI_TONE_DANGER;
+        }
+    }
     if (apply_row(ui, text.settings_save,
                   settings->dirty || geo->dirty || reputation->dirty)) {
         network_save_ctx ctx;
