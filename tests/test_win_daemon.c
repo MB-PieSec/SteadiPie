@@ -2613,8 +2613,26 @@ int main(int argc, char **argv)
         MW_CHECK(request_ok(d, "{\"id\":111,\"cmd\":\"status\"}", sid, 0,
                             reply, sizeof reply));
         MW_CHECK(json_str_eq(reply, "killswitch", "init"));
+        /* An ordinary settings save must persist the fail-closed intent. */
+        MW_CHECK(request_ok(d,
+                            "{\"id\":113,\"cmd\":\"set-settings\","
+                            "\"interval\":5,\"endpoint_count\":0}",
+                            sid, 0, reply, sizeof reply));
+        MW_CHECK(config_value_is(config_path, "ks_arm_at_startup", "1"));
         mw_win_daemon_close(d);
         d = NULL;
+        fake_reset(&fake);
+        ops.ctx = &fake;
+        MW_CHECK(mw_win_daemon_open_with_ops(root, NULL, &ops, &d) ==
+                 MW_OK);
+        if (d) {
+            MW_CHECK(request_ok(d,
+                                "{\"id\":114,\"cmd\":\"kill-switch-settings\"}",
+                                sid, 0, reply, sizeof reply));
+            MW_CHECK(read_int_field(reply, "enabled", &nv) && nv == 1);
+            mw_win_daemon_close(d);
+            d = NULL;
+        }
     }
     delete_file(config_path);
 

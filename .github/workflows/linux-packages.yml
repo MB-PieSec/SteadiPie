@@ -19,6 +19,7 @@ jobs:
   deb:
     name: Debian/Ubuntu .deb
     runs-on: ubuntu-latest
+    container: debian:12
     permissions:
       contents: read
     steps:
@@ -28,11 +29,11 @@ jobs:
           persist-credentials: false
       - name: Install build dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential cmake git openssl python3 nodejs \
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential cmake git openssl python3 nodejs ca-certificates \
             libcurl4-openssl-dev libssl-dev libsodium-dev \
-            libmaxminddb-dev libx11-dev
+            libmaxminddb-dev libx11-dev dpkg-dev
       - name: Configure and build
         run: |
           cmake -S . -B build-pkg -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
@@ -41,6 +42,17 @@ jobs:
         run: |
           (cd build-pkg && cpack -G DEB)
           dpkg-deb -I build-pkg/steadipie_*_amd64.deb
+      - name: Verify Debian 12 glibc baseline
+        run: |
+          max=$(for b in build-pkg/steadipie build-pkg/steadipie-daemon \
+                    build-pkg/steadipiectl; do
+            readelf --version-info "$b" | grep -o 'GLIBC_[0-9.]*' || true
+          done | sort -Vu | tail -n 1)
+          echo "max glibc symbol: $max"
+          case "$max" in
+            GLIBC_2.[0-9]|GLIBC_2.[12][0-9]|GLIBC_2.3[0-6]) ;;
+            *) echo "unexpected glibc baseline: $max" >&2; exit 1 ;;
+          esac
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: linux-deb

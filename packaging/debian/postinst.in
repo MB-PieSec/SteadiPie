@@ -4,6 +4,8 @@
 # so this is safe on a fresh install; "Arm at startup" is an explicit UI
 # setting stored in /var/lib/@MW_PRODUCT_SLUG@/settings.conf.
 set -u
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
 
 root=${DPKG_ROOT:-}
 root=${root%/}
@@ -100,6 +102,11 @@ users_file_needs_repair() {
         { [ -e "$etc_dir" ] && [ ! -d "$etc_dir" ]; }; then
         return 0
     fi
+    if [ -e "$etc_dir" ] || [ -L "$etc_dir" ]; then
+        if [ -L "$etc_dir" ] || [ ! -d "$etc_dir" ] || ! etc_dir_safe; then
+            return 0
+        fi
+    fi
     if [ -L "$users" ]; then
         return 0
     fi
@@ -130,14 +137,37 @@ users_file_needs_repair() {
     return 0
 }
 
-normalize_etc_dir() {
+etc_dir_safe() {
     if [ -L "$etc_dir" ] || [ ! -d "$etc_dir" ]; then
+        return 1
+    fi
+    owner=$(stat -c '%u' "$etc_dir" 2>/dev/null) || return 1
+    mode=$(stat -c '%a' "$etc_dir" 2>/dev/null) || return 1
+    me=$(id -u)
+    if [ "$owner" != "0" ] && [ "$owner" != "$me" ]; then
+        return 1
+    fi
+    [ "$mode" = "755" ]
+}
+
+normalize_etc_dir() {
+    if [ -L "$etc_dir" ] || { [ -e "$etc_dir" ] && [ ! -d "$etc_dir" ]; }; then
+        echo "warning: $etc_dir is not a real directory; not normalizing" >&2
         return 0
     fi
-    owner=$(stat -c '%u' "$etc_dir" 2>/dev/null) || return 0
-    if [ "$owner" = "0" ] || [ "$owner" = "$(id -u)" ]; then
-        chmod 0755 "$etc_dir" 2>/dev/null || true
+    if [ ! -d "$etc_dir" ]; then
+        return 0
     fi
+    owner=$(stat -c '%u' "$etc_dir" 2>/dev/null) || owner=""
+    me=$(id -u)
+    if [ "$owner" != "0" ] && [ "$owner" != "$me" ]; then
+        echo "warning: $etc_dir is not owned by root or the installing user; not changing it" >&2
+        return 0
+    fi
+    if [ "$me" = "0" ]; then
+        chown root:root "$etc_dir" 2>/dev/null || true
+    fi
+    chmod 0755 "$etc_dir" 2>/dev/null || true
 }
 
 add_installing_user() {
@@ -192,10 +222,30 @@ add_installing_user() {
             print_repair_commands "$want_uid"
             return 0
         fi
-        chmod 0755 "$etc_dir" 2>/dev/null || true
     fi
-    if [ "$(id -u)" = "0" ]; then
-        chown root:root "$etc_dir" 2>/dev/null || true
+    owner=$(stat -c '%u' "$etc_dir" 2>/dev/null) || owner=""
+    me=$(id -u)
+    if [ "$owner" != "0" ] && [ "$owner" != "$me" ]; then
+        echo "warning: $etc_dir is not owned by root or the installing user; not changing users.conf" >&2
+        print_repair_commands "$want_uid"
+        return 0
+    fi
+    if [ "$me" = "0" ]; then
+        if ! chown root:root "$etc_dir" 2>/dev/null; then
+            echo "warning: cannot set $etc_dir ownership to root" >&2
+            print_repair_commands "$want_uid"
+            return 0
+        fi
+    fi
+    if ! chmod 0755 "$etc_dir" 2>/dev/null; then
+        echo "warning: cannot set $etc_dir mode 0755" >&2
+        print_repair_commands "$want_uid"
+        return 0
+    fi
+    if ! etc_dir_safe; then
+        echo "warning: $etc_dir is not a safe root-owned 0755 directory; not changing users.conf" >&2
+        print_repair_commands "$want_uid"
+        return 0
     fi
 
     if [ -L "$users" ]; then
@@ -309,38 +359,89 @@ add_installing_user() {
     echo "$slug: authorized uid $want_uid in $users"
 }
 
+rootless_dpkg_root() {
+    [ -n "${DPKG_ROOT:-}" ] && [ -n "$root" ]
+}
+
+systemd_invoke() {
+    if rootless_dpkg_root; then
+        echo "warning: $slug: skipping dynamic service action '$*' under non-root DPKG_ROOT" >&2
+        return 0
+    fi
+    if command -v deb-systemd-invoke >/dev/null 2>&1; then
+        deb-systemd-invoke "$@" >/dev/null 2>&1
+    elif command -v systemctl >/dev/null 2>&1; then
+        systemctl "$@" >/dev/null 2>&1
+    else
+        return 127
+    fi
+}
+
+systemd_enable_unit() {
+    if rootless_dpkg_root; then
+        echo "warning: $slug: skipping systemctl enable under non-root DPKG_ROOT" >&2
+        return 0
+    fi
+    if command -v deb-systemd-helper >/dev/null 2>&1; then
+        deb-systemd-helper enable "$unit" >/dev/null 2>&1
+    elif command -v systemctl >/dev/null 2>&1; then
+        systemctl enable "$unit" >/dev/null 2>&1
+    else
+        return 127
+    fi
+}
+
 case "${1:-}" in
     configure)
         normalize_etc_dir
         add_installing_user
-        if command -v systemctl >/dev/null 2>&1; then
-            systemctl daemon-reload >/dev/null 2>&1 || true
-            if [ -z "${2:-}" ]; then
-                # Fresh install: enable and start the service. An upgrade or
-                # reconfigure keeps the administrator's enabled/stopped state
-                # and only restarts a service that is already running.
-                systemctl enable "$unit" >/dev/null 2>&1 || true
-                systemctl try-restart "$unit" >/dev/null 2>&1 || true
-                systemctl start "$unit" >/dev/null 2>&1 || true
-            else
-                systemctl try-restart "$unit" >/dev/null 2>&1 || true
+        removed_marker="$root/var/lib/$slug/removed-by-package"
+        was_removed=0
+        if [ -f "$removed_marker" ] && [ ! -L "$removed_marker" ]; then
+            was_removed=1
+        fi
+        service_ok=1
+        if [ -e "$etc_dir" ] || [ -L "$etc_dir" ]; then
+            if ! etc_dir_safe; then
+                echo "warning: $etc_dir is not a safe root-owned 0755 directory; skipping service actions until fixed" >&2
+                service_ok=0
             fi
-        else
+        fi
+        if [ "$service_ok" -eq 1 ] &&
+            { command -v deb-systemd-invoke >/dev/null 2>&1 ||
+              command -v systemctl >/dev/null 2>&1; }; then
+            systemd_invoke daemon-reload || true
+            if [ -z "${2:-}" ] || [ "$was_removed" -eq 1 ]; then
+                # Fresh install or reinstall after remove: enable and start.
+                # A normal upgrade/reconfigure keeps the administrator's
+                # enabled/stopped state and only restarts an active service.
+                systemd_enable_unit || true
+                systemd_invoke try-restart "$unit" || true
+                systemd_invoke start "$unit" || true
+                if [ "$was_removed" -eq 1 ]; then
+                    rm -f "$removed_marker" 2>/dev/null || true
+                fi
+            else
+                systemd_invoke try-restart "$unit" || true
+            fi
+        elif [ "$service_ok" -eq 1 ]; then
             echo "systemctl unavailable; enable and start the service manually:" >&2
             echo "  sudo systemctl enable --now $unit" >&2
         fi
         ;;
     abort-upgrade)
-        if command -v systemctl >/dev/null 2>&1; then
-            systemctl daemon-reload >/dev/null 2>&1 || true
-            systemctl try-restart "$unit" >/dev/null 2>&1 || true
+        if command -v deb-systemd-invoke >/dev/null 2>&1 ||
+            command -v systemctl >/dev/null 2>&1; then
+            systemd_invoke daemon-reload || true
+            systemd_invoke try-restart "$unit" || true
         fi
         ;;
     abort-remove|abort-deconfigure)
-        if command -v systemctl >/dev/null 2>&1; then
-            systemctl daemon-reload >/dev/null 2>&1 || true
-            systemctl try-restart "$unit" >/dev/null 2>&1 || true
-            systemctl start "$unit" >/dev/null 2>&1 || true
+        if command -v deb-systemd-invoke >/dev/null 2>&1 ||
+            command -v systemctl >/dev/null 2>&1; then
+            systemd_invoke daemon-reload || true
+            systemd_invoke try-restart "$unit" || true
+            systemd_invoke start "$unit" || true
         fi
         ;;
 esac

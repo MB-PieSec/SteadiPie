@@ -440,6 +440,80 @@ static void expect_doh_ok(const char *ca, unsigned httpport)
     mw_dns_close(dns);
 }
 
+static void expect_doh_big(const char *ca, unsigned httpport)
+{
+    unsigned char q[5000], resp[6000], hdr[2];
+    char url[128];
+    struct sockaddr_in sa;
+    struct timeval tv = { 3, 0 };
+    mw_dns *dns = NULL;
+    int fd, got;
+    size_t off, need;
+
+    memset(q, 0, sizeof q);
+    memcpy(q, dot_query, sizeof dot_query);
+    q[0] = 0x7b;
+    q[1] = 0x7b;
+    MW_CHECK(setenv("SSL_CERT_FILE", ca, 1) == 0);
+    (void)snprintf(url, sizeof url, "https://127.0.0.1:%u/doh-query",
+                   httpport);
+    MW_CHECK(mw_dns_open_doh("127.0.0.1:0", url, &dns) == MW_OK);
+    MW_CHECK(dns != NULL);
+    if (!dns)
+        return;
+    fd = socket(AF_INET, SOCK_STREAM, 0);
+    MW_CHECK(fd >= 0);
+    if (fd >= 0) {
+        MW_CHECK(setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv) == 0);
+        memset(&sa, 0, sizeof sa);
+        sa.sin_family = AF_INET;
+        sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        sa.sin_port = htons((uint16_t)mw_dns_port(dns));
+        MW_CHECK(connect(fd, (struct sockaddr *)&sa, sizeof sa) == 0);
+        hdr[0] = (unsigned char)((sizeof q) >> 8);
+        hdr[1] = (unsigned char)(sizeof q);
+        MW_CHECK(send(fd, hdr, 2, MSG_NOSIGNAL) == 2);
+        off = 0;
+        while (off < sizeof q) {
+            ssize_t w = send(fd, q + off, sizeof q - off, MSG_NOSIGNAL);
+
+            if (w <= 0)
+                break;
+            off += (size_t)w;
+        }
+        MW_CHECK(off == sizeof q);
+        MW_CHECK(mw_dns_handle_tcp(dns) == MW_OK);
+        off = 0;
+        while (off < 2) {
+            ssize_t r = recv(fd, hdr + off, 2 - off, 0);
+
+            if (r <= 0)
+                break;
+            off += (size_t)r;
+        }
+        need = off == 2 ? (size_t)(hdr[0] << 8 | hdr[1]) : 0;
+        MW_CHECK(need == sizeof q + sizeof dot_answer);
+        off = 0;
+        while (need > 0 && off < need) {
+            ssize_t r = recv(fd, resp + off, need - off, 0);
+
+            if (r <= 0)
+                break;
+            off += (size_t)r;
+        }
+        got = off == need ? 1 : 0;
+        MW_CHECK(got);
+        if (got && need == sizeof q + sizeof dot_answer) {
+            MW_CHECK(resp[0] == 0x7b && resp[1] == 0x7b);
+            MW_CHECK((resp[2] & 0x80) != 0);
+            MW_CHECK(memcmp(resp + sizeof q, dot_answer,
+                            sizeof dot_answer) == 0);
+        }
+        close(fd);
+    }
+    mw_dns_close(dns);
+}
+
 static void expect_doh_fail(const char *ca, unsigned httpport)
 {
     char url[128];
@@ -1057,6 +1131,7 @@ int main(int argc, char **argv)
         MW_CHECK(unsetenv("SSL_CERT_DIR") == 0);
         MW_CHECK(check_trusted(port, "/ip", buf, sizeof buf, &len));
         expect_doh_ok(ca_cert, port);
+        expect_doh_big(ca_cert, port);
         expect_doh_reject(ca_cert, port, "/doh-wrong-id", MW_ERR_PARSE);
         expect_doh_reject(ca_cert, port, "/doh-no-qr", MW_ERR_PARSE);
         expect_doh_reject(ca_cert, port, "/doh-bad-opcode", MW_ERR_PARSE);

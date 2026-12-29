@@ -806,7 +806,9 @@ static mw_err wfp_apply(void *ctx, const char *ruleset)
     }
     if (!policy_plan && !app_plan)
         return MW_ERR_INVALID;
-    rc = apply_plans(w, policy_plan, app_plan, 0);
+    /* A text ruleset is a complete replacement: even when it has no app
+     * rules, stale app-key filters from a previous apply must be removed. */
+    rc = apply_plans(w, policy_plan, app_plan, 1);
     free(policy_plan);
     free(app_plan);
     return rc;

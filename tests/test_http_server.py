@@ -73,7 +73,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif self.path == "/doh-empty":
             body = b""
         elif self.path == "/doh-oversize":
-            body = b"x" * 4096
+            body = b"x" * 65536
         self.send_response(200)
         self.send_header("Content-Type", "application/dns-message")
         self.send_header("Content-Length", str(len(body)))

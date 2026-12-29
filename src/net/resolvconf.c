@@ -265,8 +265,11 @@ static int set_regular_owner_mode(int fd, mode_t mode, uid_t uid, gid_t gid)
 }
 
 /* Writes through an already-open regular fd and syncs the directory. Checking
- * fstat on that same fd closes the check-then-open/hardlink race. */
-static mw_err write_regular_fd(int dir_fd, int fd, const void *data, size_t len,
+ * fstat on that same fd closes the check-then-open/hardlink race; the final
+ * path-identity check catches a concurrent atomic replacement so success is
+ * never reported for an inode that is no longer at name. */
+static mw_err write_regular_fd(int dir_fd, const char *name, int fd,
+                               const void *data, size_t len,
                                unsigned mode, unsigned uid, unsigned gid)
 {
     const unsigned char *p = data;
@@ -302,6 +305,8 @@ static mw_err write_regular_fd(int dir_fd, int fd, const void *data, size_t len,
     if (close(fd) != 0)
         ok = 0;
     if (!ok)
+        return MW_ERR_IO;
+    if (!entry_matches_at(dir_fd, name, &st))
         return MW_ERR_IO;
     return fsync_dir(dir_fd);
 }
@@ -339,7 +344,7 @@ static mw_err write_regular_at(int dir_fd, const char *name, const void *data,
                                          gid);
         return errno == ELOOP || errno == EISDIR ? MW_ERR_INVALID : MW_ERR_IO;
     }
-    return write_regular_fd(dir_fd, fd, data, len, mode, uid, gid);
+    return write_regular_fd(dir_fd, name, fd, data, len, mode, uid, gid);
 }
 
 /* Writes a regular temporary file and renames it over name. Used for backup
@@ -592,11 +597,24 @@ static mw_err read_state_fd(int dir_fd, const char *name, struct rc_state *out)
     return MW_ERR_IO;
 }
 
+static int is_ours_fd(int dir_fd, const char *name);
+
 static mw_err apply_state_fd(int dir_fd, const char *name,
-                             const struct rc_state *state)
+                             const struct rc_state *state,
+                             int preserve_foreign_missing)
 {
     switch (state->kind) {
     case MW_RC_MISSING:
+        if (preserve_foreign_missing) {
+            struct stat st;
+
+            if (fstatat(dir_fd, name, &st, AT_SYMLINK_NOFOLLOW) == 0) {
+                if (!is_ours_fd(dir_fd, name))
+                    return MW_OK; /* unrelated replacement: keep it */
+            } else if (errno != ENOENT) {
+                return MW_ERR_IO;
+            }
+        }
         if (unlinkat(dir_fd, name, 0) != 0 && errno != ENOENT)
             return MW_ERR_IO;
         return fsync_dir(dir_fd);
@@ -746,7 +764,7 @@ static mw_err write_marker_fd(int dir_fd, const char *name, const char *data,
 
     fd = openat(dir_fd, name, O_WRONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
     if (fd >= 0)
-        return write_regular_fd(dir_fd, fd, data, len, 0644,
+        return write_regular_fd(dir_fd, name, fd, data, len, 0644,
                                 (unsigned)geteuid(), (unsigned)getegid());
     if (errno == ENOENT || errno == ELOOP ||
         (errno == EACCES && foreign_regular_at(dir_fd, name)))
@@ -842,7 +860,7 @@ static mw_err write_owned(mw_resolvconf *rc, const char *data, size_t len)
         return err;
     err = write_marker_fd(rc->dir_fd, rc->name, data, len);
     if (err != MW_OK) {
-        mw_err restore = apply_state_fd(rc->dir_fd, rc->name, &state);
+        mw_err restore = apply_state_fd(rc->dir_fd, rc->name, &state, 0);
 
         /* The write may have truncated or half-written the file: put the
          * captured original back before dropping the backup. */
@@ -897,7 +915,7 @@ mw_err mw_rc_restore(mw_resolvconf *rc)
     if (!rc || rc->path[0] == '\0' || !rc->dir_open)
         return MW_ERR_INVALID;
     state_from_rc(rc, &state);
-    err = apply_state_fd(rc->dir_fd, rc->name, &state);
+    err = apply_state_fd(rc->dir_fd, rc->name, &state, 1);
     if (err != MW_OK)
         return err;
     return remove_backup_sync(rc->dir_fd, rc->backup_name, &state);
@@ -1088,7 +1106,7 @@ mw_err mw_rc_recover_locked(const char *path, int *recovered)
     sweep_stale_temps(rc.dir_fd);
     err = load_backup_fd(rc.dir_fd, rc.backup_name, &old);
     if (err == MW_OK) {
-        err = apply_state_fd(rc.dir_fd, rc.name, &old);
+        err = apply_state_fd(rc.dir_fd, rc.name, &old, 1);
         if (err == MW_OK)
             err = remove_backup_sync(rc.dir_fd, rc.backup_name, &old);
         state_free(&old);
@@ -1191,7 +1209,7 @@ mw_err mw_rc_capture(mw_resolvconf *rc, const char *path)
             state_free(&old);
             goto fail;
         }
-        err = apply_state_fd(rc->dir_fd, rc->name, &old);
+        err = apply_state_fd(rc->dir_fd, rc->name, &old, 1);
         if (err == MW_OK)
             err = remove_backup_sync(rc->dir_fd, rc->backup_name, &old);
         state_free(&old);

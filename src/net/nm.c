@@ -17,7 +17,7 @@
 
 #define MW_NMCLI     "nmcli"
 #define MW_NM_TEXT   256
-#define MW_NM_MARKER "reload pending\n"
+#define MW_NM_MARKER "# " MW_PRODUCT_SLUG ": DNS takeover reload pending\n"
 
 mw_err mw_nm_default_path(char *out, size_t cap)
 {

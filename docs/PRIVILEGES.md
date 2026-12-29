@@ -45,6 +45,11 @@ At startup the daemon calls `mw_priv_drop()` before any system side effect:
   by root.
 - The unit's `CapabilityBoundingSet` is `CAP_NET_ADMIN CAP_NET_BIND_SERVICE
   CAP_CHOWN`.
+- Each short-lived `--internal-netjob` worker (IP/geo/reputation HTTPS fetches)
+  drops to `nobody` (or UID/GID 65534 if `nobody` is unresolved) and keeps only
+  `CAP_NET_ADMIN` in permitted/effective so its sockets can carry `SO_MARK` for
+  the kill switch; `CAP_CHOWN`, `CAP_NET_BIND_SERVICE`, inheritable/ambient caps
+  and root-owned file access are not available to remote-answer parsing.
 
 Bounding-set removal is best-effort when `CAP_SETPCAP` is unavailable (for
 example a future unit bounding set that grants an extra cap but drops

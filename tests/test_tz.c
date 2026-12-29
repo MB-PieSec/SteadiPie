@@ -66,7 +66,7 @@ static int write_tz_file(const char *path, const char *text)
  * the Linux /etc/timezone fallback validates the id it reads (BUG-053).
  * Returns 0 on pass, 1 on failure, 77 when user namespaces are unavailable
  * (for example under TSan's runtime). */
-static int linux_fallback_child(const char *fakeetc)
+static int linux_fallback_child(const char *fakeetc, const char *fakecwd)
 {
     char map[64], id[MW_TZ_ID_MAX];
     uid_t uid = getuid();
@@ -110,6 +110,17 @@ static int linux_fallback_child(const char *fakeetc)
         return 1;
     if (mw_tz_backend_linux.get(id, sizeof id) != MW_OK ||
         strcmp(id, "UTC") != 0)
+        return 1;
+    /* Relative /etc/localtime target must resolve against /etc, never the
+     * daemon's current working directory. */
+    if (unlink("/etc/timezone") != 0 ||
+        unlink("/etc/localtime") != 0 ||
+        symlink("../usr/share/zoneinfo/Europe/Berlin", "/etc/localtime") != 0 ||
+        chdir(fakecwd) != 0)
+        return 1;
+    id[0] = 'x';
+    if (mw_tz_backend_linux.get(id, sizeof id) != MW_OK ||
+        strcmp(id, "Europe/Berlin") != 0)
         return 1;
     return 0;
 }
@@ -198,6 +209,15 @@ int main(void)
     MW_CHECK(mw_tz_restore(&state) == MW_OK);
     MW_CHECK(fake_set_calls == 3); /* nothing left to undo: no call */
 
+    /* After a restore, a new apply recaptures the system's current zone;
+     * an external change between restore and reapply must not be overwritten
+     * by the stale first original. */
+    fake_reset("America/New_York");
+    MW_CHECK(mw_tz_apply(&state, "Asia/Tokyo") == MW_OK);
+    MW_CHECK_STR(state.original, "America/New_York");
+    MW_CHECK(mw_tz_restore(&state) == MW_OK);
+    MW_CHECK_STR(fake_last_set, "America/New_York");
+
     /* Capture on its own is idempotent, even if the zone moves under us. */
     fake_reset("UTC");
     mw_tz_state_init(&state, &fake_backend);
@@ -278,7 +298,7 @@ int main(void)
     {
         char dir[] = MW_TEST_TMP_DIR "/tzlinux-XXXXXX";
         char fakeetc[PATH_MAX + 16], localtime_path[PATH_MAX + 32];
-        char zone_path[PATH_MAX + 32];
+        char zone_path[PATH_MAX + 32], fakecwd[PATH_MAX + 16];
         pid_t pid;
         int status = 0;
 
@@ -287,12 +307,14 @@ int main(void)
         (void)snprintf(localtime_path, sizeof localtime_path,
                        "%s/localtime", fakeetc);
         (void)snprintf(zone_path, sizeof zone_path, "%s/timezone", fakeetc);
+        (void)snprintf(fakecwd, sizeof fakecwd, "%s/cwd", dir);
         MW_CHECK(mkdir(fakeetc, 0700) == 0);
+        MW_CHECK(mkdir(fakecwd, 0700) == 0);
         MW_CHECK(write_tz_file(localtime_path, "") != 0);
         MW_CHECK(write_tz_file(zone_path, "Bad Zone --help\n") != 0);
         pid = fork();
         if (pid == 0)
-            _exit(linux_fallback_child(fakeetc));
+            _exit(linux_fallback_child(fakeetc, fakecwd));
         MW_CHECK(pid > 0);
         if (pid > 0) {
             while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
@@ -306,6 +328,7 @@ int main(void)
         (void)unlink(zone_path);
         (void)unlink(localtime_path);
         (void)rmdir(fakeetc);
+        (void)rmdir(fakecwd);
         (void)rmdir(dir);
     }
 

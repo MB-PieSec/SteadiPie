@@ -972,5 +972,52 @@ int main(void)
         MW_CHECK(live.parsed == 0);
     }
 
+    /* Live truth parser must fail closed on unknown lines and on rule
+     * reordering that changes policy semantics. */
+    {
+        const char *base =
+            "table inet " MW_PRODUCT_SLUG " {\n"
+            "    chain output {\n"
+            "        type filter hook output priority 0; policy drop;\n"
+            "        oifname \"lo\" accept\n"
+            "        ip daddr 127.0.0.0/8 accept\n"
+            "        ip6 daddr ::1 accept\n"
+            "        meta nfproto ipv6 drop\n"
+            "    }\n"
+            "}\n";
+        char bad[1024];
+        mw_nft_live live;
+
+        MW_CHECK(mw_nft_parse_live(base, &live) == MW_OK);
+        MW_CHECK(live.parsed == 1);
+        (void)snprintf(bad, sizeof bad,
+                       "table inet " MW_PRODUCT_SLUG " {\n"
+                       "    chain output {\n"
+                       "        type filter hook output priority 0;"
+                       " policy drop;\n"
+                       "        oifname \"lo\" accept\n"
+                       "        ip daddr 127.0.0.0/8 accept\n"
+                       "        ip6 daddr ::1 accept\n"
+                       "        tcp dport 22 accept\n"
+                       "        meta nfproto ipv6 drop\n"
+                       "    }\n"
+                       "}\n");
+        MW_CHECK(mw_nft_parse_live(bad, &live) == MW_OK);
+        MW_CHECK(live.parsed == 0);
+        (void)snprintf(bad, sizeof bad,
+                       "table inet " MW_PRODUCT_SLUG " {\n"
+                       "    chain output {\n"
+                       "        type filter hook output priority 0;"
+                       " policy drop;\n"
+                       "        meta nfproto ipv6 drop\n"
+                       "        oifname \"lo\" accept\n"
+                       "        ip daddr 127.0.0.0/8 accept\n"
+                       "        ip6 daddr ::1 accept\n"
+                       "    }\n"
+                       "}\n");
+        MW_CHECK(mw_nft_parse_live(bad, &live) == MW_OK);
+        MW_CHECK(live.parsed == 0);
+    }
+
     return mw_test_failures ? 1 : 0;
 }

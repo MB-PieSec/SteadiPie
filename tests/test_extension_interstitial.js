@@ -323,6 +323,20 @@ async function testBackground() {
         stateResponses[0].outcome === "allow-once",
         `bg: mismatch-state reply not passed through: ` +
         JSON.stringify(stateResponses));
+
+  // Mode off must stop forwarding top-level visits (and therefore site
+  // history reporting) after the background has learned mode 0.
+  nativeReply = { id: 32, ok: 1, tz: "", locale: "de_DE.UTF-8", mode: 0 };
+  await listener({ mz: "context", host: "off-visit.example" }, {}, () => {});
+  await tick();
+  nativePosted = [];
+  const offVisit = await listener(
+    { mz: "visit", host: "off-visit.example",
+      url: "https://off-visit.example/" },
+    { tab: { id: 12 } }, () => {});
+  check(offVisit && offVisit.ok === 1 && offVisit.blocked === 0 &&
+        nativePosted.length === 0,
+        `bg: mode off forwarded visit: ${JSON.stringify(nativePosted)}`);
 }
 
 async function testContentBlocked() {

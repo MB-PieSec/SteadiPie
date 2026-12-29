@@ -432,7 +432,7 @@ history-unreachable, history-list, history-mismatch
 older state list (see §7, BUG-003).
 
 Verification run: `scripts/ui_shots.sh "$PWD/build-audit/asan-gcc"` exited 0;
-200 PNGs written, all non-empty; log in `/tmp/opencode/a4-shots.log`.
+200 PNGs written, all non-empty; log in `/tmp/steadipie-a4-shots.log`.
 
 ---
 

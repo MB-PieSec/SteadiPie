@@ -602,7 +602,8 @@ static int restore_manifest(const char *path, const struct manifest_snapshot *s)
 }
 
 static int snapshot_registry_one(const char *subkey, wchar_t *prev,
-                                 size_t prev_cap, int *had_prev)
+                                 size_t prev_cap, int *key_existed,
+                                 int *had_prev, DWORD *prev_type)
 {
     wchar_t wkey[768];
     HKEY k = NULL;
@@ -610,7 +611,9 @@ static int snapshot_registry_one(const char *subkey, wchar_t *prev,
     DWORD type = 0, size;
     wchar_t tmp[1400];
 
+    *key_existed = 0;
     *had_prev = 0;
+    *prev_type = REG_SZ;
     prev[0] = L'\0';
     if (!wide_utf8(subkey, wkey, sizeof wkey / sizeof wkey[0]))
         return 0;
@@ -619,6 +622,7 @@ static int snapshot_registry_one(const char *subkey, wchar_t *prev,
         return 1;
     if (rc != ERROR_SUCCESS)
         return 0;
+    *key_existed = 1;
     size = (DWORD)sizeof tmp;
     rc = RegQueryValueExW(k, NULL, NULL, &type, (BYTE *)tmp, &size);
     RegCloseKey(k);
@@ -633,6 +637,7 @@ static int snapshot_registry_one(const char *subkey, wchar_t *prev,
         return 0;
     memcpy(prev, tmp, (wcslen(tmp) + 1) * sizeof(wchar_t));
     *had_prev = 1;
+    *prev_type = type;
     return 1;
 }
 
@@ -657,7 +662,8 @@ static int register_one(const char *subkey, const char *manifest)
 }
 
 static int restore_registry_one(const char *subkey, const wchar_t *prev,
-                                int had_prev)
+                                int key_existed, int had_prev,
+                                DWORD prev_type)
 {
     wchar_t wkey[768];
     HKEY k = NULL;
@@ -665,15 +671,27 @@ static int restore_registry_one(const char *subkey, const wchar_t *prev,
 
     if (!wide_utf8(subkey, wkey, sizeof wkey / sizeof wkey[0]))
         return 0;
-    if (!had_prev) {
+    if (!key_existed) {
         rc = RegDeleteTreeW(HKEY_CURRENT_USER, wkey);
+        return rc == ERROR_SUCCESS || rc == ERROR_FILE_NOT_FOUND;
+    }
+    if (!had_prev) {
+        /* The key existed before with no default value (possibly with other
+         * values/subkeys): remove only the default value we added. */
+        rc = RegOpenKeyExW(HKEY_CURRENT_USER, wkey, 0, KEY_SET_VALUE, &k);
+        if (rc == ERROR_FILE_NOT_FOUND)
+            return 1;
+        if (rc != ERROR_SUCCESS)
+            return 0;
+        rc = RegDeleteValueW(k, NULL);
+        RegCloseKey(k);
         return rc == ERROR_SUCCESS || rc == ERROR_FILE_NOT_FOUND;
     }
     rc = RegCreateKeyExW(HKEY_CURRENT_USER, wkey, 0, NULL, 0, KEY_SET_VALUE,
                          NULL, &k, NULL);
     if (rc != ERROR_SUCCESS)
         return 0;
-    rc = RegSetValueExW(k, NULL, 0, REG_SZ, (const BYTE *)prev,
+    rc = RegSetValueExW(k, NULL, 0, prev_type, (const BYTE *)prev,
                         (DWORD)((wcslen(prev) + 1) * sizeof(wchar_t)));
     RegCloseKey(k);
     return rc == ERROR_SUCCESS;
@@ -692,7 +710,9 @@ static int unregister_one(const char *subkey)
 
 static int rollback_registration(const char *keys[5],
                                  wchar_t prev[5][1400],
+                                 const int key_existed[5],
                                  const int had[5],
+                                 const DWORD prev_type[5],
                                  const char *chromium, const char *firefox,
                                  const struct manifest_snapshot ms[2],
                                  const char *staging, const char *live,
@@ -728,7 +748,8 @@ static int rollback_registration(const char *keys[5],
     if (staging && staging[0])
         (void)delete_tree_utf8(staging);
     for (i = 0; i < 5; i++)
-        if (!restore_registry_one(keys[i], prev[i], had[i]))
+        if (!restore_registry_one(keys[i], prev[i], key_existed[i], had[i],
+                                  prev_type[i]))
             ok = 0;
     if (!restore_manifest(chromium, &ms[0]))
         ok = 0;
@@ -757,14 +778,18 @@ int mw_native_host_win_register(int unregister)
     char exe[1200], base[1400], dir[1400], live[1400], staging[1400];
     char backup[1400], chromium[1400], firefox[1400];
     wchar_t prev[5][1400];
+    int key_existed[5];
     int had[5];
+    DWORD prev_type[5];
     struct manifest_snapshot ms[2];
     size_t i;
     int ok = 1, moved_old = 0, moved_new = 0;
     DWORD seed = GetCurrentProcessId() ^ GetTickCount();
 
     memset(prev, 0, sizeof prev);
+    memset(key_existed, 0, sizeof key_existed);
     memset(had, 0, sizeof had);
+    memset(prev_type, 0, sizeof prev_type);
     memset(ms, 0, sizeof ms);
     if (!exe_path(exe, sizeof exe))
         return 1;
@@ -844,7 +869,8 @@ int mw_native_host_win_register(int unregister)
         for (i = 0; i < 5; i++) {
             if (!snapshot_registry_one(keys[i], prev[i],
                                        sizeof prev[i] / sizeof prev[i][0],
-                                       &had[i])) {
+                                       &key_existed[i], &had[i],
+                                       &prev_type[i])) {
                 CloseHandle(dir_h);
                 CloseHandle(base_h);
                 return 1;
@@ -939,8 +965,9 @@ rollback_locked:
         CloseHandle(base_h);
     }
 
-    if (!rollback_registration(key_ptrs, prev, had, chromium, firefox, ms,
-                               staging, live, backup, moved_old, moved_new))
+    if (!rollback_registration(key_ptrs, prev, key_existed, had, prev_type,
+                               chromium, firefox, ms, staging, live, backup,
+                               moved_old, moved_new))
         fprintf(stderr, "%s-native-host: registration rollback incomplete\n",
                 MW_PRODUCT_SLUG);
     free_snapshot(&ms[0]);

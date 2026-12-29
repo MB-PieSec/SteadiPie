@@ -101,13 +101,26 @@ static mw_err tz_get(char *id, size_t cap)
     /* Stub resolver (systemd-nss-myhostname): /etc/localtime resolves to a
      * file whose name carries no zone. */
     n = readlink(MW_TZ_LOCALTIME, target, sizeof target - 1);
-    if (n >= 0)
+    if (n >= 0) {
         target[n] = '\0';
-    else
+        if (target[0] != '/') {
+            char relative[PATH_MAX];
+
+            if (snprintf(relative, sizeof relative, "/etc/%s", target) <
+                    (int)sizeof relative &&
+                realpath(relative, zoneinfo) &&
+                id_from_zoneinfo_path(zoneinfo, id, cap))
+                return MW_OK;
+        } else if (realpath(target, zoneinfo) &&
+                   id_from_zoneinfo_path(zoneinfo, id, cap)) {
+            return MW_OK;
+        }
+    } else {
         (void)snprintf(target, sizeof target, "%s", MW_TZ_LOCALTIME);
-    if (realpath(target, zoneinfo) &&
-        id_from_zoneinfo_path(zoneinfo, id, cap))
-        return MW_OK;
+        if (realpath(target, zoneinfo) &&
+            id_from_zoneinfo_path(zoneinfo, id, cap))
+            return MW_OK;
+    }
 
     /* A copied file, or a "TZif" without a name: fall back to the file Debian
      * and friends keep. */

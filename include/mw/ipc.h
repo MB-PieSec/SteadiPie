@@ -36,8 +36,15 @@ typedef struct mw_ipc_peer {
 } mw_ipc_peer;
 
 /* Writes the default endpoint into buf: /run/<product>/daemon.sock on Linux,
- * \\.\pipe\<product>-daemon on Windows. */
+ * or the active per-run Windows named-pipe path. On Windows the server
+ * generates an unguessable suffix (published after the first instance exists)
+ * and removes the squattable fixed-name race; see mw_ipc_server_open_default. */
 mw_err mw_ipc_default_path(char *buf, size_t len);
+#ifdef _WIN32
+/* Server-side Windows default endpoint: creates a fresh random-suffix pipe
+ * with a restricted DACL first, then publishes its path to clients. */
+mw_err mw_ipc_server_open_default(mw_ipc_server **out);
+#endif
 
 /* Server: binds a Unix stream socket at path (removing a stale one first),
  * mode 0666 (runtime dir 0755; the daemon's SO_PEERCRED uid allow-list is the

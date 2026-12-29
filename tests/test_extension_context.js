@@ -791,6 +791,26 @@ function testOverrides() {
     "new (Intl.Collator.prototype.constructor)().resolvedOptions().locale",
     sandbox).startsWith("de"),
     "overrides: recovered Intl.Collator leaks real locale");
+  for (const [name, expr] of [
+    ["PluralRules", "new Intl.PluralRules().resolvedOptions().locale"],
+    ["RelativeTimeFormat",
+     "new Intl.RelativeTimeFormat().resolvedOptions().locale"],
+    ["ListFormat", "new Intl.ListFormat().resolvedOptions().locale"],
+    ["DisplayNames",
+     "new Intl.DisplayNames(undefined,{type:'language'}).resolvedOptions().locale"],
+    ["Segmenter", "new Intl.Segmenter().resolvedOptions().locale"],
+  ]) {
+    const present = vm.runInContext(`typeof Intl.${name} === "function"`,
+                                    sandbox);
+    if (!present)
+      continue;
+    check(vm.runInContext(expr, sandbox).startsWith("de"),
+          `overrides: ${name} default locale not spoofed`);
+    check(vm.runInContext(
+            `Object.getOwnPropertyDescriptor(Intl.${name}.prototype,` +
+            ` "constructor").value === Intl.${name}`, sandbox),
+          `overrides: ${name}.prototype.constructor leaks original`);
+  }
 
   // Fingerprint consistency (M10.6): seeded canvas/audio perturbation,
   // screen coherence and UA version pinning, stable across "sessions"
@@ -865,6 +885,41 @@ function testOverrides() {
     check(a.sb.navigator.userAgent.includes("Chrome/121.0.0.0") &&
           a.sb.navigator.userAgent.includes("X11; Linux x86_64"),
           `fp: UA not version-pinned in family: ${a.sb.navigator.userAgent}`);
+    {
+      const u = {
+        brands: [{ brand: "Chromium", version: "120" },
+                 { brand: "Not_A Brand", version: "24" },
+                 { brand: "Google Chrome", version: "120" }],
+        mobile: false,
+        toJSON() { return { brands: this.brands, mobile: false }; },
+        getHighEntropyValues: async () => ({
+          brands: this.brands, uaFullVersion: "120.0.0.0",
+          platform: "Linux" }),
+      };
+      const sb2 = {
+        console,
+        navigator: {
+          userAgent: "Mozilla/5.0 (X11; Linux x86_64) " +
+                     "Chrome/120.0.0.0 Safari/537.36",
+          userAgentData: u,
+        },
+        document: { createElement: () => ({}) },
+      };
+      sb2.window = sb2;
+      vm.createContext(sb2);
+      vm.runInContext(extFile("overrides.js"), sb2);
+      sb2.mwApplyOverrides({ tz: "", locale: "", lat: null, lon: null,
+                             seed: 99991 });
+      const pinned = sb2.navigator.userAgent.match(/Chrome\/(\d+)/)[1];
+      check(u.brands.every((b) =>
+              !/Chrome|Chromium/.test(b.brand) || b.version === pinned),
+            `fp: low-entropy brands not pinned: ${JSON.stringify(u.brands)}`);
+      check(u.toJSON().brands.every((b) =>
+              !/Chrome|Chromium/.test(b.brand) || b.version === pinned),
+            "fp: userAgentData.toJSON brands not pinned");
+      check(u.brands[1].version === "24",
+            "fp: non-Chrome brand version changed");
+    }
 
     const canvas = new a.FakeCanvas();
     const img1 = canvas.getContext().getImageData(0, 0, 4, 4);

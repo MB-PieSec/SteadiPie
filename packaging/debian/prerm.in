@@ -8,6 +8,8 @@
 # Every step is idempotent and best-effort so package removal never hangs or
 # fails on a missing service or already-clean system.
 set -u
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
 
 root=${DPKG_ROOT:-}
 root=${root%/}
@@ -15,33 +17,103 @@ slug=@MW_PRODUCT_SLUG@
 unit="$slug.service"
 ctl_bin="$root@CMAKE_INSTALL_FULL_BINDIR@/${slug}ctl"
 
+rootless_dpkg_root() {
+    [ -n "${DPKG_ROOT:-}" ] && [ -n "$root" ]
+}
+
+systemd_invoke() {
+    if rootless_dpkg_root; then
+        echo "warning: $slug: skipping dynamic service action '$*' under non-root DPKG_ROOT" >&2
+        return 0
+    fi
+    if command -v deb-systemd-invoke >/dev/null 2>&1; then
+        deb-systemd-invoke "$@" >/dev/null 2>&1
+    elif command -v systemctl >/dev/null 2>&1; then
+        systemctl "$@" >/dev/null 2>&1
+    else
+        return 127
+    fi
+}
+
+systemd_disable_unit() {
+    if rootless_dpkg_root; then
+        echo "warning: $slug: skipping systemctl disable under non-root DPKG_ROOT" >&2
+        return 0
+    fi
+    if command -v deb-systemd-helper >/dev/null 2>&1; then
+        deb-systemd-helper disable "$unit" >/dev/null 2>&1
+    elif command -v systemctl >/dev/null 2>&1; then
+        systemctl disable "$unit" >/dev/null 2>&1
+    else
+        return 127
+    fi
+}
+
 run_ctl() {
+    rc=0
+    if rootless_dpkg_root; then
+        echo "warning: $slug: skipping ${slug}ctl $* under non-root DPKG_ROOT" >&2
+        return 0
+    fi
     if [ -x "$ctl_bin" ]; then
-        "$ctl_bin" "$@" >/dev/null 2>&1 || true
+        "$ctl_bin" "$@" >/dev/null || rc=$?
     elif command -v "${slug}ctl" >/dev/null 2>&1; then
-        "${slug}ctl" "$@" >/dev/null 2>&1 || true
+        "${slug}ctl" "$@" >/dev/null || rc=$?
+    else
+        echo "warning: ${slug}ctl not found; cannot run $*" >&2
+        return 127
+    fi
+    if [ "$rc" -ne 0 ]; then
+        echo "warning: ${slug}ctl $* failed (exit $rc)" >&2
+    fi
+    return "$rc"
+}
+
+mark_cleanup_pending() {
+    marker_dir="$root/run/$slug"
+    marker="$marker_dir/cleanup-pending"
+    if (umask 077 && mkdir -p "$marker_dir" && : >"$marker"); then
+        chmod 0600 "$marker" 2>/dev/null || true
+        if [ "$(id -u)" = "0" ]; then
+            chown root:root "$marker_dir" "$marker" 2>/dev/null || true
+        fi
+        echo "warning: $slug cleanup failed; keeping $marker_dir recovery state." >&2
+        echo "  Reinstall the package, fix the reported error, then run ${slug}ctl dns-restore, ${slug}ctl tz-restore and ${slug}ctl disarm." >&2
+    else
+        echo "warning: $slug cleanup failed and could not record recovery state in $marker_dir" >&2
     fi
 }
 
 stop_and_cleanup() {
-    # If the daemon already crashed, recover resolver state before stopping
-    # systemd removes its runtime directory; while it is alive the lock makes
-    # this a harmless no-op and the clean stop restores everything itself.
-    run_ctl dns-restore
-    if command -v systemctl >/dev/null 2>&1; then
-        systemctl stop "$unit" >/dev/null 2>&1 || true
+    cleanup_failed=0
+    systemd_invoke stop "$unit" || true
+    run_ctl disarm || cleanup_failed=1
+    run_ctl dns-restore || cleanup_failed=1
+    run_ctl tz-restore || cleanup_failed=1
+    if [ "$cleanup_failed" -ne 0 ]; then
+        mark_cleanup_pending
+    else
+        rm -f "$root/run/$slug/cleanup-pending" 2>/dev/null || true
     fi
-    run_ctl disarm
-    run_ctl dns-restore
-    run_ctl tz-restore
+}
+
+mark_removed() {
+    state_dir="$root/var/lib/$slug"
+    if (umask 077 && mkdir -p "$state_dir" && : >"$state_dir/removed-by-package"); then
+        chmod 0600 "$state_dir/removed-by-package" 2>/dev/null || true
+        if [ "$(id -u)" = "0" ]; then
+            chown root:root "$state_dir" "$state_dir/removed-by-package" 2>/dev/null || true
+        fi
+    else
+        echo "warning: cannot record $slug removal state in $state_dir" >&2
+    fi
 }
 
 case "${1:-}" in
     remove|purge)
         stop_and_cleanup
-        if command -v systemctl >/dev/null 2>&1; then
-            systemctl disable "$unit" >/dev/null 2>&1 || true
-        fi
+        systemd_disable_unit || true
+        mark_removed
         ;;
     deconfigure)
         stop_and_cleanup

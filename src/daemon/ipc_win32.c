@@ -11,6 +11,7 @@
 #include <mw/branding.h>
 #include <mw/ipc.h>
 #include <mw/mem.h>
+#include <mw/random.h>
 #include <windows.h>
 #include <sddl.h>
 #include <stddef.h>
@@ -23,6 +24,7 @@
 #define MW_IPC_TIMEOUT_MS 2000u
 #define MW_IPC_PIPE_BUF (MW_IPC_MAX_BODY + MW_IPC_HEADER)
 #define MW_IPC_PATH_MAX 256
+#define MW_IPC_RANDOM_HEX 16u
 #define MW_IPC_PREFIX "\\\\.\\pipe\\"
 /* Exact client access; excludes FILE_CREATE_PIPE_INSTANCE (0x4) so an
  * interactive user cannot create a competing pipe instance. */
@@ -456,12 +458,98 @@ static int conn_alloc(HANDLE handle, int from_server, mw_ipc_server *server,
     return 1;
 }
 
+#define MW_IPC_REG_SUBKEY "SOFTWARE\\" MW_PRODUCT_SLUG
+#define MW_IPC_REG_VALUE  "IpcPipe"
+
+static int default_pipe_base(char *buf, size_t len)
+{
+    int n = snprintf(buf, len, "%s%s-daemon", MW_IPC_PREFIX, MW_PRODUCT_SLUG);
+
+    return n >= 0 && (size_t)n < len;
+}
+
+static int default_pipe_shape(const char *path, size_t len)
+{
+    char base[MW_IPC_PATH_MAX];
+    size_t blen;
+
+    if (!default_pipe_base(base, sizeof base))
+        return 0;
+    blen = strlen(base);
+    if (len < blen || strncmp(path, base, blen) != 0)
+        return 0;
+    if (len == blen)
+        return 1;
+    if (len != blen + 1 + MW_IPC_RANDOM_HEX || path[blen] != '.')
+        return 0;
+    for (size_t i = 0; i < MW_IPC_RANDOM_HEX; i++) {
+        char c = path[blen + 1 + i];
+
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')))
+            return 0;
+    }
+    return 1;
+}
+
+static int read_registry_pipe(char *out, size_t cap)
+{
+    HKEY k = NULL;
+    DWORD type = 0, size;
+    char tmp[MW_IPC_PATH_MAX];
+    LONG rc;
+    size_t len;
+
+    if (!out || cap == 0)
+        return 0;
+    rc = RegOpenKeyExA(HKEY_LOCAL_MACHINE, MW_IPC_REG_SUBKEY, 0,
+                       KEY_QUERY_VALUE, &k);
+    if (rc != ERROR_SUCCESS)
+        return 0;
+    size = (DWORD)sizeof tmp;
+    rc = RegQueryValueExA(k, MW_IPC_REG_VALUE, NULL, &type, (BYTE *)tmp,
+                          &size);
+    RegCloseKey(k);
+    if (rc != ERROR_SUCCESS || type != REG_SZ || size == 0 ||
+        size > sizeof tmp)
+        return 0;
+    tmp[sizeof tmp - 1] = '\0';
+    len = strlen(tmp);
+    if (len == 0 || len >= cap || len >= sizeof tmp ||
+        !default_pipe_shape(tmp, len))
+        return 0;
+    memcpy(out, tmp, len + 1);
+    return 1;
+}
+
+static int write_registry_pipe(const char *path)
+{
+    HKEY k = NULL;
+    LONG rc;
+    size_t len;
+
+    if (!path)
+        return 0;
+    len = strlen(path);
+    if (len == 0 || len >= MW_IPC_PATH_MAX)
+        return 0;
+    rc = RegCreateKeyExA(HKEY_LOCAL_MACHINE, MW_IPC_REG_SUBKEY, 0, NULL, 0,
+                         KEY_SET_VALUE, NULL, &k, NULL);
+    if (rc != ERROR_SUCCESS)
+        return 0;
+    rc = RegSetValueExA(k, MW_IPC_REG_VALUE, 0, REG_SZ, (const BYTE *)path,
+                        (DWORD)(len + 1));
+    RegCloseKey(k);
+    return rc == ERROR_SUCCESS;
+}
+
 mw_err mw_ipc_default_path(char *buf, size_t len)
 {
     int n;
 
     if (!buf)
         return MW_ERR_INVALID;
+    if (read_registry_pipe(buf, len))
+        return MW_OK;
     n = snprintf(buf, len, "%s%s-daemon", MW_IPC_PREFIX, MW_PRODUCT_SLUG);
     if (n < 0 || (size_t)n >= len)
         return MW_ERR_RANGE;
@@ -661,6 +749,50 @@ mw_err mw_ipc_server_open(const char *path, mw_ipc_server **out)
     return MW_OK;
 }
 
+mw_err mw_ipc_server_open_default(mw_ipc_server **out)
+{
+    char base[MW_IPC_PATH_MAX];
+    unsigned char raw[MW_IPC_RANDOM_HEX / 2];
+    int attempt;
+
+    if (!out)
+        return MW_ERR_INVALID;
+    *out = NULL;
+    if (!default_pipe_base(base, sizeof base))
+        return MW_ERR_RANGE;
+    for (attempt = 0; attempt < 8; attempt++) {
+        char path[MW_IPC_PATH_MAX];
+        mw_ipc_server *server = NULL;
+        mw_err rc;
+        int n;
+        size_t i;
+
+        if (mw_random_bytes(raw, sizeof raw) != MW_OK)
+            return MW_ERR_IO;
+        n = snprintf(path, sizeof path, "%s.", base);
+        if (n < 0 || (size_t)n >= sizeof path)
+            return MW_ERR_RANGE;
+        for (i = 0; i < sizeof raw; i++) {
+            int w = snprintf(path + n, sizeof path - (size_t)n, "%02x",
+                             raw[i]);
+
+            if (w != 2)
+                return MW_ERR_RANGE;
+            n += w;
+        }
+        rc = mw_ipc_server_open(path, &server);
+        if (rc != MW_OK)
+            continue;
+        if (!write_registry_pipe(path)) {
+            mw_ipc_server_close(server);
+            return MW_ERR_IO;
+        }
+        *out = server;
+        return MW_OK;
+    }
+    return MW_ERR_IO;
+}
+
 int mw_ipc_server_fd(const mw_ipc_server *server)
 {
     (void)server;
@@ -792,8 +924,8 @@ static int pipe_server_is_trusted(HANDLE pipe)
     return trusted;
 }
 
-mw_err mw_ipc_client_connect_timeout(const char *path, int timeout_ms,
-                                     mw_ipc_conn **out)
+static mw_err client_connect_once(const char *path, int timeout_ms,
+                                  mw_ipc_conn **out)
 {
     HANDLE pipe;
     mw_ipc_conn *conn = NULL;
@@ -837,6 +969,32 @@ mw_err mw_ipc_client_connect_timeout(const char *path, int timeout_ms,
     *out = conn;
     return MW_OK;
 }
+
+mw_err mw_ipc_client_connect_timeout(const char *path, int timeout_ms,
+                                     mw_ipc_conn **out)
+{
+    char current[MW_IPC_PATH_MAX];
+    mw_err rc;
+    size_t plen;
+
+    if (!out || timeout_ms <= 0)
+        return MW_ERR_INVALID;
+    *out = NULL;
+    if (!path)
+        return MW_ERR_INVALID;
+    rc = client_connect_once(path, timeout_ms, out);
+    if (rc == MW_OK)
+        return MW_OK;
+    plen = strlen(path);
+    if (!default_pipe_shape(path, plen))
+        return rc;
+    if (!read_registry_pipe(current, sizeof current))
+        return rc;
+    if (strcmp(current, path) == 0)
+        return rc;
+    return client_connect_once(current, timeout_ms, out);
+}
+
 
 mw_err mw_ipc_client_connect(const char *path, mw_ipc_conn **out)
 {

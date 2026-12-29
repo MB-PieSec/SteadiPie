@@ -519,10 +519,16 @@ static int tz_restore_cmd(int argc, char **argv)
         mw_config_free(cfg);
         return 1;
     }
-    if (mw_config_set(cfg, "tz_applied", "") == MW_OK &&
-        mw_config_save(cfg_path, cfg) != MW_OK)
-        fprintf(stderr, "%sctl: timezone restored but cannot update %s\n",
-                MW_PRODUCT_SLUG, cfg_path);
+    rc = mw_config_set(cfg, "tz_applied", "");
+    if (rc == MW_OK)
+        rc = mw_config_save(cfg_path, cfg);
+    if (rc != MW_OK) {
+        fprintf(stderr,
+                "%sctl: timezone restored to %s but cannot update %s: %s\n",
+                MW_PRODUCT_SLUG, original, cfg_path, mw_strerror(rc));
+        mw_config_free(cfg);
+        return 1;
+    }
     printf("timezone restored to %s\n", original);
     mw_config_free(cfg);
     return 0;

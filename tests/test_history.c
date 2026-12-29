@@ -221,6 +221,30 @@ int main(void)
         (void)unlink(cut);
     }
 
+    /* Hostile/corrupt KDF parameters above the bounded interactive ceiling
+     * are rejected before Argon2 runs (no 1 GiB allocation). */
+    {
+        char badkdf[1024];
+        int fd;
+        unsigned char huge_mem[8] = { 0, 0, 0, 0x40, 0, 0, 0, 0 };
+
+        (void)snprintf(badkdf, sizeof badkdf, "%s.kdf", TEST_FILE);
+        MW_CHECK(copy_file(TEST_FILE, badkdf));
+        fd = open(badkdf, O_WRONLY | O_CLOEXEC);
+        MW_CHECK(fd >= 0);
+        if (fd >= 0) {
+            MW_CHECK(lseek(fd, 32, SEEK_SET) == 32);
+            MW_CHECK(write(fd, huge_mem, sizeof huge_mem) ==
+                     (ssize_t)sizeof huge_mem);
+            MW_CHECK(close(fd) == 0);
+        }
+        MW_CHECK(mw_history_lock(&h) == MW_OK);
+        MW_CHECK(mw_history_open(&h, badkdf) == MW_OK);
+        MW_CHECK(mw_history_unlock(&h, passphrase) == MW_ERR_PARSE);
+        MW_CHECK(!mw_history_unlocked(&h));
+        (void)unlink(badkdf);
+    }
+
     /* A wrong magic is rejected even when the length is valid. */
     {
         char badmagic[1024];

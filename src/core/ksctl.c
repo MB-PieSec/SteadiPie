@@ -79,7 +79,7 @@ static int pin_matches_gateway(const mw_ksctl *c)
         return 1;
     }
     for (i = 0; i < c->cfg.pin_count; i++) {
-        if (strcmp(c->cfg.pins[i].addr, c->gw.gw.address) == 0)
+        if (same_pin_addr(c->cfg.pins[i].addr, c->gw.gw.address))
             return 1;
     }
     return 0;
@@ -342,6 +342,17 @@ static void restore_failed_transition(mw_ksctl *c, const mw_ksctl *old,
     }
 }
 
+/* A failed sync rolled the controller/backend back to the old state; callers
+ * must not see/log/act on the attempted transition as if it had committed. */
+static void reset_failed_result(const mw_ksctl *old, mw_ks_result *out)
+{
+    if (!out)
+        return;
+    out->from = old->ks.state;
+    out->to = old->ks.state;
+    out->changed = 0;
+}
+
 mw_err mw_ksctl_observe(mw_ksctl *c, const mw_public_ip *ip,
                         unsigned long long now, mw_ks_result *out)
 {
@@ -382,8 +393,10 @@ mw_err mw_ksctl_observe(mw_ksctl *c, const mw_public_ip *ip,
     out->to = c->ks.state;
     out->changed = out->from != out->to;
     rc = sync_fw(c, c->ks.state != old.ks.state);
-    if (rc != MW_OK)
+    if (rc != MW_OK) {
         restore_failed_transition(c, &old, old_applied, old_rules);
+        reset_failed_result(&old, out);
+    }
     return rc;
 }
 
@@ -425,8 +438,10 @@ mw_err mw_ksctl_connection_lost(mw_ksctl *c, unsigned long long now,
     out->to = c->ks.state;
     out->changed = out->from != out->to;
     rc = sync_fw(c, c->ks.state != old.ks.state);
-    if (rc != MW_OK)
+    if (rc != MW_OK) {
         restore_failed_transition(c, &old, old_applied, old_rules);
+        reset_failed_result(&old, out);
+    }
     return rc;
 }
 
@@ -446,8 +461,10 @@ mw_err mw_ksctl_pause(mw_ksctl *c, unsigned seconds, unsigned long long now,
     if (rc != MW_OK)
         return rc;
     rc = sync_fw(c, c->ks.state != old.ks.state);
-    if (rc != MW_OK)
+    if (rc != MW_OK) {
         restore_failed_transition(c, &old, old_applied, old_rules);
+        reset_failed_result(&old, out);
+    }
     return rc;
 }
 
@@ -476,8 +493,10 @@ mw_err mw_ksctl_resume(mw_ksctl *c, unsigned long long now,
     out->to = c->ks.state;
     out->changed = out->from != out->to;
     rc = sync_fw(c, c->ks.state != old.ks.state);
-    if (rc != MW_OK)
+    if (rc != MW_OK) {
         restore_failed_transition(c, &old, old_applied, old_rules);
+        reset_failed_result(&old, out);
+    }
     return rc;
 }
 
@@ -497,8 +516,10 @@ mw_err mw_ksctl_panic(mw_ksctl *c, unsigned long long now,
     if (rc != MW_OK)
         return rc;
     rc = sync_fw(c, c->ks.state != old.ks.state);
-    if (rc != MW_OK)
+    if (rc != MW_OK) {
         restore_failed_transition(c, &old, old_applied, old_rules);
+        reset_failed_result(&old, out);
+    }
     return rc;
 }
 
@@ -529,8 +550,10 @@ mw_err mw_ksctl_expire_pause(mw_ksctl *c, unsigned long long now,
     out->to = c->ks.state;
     out->changed = out->from != out->to;
     rc = sync_fw(c, c->ks.state != old.ks.state);
-    if (rc != MW_OK)
+    if (rc != MW_OK) {
         restore_failed_transition(c, &old, old_applied, old_rules);
+        reset_failed_result(&old, out);
+    }
     return rc;
 }
 

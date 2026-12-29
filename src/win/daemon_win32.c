@@ -534,6 +534,7 @@ mw_err daemon_persist(mw_win_daemon *d)
             daemon_log(d, MW_LOG_WARN, "settings: %s", mw_strerror(rc));
         d->config_dirty = 0;
         d->config_retry_at = 0;
+        d->config_error = 0;
     }
     return rc;
 }
@@ -2573,6 +2574,8 @@ mw_err mw_win_daemon_open_with_ops(const char *data_dir, mw_eventlog *log,
         goto fail;
     }
     d->ks_enabled = 0;
+    if (d->config_error)
+        d->arm_at_startup = 1;
     if (d->arm_at_startup || d->config_error) {
         d->ks_enabled = 1;
     } else if (armed) {

@@ -56,6 +56,10 @@ Every literal `reply_error()` message in `src/daemon/main.c` is mapped here. `sr
 | `bad rule list` | The rule list is malformed. | Check the rule fields and save again. |
 | `browser context too large` | The browser-context reply was too large. | Update app and daemon to matching versions. |
 | `browser status too large` | The browser-status reply was too large. | Update app and daemon to matching versions. |
+| `cannot apply profiles` | The profile change could not be applied. | Check the event log and firewall permissions, then retry. |
+| `cannot apply rules` | The rule change could not be applied. | Check the event log and firewall permissions, then retry. |
+| `cannot apply site action` | The site action could not be applied. | Check the event log and firewall permissions, then retry. |
+| `cannot apply the block rule` | The block rule could not be applied. | Check the event log and firewall permissions, then retry. |
 | `cannot arm kill switch` | The kill switch could not be armed. | Check the event log and firewall permissions, then retry. |
 | `cannot change geo source` | The location source could not be changed. | Check the online URL or offline database path and retry. |
 | `cannot create history` | The history file could not be created. | Check the daemon's data directory permissions and the event log. |

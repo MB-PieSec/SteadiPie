@@ -59,7 +59,8 @@
 #ifndef _WIN32
 #define MW_DNS_ASYNC_MAX_JOBS 256u
 #define MW_DNS_ASYNC_MAX_TCP 32u
-#define MW_DNS_ASYNC_MAX_BYTES (2u * 1024u * 1024u)
+#define MW_DNS_ASYNC_MAX_BYTES (8u * 1024u * 1024u)
+#define MW_DNS_ASYNC_MAX_AGE_MS 3000u
 #define MW_DNS_ASYNC_RATE_SLOTS 64u
 #define MW_DNS_ASYNC_RATE_BURST 128u
 #define MW_DNS_ASYNC_RATE_EVICT_BURST 16u
@@ -67,12 +68,17 @@
 #define MW_DNS_ASYNC_RATE_GLOBAL_BURST 256u
 #define MW_DNS_ASYNC_RATE_GLOBAL_PER_SEC 64u
 #define MW_DNS_ASYNC_MAX_PER_SOURCE 32u
+#define MW_DNS_UDP_MAX 4096u
+
+static size_t refused_reply(const unsigned char *q, size_t qlen,
+                            unsigned char *reply, size_t cap);
 
 struct dns_async_job {
     struct dns_async_job *next;
     int client_tcp;
     int rate_bucket;
     mw_sock_t tcp_conn;
+    uint64_t queued_ms;
     struct sockaddr_storage client;
     socklen_t client_len;
     unsigned char q[MW_DNS_MSG_MAX];
@@ -88,7 +94,7 @@ struct dns_async_done {
     mw_sock_t tcp_conn;
     struct sockaddr_storage client;
     socklen_t client_len;
-    unsigned char reply[MW_DNS_MSG_MAX];
+    unsigned char reply[MW_DNS_BUF_MAX];
     size_t rlen;
     mw_err rc;
     char site[MW_DNS_HOST_MAX];
@@ -878,7 +884,7 @@ static mw_err ask_dot(const mw_dns *dns, const unsigned char *q, size_t qlen,
 static mw_err validate_reply(const unsigned char *q, const unsigned char *reply,
                              size_t len, size_t cap)
 {
-    if (len > cap)
+    if (len > MW_DNS_MSG_MAX || len > cap)
         return MW_ERR_RANGE;
     if (len < 12)
         return MW_ERR_PARSE;
@@ -1022,14 +1028,62 @@ static mw_err ask_upstream(const mw_dns *dns, const unsigned char *q,
 static void dns_async_signal(mw_dns *dns)
 {
     char b = 'x';
-    ssize_t written = write(dns->async_pipe[1], &b, 1);
 
-    (void)written;
+    for (;;) {
+        ssize_t written = write(dns->async_pipe[1], &b, 1);
+
+        if (written == 1)
+            return;
+        if (written < 0 && errno == EINTR)
+            continue;
+        return;
+    }
 }
 
 static size_t dns_async_cost(void)
 {
     return sizeof(struct dns_async_job) + sizeof(struct dns_async_done);
+}
+
+/* Makes room for an admitted query when a source already has its pending
+ * share queued: drop that source's oldest queued job rather than refusing the
+ * new (possibly ordinary) local query. Only queued jobs are eligible; a job
+ * being processed or waiting in the done list is never touched. */
+static int dns_async_drop_oldest_locked(mw_dns *dns, int rate_bucket)
+{
+    struct dns_async_job *prev = NULL, *job = dns->async_jobs_head;
+    size_t cost = dns_async_cost();
+
+    while (job && job->rate_bucket != rate_bucket) {
+        prev = job;
+        job = job->next;
+    }
+    if (!job)
+        return 0;
+    if (prev)
+        prev->next = job->next;
+    else
+        dns->async_jobs_head = job->next;
+    if (dns->async_jobs_tail == job)
+        dns->async_jobs_tail = prev;
+    if (dns->async_pending > 0)
+        dns->async_pending--;
+    if (dns->async_pending_bytes >= cost)
+        dns->async_pending_bytes -= cost;
+    else
+        dns->async_pending_bytes = 0;
+    if (job->client_tcp) {
+        net_sock_close(job->tcp_conn);
+        if (dns->async_tcp_pending > 0)
+            dns->async_tcp_pending--;
+    }
+    if (rate_bucket >= 0 &&
+        (size_t)rate_bucket < MW_DNS_ASYNC_RATE_SLOTS &&
+        dns->async_rates[rate_bucket].used &&
+        dns->async_rates[rate_bucket].pending > 0)
+        dns->async_rates[rate_bucket].pending--;
+    free(job);
+    return 1;
 }
 
 static void dns_async_release_locked(mw_dns *dns, size_t tcp_count,
@@ -1182,14 +1236,25 @@ static int dns_async_rate_allow_locked(mw_dns *dns,
                               MW_DNS_ASYNC_RATE_BURST,
                               MW_DNS_ASYNC_RATE_PER_SEC);
     }
-    if (bucket->pending >= MW_DNS_ASYNC_MAX_PER_SOURCE ||
-        bucket->tokens == 0)
+    if (bucket->tokens == 0)
         return 0;
     bucket->tokens--;
-    bucket->pending++;
     dns->async_global_tokens--;
     *bucket_out = (int)(bucket - dns->async_rates);
     return 1;
+}
+
+static int dns_async_admit(mw_dns *dns, const struct sockaddr_storage *client,
+                           uint64_t now, int *bucket_out)
+{
+    int ok;
+
+    *bucket_out = -1;
+    pthread_mutex_lock(&dns->async_lock);
+    ok = !dns->async_stop &&
+         dns_async_rate_allow_locked(dns, client, now, bucket_out);
+    pthread_mutex_unlock(&dns->async_lock);
+    return ok;
 }
 
 static void *dns_async_worker(void *arg)
@@ -1244,9 +1309,23 @@ static void *dns_async_worker(void *arg)
         done->client_len = job->client_len;
         memcpy(done->site, job->site, sizeof done->site);
         memcpy(done->ip, job->ip, sizeof done->ip);
-        done->rc = ask_upstream(dns, job->q, job->qlen, done->reply,
-                                sizeof done->reply, &done->rlen,
-                                job->client_tcp);
+        {
+            uint64_t now = mw_mono_ms();
+
+            if (job->queued_ms && now >= job->queued_ms &&
+                now - job->queued_ms > MW_DNS_ASYNC_MAX_AGE_MS) {
+                /* The upstream would answer stale and the worker must not
+                 * block fresh queries on it: refuse this expired job now. */
+                done->rc = MW_OK;
+                done->rlen = refused_reply(job->q, job->qlen, done->reply,
+                                           sizeof done->reply);
+                done->site[0] = '\0';
+            } else {
+                done->rc = ask_upstream(dns, job->q, job->qlen, done->reply,
+                                        sizeof done->reply, &done->rlen,
+                                        job->client_tcp);
+            }
+        }
         free(job);
         pthread_mutex_lock(&dns->async_lock);
         if (dns->async_done_tail)
@@ -1260,28 +1339,38 @@ static void *dns_async_worker(void *arg)
     return NULL;
 }
 
-static int dns_async_send(mw_dns *dns, struct dns_async_job *job)
+static int dns_async_send(mw_dns *dns, struct dns_async_job *job,
+                          int rate_bucket)
 {
     size_t cost = dns_async_cost();
     uint64_t now = mw_mono_ms();
-    int rate_bucket = -1;
 
     pthread_mutex_lock(&dns->async_lock);
     if (dns->async_stop ||
         dns->async_pending >= MW_DNS_ASYNC_MAX_JOBS ||
         dns->async_pending_bytes > MW_DNS_ASYNC_MAX_BYTES - cost ||
         (job->client_tcp &&
-         dns->async_tcp_pending >= MW_DNS_ASYNC_MAX_TCP) ||
-        !dns_async_rate_allow_locked(dns, &job->client, now,
-                                     &rate_bucket)) {
+         dns->async_tcp_pending >= MW_DNS_ASYNC_MAX_TCP)) {
+        pthread_mutex_unlock(&dns->async_lock);
+        return 0;
+    }
+    if (rate_bucket >= 0 &&
+        (size_t)rate_bucket < MW_DNS_ASYNC_RATE_SLOTS &&
+        dns->async_rates[rate_bucket].pending >=
+            MW_DNS_ASYNC_MAX_PER_SOURCE &&
+        !dns_async_drop_oldest_locked(dns, rate_bucket)) {
         pthread_mutex_unlock(&dns->async_lock);
         return 0;
     }
     job->rate_bucket = rate_bucket;
+    job->queued_ms = now;
     dns->async_pending++;
     dns->async_pending_bytes += cost;
     if (job->client_tcp)
         dns->async_tcp_pending++;
+    if (rate_bucket >= 0 &&
+        (size_t)rate_bucket < MW_DNS_ASYNC_RATE_SLOTS)
+        dns->async_rates[rate_bucket].pending++;
     if (dns->async_jobs_tail)
         dns->async_jobs_tail->next = job;
     else
@@ -1462,56 +1551,18 @@ static mw_err send_udp_reply(mw_dns *dns, const unsigned char *reply,
 
 
 #ifndef _WIN32
-static int tcp_recv_nonblock(mw_sock_t fd, unsigned char *buf, size_t len)
-{
-    size_t got = 0;
-
-    while (got < len) {
-        ssize_t n = recv(fd, buf + got, len - got, 0);
-
-        if (n > 0) {
-            got += (size_t)n;
-            continue;
-        }
-        if (n < 0 && errno == EINTR)
-            continue;
-        return 0;
-    }
-    return 1;
-}
-
-static int tcp_send_frame_nonblock(mw_sock_t fd, const unsigned char *reply,
-                                   size_t len)
+static int tcp_send_frame_deadline(mw_sock_t fd, const unsigned char *reply,
+                                   size_t len, uint64_t deadline)
 {
     unsigned char hdr[2];
-    size_t off = 0;
 
-    if (len > 65535)
+    if (len > MW_DNS_MSG_MAX)
         return 0;
     hdr[0] = (unsigned char)(len >> 8);
     hdr[1] = (unsigned char)(len & 0xff);
-    while (off < 2) {
-        ssize_t n = send(fd, hdr + off, 2 - off, MSG_NOSIGNAL);
-
-        if (n > 0)
-            off += (size_t)n;
-        else if (n < 0 && errno == EINTR)
-            continue;
-        else
-            return 0;
-    }
-    off = 0;
-    while (off < len) {
-        ssize_t n = send(fd, reply + off, len - off, MSG_NOSIGNAL);
-
-        if (n > 0)
-            off += (size_t)n;
-        else if (n < 0 && errno == EINTR)
-            continue;
-        else
-            return 0;
-    }
-    return 1;
+    if (net_sock_send_all(fd, hdr, sizeof hdr, deadline) != MW_OK)
+        return 0;
+    return net_sock_send_all(fd, reply, len, deadline) == MW_OK;
 }
 
 static mw_err dns_handle_tcp_async(mw_dns *dns)
@@ -1519,10 +1570,12 @@ static mw_err dns_handle_tcp_async(mw_dns *dns)
     struct sockaddr_storage peer;
     socklen_t peer_len = sizeof peer;
     mw_sock_t conn;
-    unsigned char hdr[2], q[MW_DNS_MSG_MAX], reply[MW_DNS_MSG_MAX];
+    unsigned char hdr[2], q[MW_DNS_BUF_MAX], reply[MW_DNS_BUF_MAX];
     char site[MW_DNS_HOST_MAX];
     size_t qlen, rlen = 0;
+    uint64_t deadline;
     int needs = 0;
+    int rate_bucket = -1;
     mw_err rc;
 
     memset(&peer, 0, sizeof peer);
@@ -1533,14 +1586,31 @@ static mw_err dns_handle_tcp_async(mw_dns *dns)
         return net_sock_would_block(e) || net_sock_interrupted(e) ? MW_OK
                                                                  : MW_ERR_IO;
     }
-    if (!net_sock_set_nonblock(conn) ||
-        !tcp_recv_nonblock(conn, hdr, sizeof hdr)) {
+    if (!net_sock_set_nonblock(conn)) {
+        net_sock_close(conn);
+        return MW_ERR_IO;
+    }
+    deadline = deadline_after_ms(MW_DNS_TCP_CLIENT_WAIT_MS);
+    if (net_sock_recv_exact(conn, hdr, sizeof hdr, deadline) != MW_OK) {
         net_sock_close(conn);
         return MW_OK;
     }
     qlen = (size_t)(hdr[0] << 8 | hdr[1]);
-    if (qlen < 12 || qlen > sizeof q ||
-        !tcp_recv_nonblock(conn, q, qlen) || !is_query(q, qlen)) {
+    if (qlen < 12 || qlen > MW_DNS_MSG_MAX ||
+        net_sock_recv_exact(conn, q, qlen, deadline) != MW_OK) {
+        net_sock_close(conn);
+        return MW_OK;
+    }
+    if (!dns_async_admit(dns, &peer, mw_mono_ms(), &rate_bucket)) {
+        rlen = refused_reply(q, qlen, reply, sizeof reply);
+        if (rlen > 0) {
+            deadline = deadline_after_ms(MW_DNS_TCP_WRITE_WAIT_MS);
+            (void)tcp_send_frame_deadline(conn, reply, rlen, deadline);
+        }
+        net_sock_close(conn);
+        return MW_OK;
+    }
+    if (!is_query(q, qlen)) {
         net_sock_close(conn);
         return MW_OK;
     }
@@ -1551,8 +1621,10 @@ static mw_err dns_handle_tcp_async(mw_dns *dns)
         return rc;
     }
     if (!needs) {
-        if (rlen > 0)
-            (void)tcp_send_frame_nonblock(conn, reply, rlen);
+        if (rlen > 0) {
+            deadline = deadline_after_ms(MW_DNS_TCP_WRITE_WAIT_MS);
+            (void)tcp_send_frame_deadline(conn, reply, rlen, deadline);
+        }
         net_sock_close(conn);
         return MW_OK;
     }
@@ -1560,6 +1632,11 @@ static mw_err dns_handle_tcp_async(mw_dns *dns)
         struct dns_async_job *job = mw_calloc(1, sizeof *job);
 
         if (!job) {
+            rlen = refused_reply(q, qlen, reply, sizeof reply);
+            if (rlen > 0) {
+                deadline = deadline_after_ms(MW_DNS_TCP_WRITE_WAIT_MS);
+                (void)tcp_send_frame_deadline(conn, reply, rlen, deadline);
+            }
             net_sock_close(conn);
             return MW_ERR_NOMEM;
         }
@@ -1571,11 +1648,13 @@ static mw_err dns_handle_tcp_async(mw_dns *dns)
         memcpy(job->q, q, qlen);
         memcpy(job->site, site, sizeof job->site);
         (void)snprintf(job->ip, sizeof job->ip, "%s", dns->current_ip);
-        if (!dns_async_send(dns, job)) {
+        if (!dns_async_send(dns, job, rate_bucket)) {
             free(job);
             rlen = refused_reply(q, qlen, reply, sizeof reply);
-            if (rlen > 0)
-                (void)tcp_send_frame_nonblock(conn, reply, rlen);
+            if (rlen > 0) {
+                deadline = deadline_after_ms(MW_DNS_TCP_WRITE_WAIT_MS);
+                (void)tcp_send_frame_deadline(conn, reply, rlen, deadline);
+            }
             net_sock_close(conn);
             return MW_OK;
         }
@@ -1588,8 +1667,8 @@ mw_err mw_dns_handle(mw_dns *dns)
 {
     struct sockaddr_storage client;
     socklen_t client_len = sizeof client;
-    unsigned char q[MW_DNS_MSG_MAX];
-    unsigned char reply[MW_DNS_MSG_MAX];
+    unsigned char q[MW_DNS_BUF_MAX];
+    unsigned char reply[MW_DNS_BUF_MAX];
     char site[MW_DNS_HOST_MAX];
     size_t rlen = 0;
     int n;
@@ -1626,14 +1705,26 @@ mw_err mw_dns_handle(mw_dns *dns)
 #endif
         break;
     }
-    if ((size_t)n > sizeof q || !is_query(q, (size_t)n))
+    if ((size_t)n > sizeof q || (size_t)n > MW_DNS_UDP_MAX)
         return MW_OK; /* dropped: not something we forward */
 
 #ifndef _WIN32
     if (dns->async_started) {
         int needs = 0;
+        int rate_bucket = -1;
         struct dns_async_job *job;
 
+        if (!dns_async_admit(dns, &client, mw_mono_ms(), &rate_bucket)) {
+            if (is_query(q, (size_t)n)) {
+                rlen = refused_reply(q, (size_t)n, reply, sizeof reply);
+                if (rlen > 0)
+                    (void)send_udp_reply(dns, reply, rlen, &client,
+                                         client_len);
+            }
+            return MW_OK;
+        }
+        if (!is_query(q, (size_t)n))
+            return MW_OK;
         rc = precheck_query(dns, q, (size_t)n, reply, sizeof reply, &rlen,
                             &needs, site);
         if (rc != MW_OK)
@@ -1657,7 +1748,7 @@ mw_err mw_dns_handle(mw_dns *dns)
         memcpy(job->q, q, (size_t)n);
         memcpy(job->site, site, sizeof job->site);
         (void)snprintf(job->ip, sizeof job->ip, "%s", dns->current_ip);
-        if (!dns_async_send(dns, job)) {
+        if (!dns_async_send(dns, job, rate_bucket)) {
             free(job);
             rlen = refused_reply(q, (size_t)n, reply, sizeof reply);
             if (rlen > 0)
@@ -1667,24 +1758,24 @@ mw_err mw_dns_handle(mw_dns *dns)
         return MW_OK;
     }
 #endif
+    if (!is_query(q, (size_t)n))
+        return MW_OK;
     rc = resolve_query(dns, q, (size_t)n, reply, sizeof reply, &rlen, 0,
                        site);
     if (rc != MW_OK)
         return rc;
     if (rlen > 0)
         (void)send_udp_reply(dns, reply, rlen, &client, client_len);
-    /* Remembered only once the query was answered: a failed lookup is not a
-     * visit. */
-    if (site[0])
-        dns->site_cb(dns->site_user, site, NULL, dns->current_ip);
+    /* Resolver queries only check existing memory; new sites are recorded
+     * only through the authenticated browser site-visit IPC. */
     return MW_OK;
 }
 
 mw_err mw_dns_handle_tcp(mw_dns *dns)
 {
     mw_sock_t conn = MW_SOCK_INVALID;
-    unsigned char q[MW_DNS_MSG_MAX];
-    unsigned char reply[MW_DNS_MSG_MAX];
+    unsigned char q[MW_DNS_BUF_MAX];
+    unsigned char reply[MW_DNS_BUF_MAX];
     unsigned char header[2];
     char site[MW_DNS_HOST_MAX];
     uint64_t deadline;
@@ -1743,8 +1834,6 @@ mw_err mw_dns_handle_tcp(mw_dns *dns)
         return MW_OK; /* client vanished */
     }
     net_sock_close(conn);
-    if (site[0])
-        dns->site_cb(dns->site_user, site, NULL, dns->current_ip);
     return MW_OK;
 
 drop:
@@ -1922,6 +2011,7 @@ mw_err mw_dns_enable_async(mw_dns *dns)
         return MW_ERR_INVALID;
     if (dns->async_started)
         return MW_OK;
+    dns->async_stop = 0;
     if (pipe(dns->async_pipe) != 0)
         return MW_ERR_IO;
     if (fcntl(dns->async_pipe[0], F_SETFL, O_NONBLOCK) != 0 ||
@@ -1960,7 +2050,6 @@ mw_err mw_dns_enable_async(mw_dns *dns)
             return MW_ERR_IO;
         }
     }
-    dns->async_stop = 0;
     if (!net_sock_set_nonblock(dns->udp_fd)) {
         pthread_mutex_lock(&dns->async_lock);
         dns->async_stop = 1;
@@ -2013,21 +2102,22 @@ mw_err mw_dns_async_poll(mw_dns *dns)
         int rate_bucket = done->rate_bucket;
 
         list = done->next;
-        if (done->rc == MW_OK && done->rlen > 0) {
-            if (tcp)
-                (void)tcp_send_frame_nonblock(done->tcp_conn, done->reply,
-                                              done->rlen);
-            else
+        if (done->rlen > 0) {
+            if (tcp) {
+                uint64_t deadline =
+                    deadline_after_ms(MW_DNS_TCP_WRITE_WAIT_MS);
+
+                (void)tcp_send_frame_deadline(done->tcp_conn, done->reply,
+                                              done->rlen, deadline);
+            } else {
                 (void)send_udp_reply(dns, done->reply, done->rlen,
                                      &done->client, done->client_len);
+            }
         } else if (done->rc != MW_OK) {
             result = done->rc;
         }
         if (tcp)
             net_sock_close(done->tcp_conn);
-        if (done->site[0] && dns->site_cb && done->rc == MW_OK &&
-            done->rlen > 0)
-            dns->site_cb(dns->site_user, done->site, NULL, done->ip);
         free(done);
         pthread_mutex_lock(&dns->async_lock);
         dns_async_release_locked(dns, tcp ? 1u : 0u, rate_bucket);

@@ -129,7 +129,6 @@ static DWORD WINAPI service_runtime(void)
     char data[1024];
     char logs[1024];
     char log_path[1200];
-    char path[128];
     DWORD exit_code = NO_ERROR;
     mw_err rc;
 
@@ -156,8 +155,7 @@ static DWORD WINAPI service_runtime(void)
                                 "network monitor unavailable; network events"
                                 " disabled");
     }
-    if (mw_ipc_default_path(path, sizeof path) != MW_OK ||
-        mw_ipc_server_open(path, &ipc) != MW_OK) {
+    if (mw_ipc_server_open_default(&ipc) != MW_OK) {
         exit_code = MW_SVC_EXIT_IPC;
         (void)mw_eventlog_write(log, MW_LOG_ERROR,
                                 "service cannot open IPC endpoint");

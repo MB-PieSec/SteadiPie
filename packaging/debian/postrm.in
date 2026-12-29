@@ -1,23 +1,53 @@
 #!/bin/sh
 # @MW_PRODUCT_NAME@ postrm: reload systemd after unit removal and delete state
 # only on purge. On plain remove, settings/history/logs are kept (conffiles
-# stay until purge by dpkg).
+# stay until purge by dpkg). If pre-removal cleanup could not restore DNS,
+# firewall or timezone state, purge keeps the recovery files in /run and
+# /var/lib and tells the administrator how to recover.
 set -u
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
 
 root=${DPKG_ROOT:-}
 root=${root%/}
 slug=@MW_PRODUCT_SLUG@
+unit="$slug.service"
+
+rootless_dpkg_root() {
+    [ -n "${DPKG_ROOT:-}" ] && [ -n "$root" ]
+}
+
+systemd_daemon_reload() {
+    if rootless_dpkg_root; then
+        echo "warning: $slug: skipping systemctl daemon-reload under non-root DPKG_ROOT" >&2
+        return 0
+    fi
+    if command -v deb-systemd-invoke >/dev/null 2>&1; then
+        deb-systemd-invoke daemon-reload >/dev/null 2>&1 || true
+    elif command -v systemctl >/dev/null 2>&1; then
+        systemctl daemon-reload >/dev/null 2>&1 || true
+    fi
+}
 
 case "${1:-}" in
     remove|purge)
-        if command -v systemctl >/dev/null 2>&1; then
-            systemctl daemon-reload >/dev/null 2>&1 || true
-        fi
+        systemd_daemon_reload
         ;;
 esac
 
 if [ "${1:-}" = "purge" ]; then
-    rm -rf "$root/var/lib/$slug" "$root/var/log/$slug" "$root/run/$slug"
+    marker="$root/run/$slug/cleanup-pending"
+    cleanup_pending=0
+    if [ -f "$marker" ] && [ ! -L "$marker" ]; then
+        cleanup_pending=1
+    fi
+    if [ "$cleanup_pending" -eq 1 ]; then
+        echo "warning: $slug cleanup is still pending; preserving $root/var/lib/$slug and $root/run/$slug" >&2
+        echo "  Recovery state was not deleted. Restore the system, then remove those directories manually." >&2
+        rm -rf "$root/var/log/$slug"
+    else
+        rm -rf "$root/var/lib/$slug" "$root/var/log/$slug" "$root/run/$slug"
+    fi
     rm -f "$root/etc/$slug/users.conf" "$root/etc/$slug/daemon.conf"
     rm -f "$root/etc/$slug"/.users.conf.*
     rmdir "$root/etc/$slug" 2>/dev/null || true

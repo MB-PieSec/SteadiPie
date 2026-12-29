@@ -368,8 +368,11 @@ function mwApplyOverrides(cfg) {
 
   if (lang) {
     wrapIntl("DateTimeFormat", lang, tz);
-    wrapIntl("NumberFormat", lang, null);
-    wrapIntl("Collator", lang, null);
+    for (const name of ["NumberFormat", "Collator", "PluralRules",
+                        "RelativeTimeFormat", "ListFormat", "DisplayNames",
+                        "Segmenter", "DurationFormat"]) {
+      wrapIntl(name, lang, null);
+    }
   } else if (tz) {
     wrapIntl("DateTimeFormat", null, tz);
   }
@@ -531,24 +534,51 @@ function mwApplyOverrides(cfg) {
       if (pinned && pinned !== ua) {
         patchProperty(W.navigator, "userAgent", pinned);
         const uad = W.navigator.userAgentData;
-        if (uad && typeof uad.getHighEntropyValues === "function") {
-          const origGEHV = uad.getHighEntropyValues.bind(uad);
-          uad.getHighEntropyValues = (hints) =>
-            origGEHV(hints).then((data) => {
-              if (Array.isArray(data.brands)) {
-                data.brands = data.brands.map((b) => {
-                  if (/Chrome|Chromium|Google Chrome|Microsoft Edge|Brave/
-                      .test(b.brand)) {
-                    return { brand: b.brand, version: String(major) };
-                  }
-                  return b;
-                });
-              }
-              if (typeof data.uaFullVersion === "string") {
-                data.uaFullVersion = major + ".0.0.0";
-              }
-              return data;
-            });
+        const pinBrands = (brands) => brands.map((b) => {
+          if (/Chrome|Chromium|Google Chrome|Microsoft Edge|Brave/
+              .test(b.brand)) {
+            return { brand: b.brand, version: String(major) };
+          }
+          return { brand: b.brand, version: b.version };
+        });
+        if (uad) {
+          if (Array.isArray(uad.brands)) {
+            const lowBrands = pinBrands(uad.brands);
+            try {
+              Object.defineProperty(uad, "brands", {
+                get: () => lowBrands.map((b) => Object.assign({}, b)),
+                configurable: true,
+              });
+            } catch (err) { /* frozen brands */ }
+          }
+          if (typeof uad.toJSON === "function") {
+            const origToJSON = uad.toJSON.bind(uad);
+            try {
+              Object.defineProperty(uad, "toJSON", {
+                value: () => {
+                  const data = origToJSON();
+                  if (data && Array.isArray(data.brands))
+                    data.brands = pinBrands(data.brands);
+                  if (typeof data.uaFullVersion === "string")
+                    data.uaFullVersion = major + ".0.0.0";
+                  return data;
+                },
+                configurable: true,
+              });
+            } catch (err) { /* frozen toJSON */ }
+          }
+          if (typeof uad.getHighEntropyValues === "function") {
+            const origGEHV = uad.getHighEntropyValues.bind(uad);
+            uad.getHighEntropyValues = (hints) =>
+              origGEHV(hints).then((data) => {
+                if (Array.isArray(data.brands))
+                  data.brands = pinBrands(data.brands);
+                if (typeof data.uaFullVersion === "string") {
+                  data.uaFullVersion = major + ".0.0.0";
+                }
+                return data;
+              });
+          }
         }
       }
     }

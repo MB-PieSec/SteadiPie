@@ -19,7 +19,7 @@ The lab needs `python3`, `xwininfo`, `xwd`, `libX11`, `libXtst`, `labctl` (in
 the lab PATH), an X display with exactly one visible CUI client window for the
 product, and permission to create its namespaces/nftables. If your
 `XAUTHORITY` file lives under `/run`, the lab's private `/run` tmpfs hides it:
-copy it to a readable path (for example `/tmp/opencode/xauth`) and pass that
+copy it to a readable path (for example `/tmp/steadipie-xauth`) and pass that
 as `XAUTHORITY` to the lab command. The script requires the CUI client window
 to map, checks that its captured XWD image changes on the animated Dashboard,
 then clicks Profiles and checks that the image becomes stable. `--self-check`

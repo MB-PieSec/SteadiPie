@@ -107,10 +107,9 @@ static mw_err curl_ensure(void)
  * while our ruleset is applied. */
 static int on_sockopt(void *clientp, curl_socket_t fd, curlsocktype purpose)
 {
-    int mark = (int)(intptr_t)clientp;
-
+    (void)clientp;
     (void)purpose;
-    (void)setsockopt(fd, SOL_SOCKET, SO_MARK, &mark, sizeof mark);
+    mw_nft_mark_socket((int)fd);
     return CURL_SOCKOPT_OK;
 }
 #endif

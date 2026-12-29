@@ -26,6 +26,11 @@ static int arm_fsync_after_backup_unlink;
 static int fail_fsync_dir_now;
 static int fail_rename_next;
 static int fail_rename_skip;
+static const char *race_target;
+static const char *race_source;
+static dev_t race_dev;
+static ino_t race_ino;
+static int race_armed;
 
 int __real_unlinkat(int dirfd, const char *path, int flags);
 int __wrap_unlinkat(int dirfd, const char *path, int flags)
@@ -79,6 +84,16 @@ int __wrap_fsync(int fd)
             fail_fsync_dir_now = 0;
             errno = EIO;
             return -1;
+        }
+    }
+    if (race_armed) {
+        struct stat st;
+
+        if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) &&
+            st.st_dev == race_dev && st.st_ino == race_ino &&
+            race_target && race_source) {
+            race_armed = 0;
+            (void)rename(race_source, race_target);
         }
     }
     return __real_fsync(fd);
@@ -1251,6 +1266,59 @@ static void test_rename_failure_cleanup(void)
     MW_CHECK(count_product_temps() == 0);
     MW_CHECK(access(path, F_OK) != 0);
     MW_CHECK(access(backup, F_OK) != 0);
+    mw_rc_free(&rc);
+
+    /* A concurrent atomic replacement during the in-place write must not be
+     * reported as success: the path no longer names the written inode, so the
+     * operation fails and restores the original. */
+    path_of(path, sizeof path, "replace.conf");
+    backup_name(backup, sizeof backup, path);
+    (void)unlink(path);
+    (void)unlink(backup);
+    {
+        char replacement[320];
+        struct stat st;
+
+        (void)snprintf(replacement, sizeof replacement, "%s.replace", path);
+        (void)unlink(replacement);
+        MW_CHECK(write_text(path, original, 0644) == MW_OK);
+        MW_CHECK(write_text(replacement, "foreign replacement\n", 0644) ==
+                 MW_OK);
+        memset(&rc, 0, sizeof rc);
+        MW_CHECK(mw_rc_capture(&rc, path) == MW_OK);
+        MW_CHECK(stat(path, &st) == 0);
+        race_target = path;
+        race_source = replacement;
+        race_dev = st.st_dev;
+        race_ino = st.st_ino;
+        race_armed = 1;
+        MW_CHECK(mw_rc_point(&rc, "127.0.0.1") == MW_ERR_IO);
+        MW_CHECK(race_armed == 0);
+        MW_CHECK(access(backup, F_OK) != 0);
+        MW_CHECK(count_product_temps() == 0);
+        got = read_text(path);
+        MW_CHECK_STR(got, original);
+        free(got);
+        race_target = race_source = NULL;
+        mw_rc_free(&rc);
+        (void)unlink(replacement);
+    }
+
+    /* A missing original restored after another manager created a foreign
+     * replacement must preserve that file and only remove the backup. */
+    path_of(path, sizeof path, "missingforeign.conf");
+    backup_name(backup, sizeof backup, path);
+    (void)unlink(path);
+    (void)unlink(backup);
+    memset(&rc, 0, sizeof rc);
+    MW_CHECK(mw_rc_capture(&rc, path) == MW_OK && rc.kind == MW_RC_MISSING);
+    MW_CHECK(mw_rc_point(&rc, "127.0.0.1") == MW_OK);
+    MW_CHECK(write_text(path, "nameserver 203.0.113.53\n", 0644) == MW_OK);
+    MW_CHECK(mw_rc_restore(&rc) == MW_OK);
+    MW_CHECK(access(backup, F_OK) != 0);
+    got = read_text(path);
+    MW_CHECK_STR(got, "nameserver 203.0.113.53\n");
+    free(got);
     mw_rc_free(&rc);
 
     /* Symlink restore rename failure keeps the backup and removes the temp

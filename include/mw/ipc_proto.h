@@ -66,7 +66,7 @@
 #define MW_IPC_HISTORY_IP_MAX                  64
 #define MW_IPC_HISTORY_PASS_MIN                8
 #define MW_IPC_HISTORY_PASS_MAX                256
-#define MW_IPC_DNS_MSG_MAX                     4096
+#define MW_IPC_DNS_MSG_MAX                     65535
 #define MW_IPC_DNS_EXEMPT_MAX                  8
 #define MW_IPC_DNS_ALLOW_MAX                   16
 #define MW_IPC_DNS_HOST_MAX                    256

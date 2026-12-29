@@ -25,6 +25,7 @@
 #define MW_GWMON_MAX_READS 64 /* bounded: an oversized dump gives up instead
                                * of spinning forever; giving up never counts
                                * as a match (out->known stays 0). */
+#define MW_GWMON_ROUTE_TIMEOUT_MS 500 /* total deadline for one route dump */
 #define MW_GWMON_WG_TIMEOUT_MS 500 /* total deadline for the generic-netlink
                                     * WireGuard lookup; a missing/silent
                                     * kernel response fails closed promptly
@@ -626,6 +627,7 @@ mw_err mw_gwmon_lookup(mw_ip_family family, mw_gw_state *out)
     int fd;
     int reads;
     int found = 0;
+    long long deadline;
 
     if (!out)
         return MW_ERR_INVALID;
@@ -656,9 +658,16 @@ mw_err mw_gwmon_lookup(mw_ip_family family, mw_gw_state *out)
         return MW_ERR_IO;
     }
 
+    deadline = wg_mono_ms();
+    if (deadline >= 0)
+        deadline += MW_GWMON_ROUTE_TIMEOUT_MS;
     for (reads = 0; reads < MW_GWMON_MAX_READS; reads++) {
         ssize_t got;
 
+        if (deadline < 0 || !wg_recv_ready(fd, deadline)) {
+            close(fd);
+            return MW_ERR_TIMEOUT;
+        }
         got = recv(fd, buf.bytes, sizeof buf.bytes, 0);
         if (got < 0) {
             if (errno == EINTR) {

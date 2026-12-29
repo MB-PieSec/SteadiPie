@@ -64,15 +64,19 @@ included in the package.
   service, firewall rules, DNS takeover and timezone untouched. Debian's
   `postrm` deletes `/var/lib/<slug>`, `/var/log/<slug>`, `/run/<slug>`,
   generated `users.conf`, operator `daemon.conf` and stale users.conf temp
-  files only on purge; RPM `%postun` and Arch `post_remove` only reload
-  systemd and never delete user data, config or logs (there is no automatic
-  purge step). The post-install hook (Debian `postinst`, RPM `%post`, Arch
-  `post_install`) adds the installing user (`SUDO_USER`/`PKEXEC_UID`) to
-  `/etc/<slug>/users.conf` safely and normalizes `/etc/<slug>` to 0755. A
-  fresh install reloads systemd, enables and starts the service (disarmed by
-  default); an upgrade/reconfigure reloads and runs `try-restart` only (RPM
-  `%post`/Arch `post_upgrade`), so a stopped or disabled service stays that
-  way.
+  files only on purge; if `prerm` failed to restore DNS/firewall/timezone it
+  leaves a `/run/<slug>/cleanup-pending` marker and purge preserves the
+  recovery state in `/run/<slug>` and `/var/lib/<slug>`. RPM `%postun` and
+  Arch `post_remove` only reload systemd and never delete user data, config or
+  logs (there is no automatic purge step). The post-install hook (Debian
+  `postinst`, RPM `%post`, Arch `post_install`) adds the installing user
+  (`SUDO_USER`/`PKEXEC_UID`) to `/etc/<slug>/users.conf` safely and
+  normalizes `/etc/<slug>` to 0755. A fresh install reloads systemd, enables
+  and starts the service (disarmed by default); an upgrade/reconfigure reloads
+  and runs `try-restart` only (RPM `%post`/Arch `post_upgrade`), so a stopped
+  or disabled service stays that way. Debian records a removal marker so
+  reinstalling after remove (without purge) enables and starts the service
+  again as a fresh install.
 
 ## Settings
 

@@ -56,7 +56,11 @@ Related: [firewall and kill switch](FIREWALL.md) · [DNS](DNS.md) ·
   root-owned files and D-Bus/Polkit helpers but drops its capabilities to
   `CAP_NET_ADMIN`, permitted-only `CAP_NET_BIND_SERVICE` and `CAP_CHOWN` and
   sets `no_new_privs` at startup; see `docs/PRIVILEGES.md` for the ledger and
-  the helper-process proposals for a future non-root daemon.
+  the helper-process proposals for a future non-root daemon. IP/geo/reputation
+  HTTPS fetches run in a short-lived `--internal-netjob` worker that drops to
+  UID/GID `nobody` (65534 fallback) with only `CAP_NET_ADMIN` for `SO_MARK`
+  socket attribution, so remote-answer parsing has no UID 0 or root file
+  access.
 - The UI, CLI, and browser extension are untrusted clients; they may only
   request changes over IPC.
 - All external input (IPC, config, extension messages, DNS, HTTP) is treated
@@ -760,8 +764,9 @@ Related: [firewall and kill switch](FIREWALL.md) · [DNS](DNS.md) ·
   profiles/rules/apps/appearance IPC (validated and persisted atomically in
   the private data dir, with resolver rules synced to the forwarder),
   event log/export and unsafe-period tracking, encrypted site history with
-  mismatch/action IPC and resolver history hooks (locked until
-  unlocked/created, passphrases hex-only and wiped, hostnames only), browser
+  mismatch/action IPC and resolver history checks (locked until
+  unlocked/created, passphrases hex-only and wiped, hostnames only; new
+  records come only from authenticated browser site-visit IPC), browser
   context/status, geo/reputation, leak self-test and Windows diagnostics are
   all implemented. Windows executable-path rules map to WFP app-id filters
   and clear/replace the app key range in the same WFP transaction, with live

@@ -265,5 +265,9 @@ restores DNS and timezone, and keeps state on remove. Use
 `sudo apt purge steadipie` (`dpkg --purge steadipie`) on Debian to delete
 `/var/lib/steadipie`, `/var/log/steadipie`, generated `users.conf` and the
 optional `daemon.conf` as well; RPM and Arch removal has no automatic purge
-step. The encrypted site history lives under the state directory above;
+step. If DNS, firewall, or timezone cleanup failed during `prerm`, a
+`/run/steadipie/cleanup-pending` marker makes purge preserve `/run/steadipie`
+and `/var/lib/steadipie` (and warns) so recovery state is not destroyed;
+reinstall the package or finish recovery before removing those directories
+manually. The encrypted site history lives under the state directory above;
 deleting it is irreversible — use the UI's export first if you need it.

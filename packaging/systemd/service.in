@@ -23,6 +23,9 @@ WatchdogSec=60
 Restart=on-failure
 RestartSec=2
 
+# Never resolve root helper binaries through /usr/local or a user PATH.
+Environment=PATH=/usr/sbin:/usr/bin:/sbin:/bin
+
 # The daemon starts DISARMED by default (TD4). "Arm at startup" is an
 # explicit persisted UI setting (ks_arm_at_startup in settings.conf, off by
 # default); the service does not pass --kill-switch. Optional operator flags

@@ -1615,8 +1615,13 @@ int main(void)
         MW_CHECK(mw_ksctl_observe(&ctl, &expected, 10, &obs) == MW_OK &&
                  obs.to == MW_KS_ARMED_OK);
         rec.fail_applies = 1;
+        obs.from = MW_KS_PAUSED_BY_USER;
+        obs.to = MW_KS_PAUSED_BY_USER;
+        obs.changed = 7;
         MW_CHECK(mw_ksctl_observe(&ctl, &expected_other, 11, &obs) ==
                  MW_ERR_IO);
+        MW_CHECK(obs.from == MW_KS_ARMED_OK && obs.to == MW_KS_ARMED_OK &&
+                 obs.changed == 0);
         /* BUG-120: the failed transition is rolled back in memory and the
          * backend restored to the old ARMED_OK baseline table. */
         MW_CHECK(mw_ksctl_state(&ctl) == MW_KS_ARMED_OK);
@@ -1958,6 +1963,30 @@ int main(void)
             MW_CHECK(mw_ksctl_state(&gctl) == MW_KS_ARMED_OK);
             MW_CHECK(mw_ksctl_pin_blocked(&gctl) == 0);
             MW_CHECK(fw_armed(gfw) == 1);
+            mw_fw_close(gfw);
+        }
+
+        /* The routed-gateway path must also compare IPv6 pins canonically,
+         * not by strcmp against the kernel's canonical gateway text. */
+        {
+            mw_nft_config v6cfg;
+
+            memset(&v6cfg, 0, sizeof v6cfg);
+            MW_CHECK(mw_nft_pin_parse(
+                         "[2001:0DB8:0000:0000:0000:0000:0000:0001]:51820",
+                         &v6cfg.pins[0]) == MW_OK);
+            v6cfg.pin_count = 1;
+            memset(&ggw, 0, sizeof ggw);
+            ggw.known = 1;
+            ggw.gw = ip_of("2001:db8::1");
+            MW_CHECK(mw_fw_open("mock", &gfw) == MW_OK);
+            MW_CHECK(mw_ksctl_init(&gctl, gfw, &v6cfg, &expected, 0) ==
+                     MW_OK);
+            mw_ksctl_set_gateway(&gctl, &ggw);
+            MW_CHECK(mw_ksctl_observe(&gctl, &expected, 910, &gres) ==
+                     MW_OK);
+            MW_CHECK(mw_ksctl_state(&gctl) == MW_KS_ARMED_OK);
+            MW_CHECK(mw_ksctl_pin_blocked(&gctl) == 0);
             mw_fw_close(gfw);
         }
     }

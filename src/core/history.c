@@ -18,8 +18,8 @@
 /* Bounds a file from a hostile disk: > MW_HISTORY_MAX records can never be
  * legitimate, and Argon2id must not be asked for absurd memory. */
 #define MW_HISTORY_FILE_MAX  (512u * 1024u)
-#define MW_HISTORY_OPS_MAX   16ull
-#define MW_HISTORY_MEM_MAX   (1ull << 30)
+#define MW_HISTORY_OPS_MAX   4ull
+#define MW_HISTORY_MEM_MAX   (128ull * 1024ull * 1024ull)
 
 /* The generated key has to fit the store's fixed-size field. */
 typedef char mw_history_key_fits[

@@ -337,7 +337,28 @@ int main(int argc, char **argv)
         MW_CHECK(send_json(p.socket, "{\"id\":1,\"cmd\":\"status\"}", 1,
                            &reply) == 1);
         MW_CHECK(strcmp(mw_json_str(&reply, "killswitch"), "init") == 0);
+        /* Saving an unrelated setting must preserve the fail-closed intent
+         * on disk so the next clean start does not silently disarm. */
+        MW_CHECK(send_json(p.socket,
+                           "{\"id\":47,\"cmd\":\"set-appearance\","
+                           "\"theme\":0,\"accent\":0,"
+                           "\"reduce_motion\":0}", 47, &reply) == 1);
+        len = read_file(p.config, buf, sizeof buf);
+        MW_CHECK(len > 0 && strstr(buf, "ks_arm_at_startup = 1") != NULL);
         MW_CHECK(stop_daemon(pid));
+        (void)unlink(p.state);
+        (void)unlink(p.socket);
+        pid = start_daemon(&p);
+        MW_CHECK(pid > 0);
+        if (pid > 0) {
+            MW_CHECK(wait_listen(p.socket));
+            MW_CHECK(wait_nonempty(p.state));
+            len = read_file(p.state, buf, sizeof buf);
+            MW_CHECK(len > 0 &&
+                     strstr(buf, "generated kill-switch ruleset") != NULL);
+            MW_CHECK(stop_daemon(pid));
+        }
+        clean(&p);
     }
 
     /* 5. Existing zero-byte config is treated as unreadable: no-gate startup
@@ -391,6 +412,140 @@ int main(int argc, char **argv)
         MW_CHECK(len > 0 &&
                  strstr(buf, "adopting surviving firewall rules") != NULL);
         MW_CHECK(stop_daemon(pid));
+    }
+
+    /* 7. Missing offline geo database is degraded, never fatal before the
+     * fail-closed kill switch is initialized (DEB-04). */
+    clean(&p);
+    MW_CHECK(write_file(p.config,
+                        "ks_arm_at_startup = 1\n"
+                        "ks_expected = 198.51.100.7\n"
+                        "geo_mode = 2\n"
+                        "geo_db = /nonexistent/steadipie-test.mmdb\n",
+                        0600) != 0);
+    pid = start_daemon(&p);
+    MW_CHECK(pid > 0);
+    if (pid > 0) {
+        MW_CHECK(wait_listen(p.socket));
+        MW_CHECK(wait_nonempty(p.state));
+        len = read_file(p.state, buf, sizeof buf);
+        MW_CHECK(len > 0 &&
+                 strstr(buf, "generated kill-switch ruleset") != NULL);
+        MW_CHECK(send_json(p.socket, "{\"id\":1,\"cmd\":\"status\"}", 1,
+                           &reply) == 1);
+        MW_CHECK(strcmp(mw_json_str(&reply, "killswitch"), "init") == 0);
+        MW_CHECK(stop_daemon(pid));
+    }
+
+    /* 8. Invalid DNS options still fail startup, but only after the kill
+     * switch has installed fail-closed rules; startup cleanup leaves them. */
+    clean(&p);
+    MW_CHECK(write_file(p.config,
+                        "ks_arm_at_startup = 1\n"
+                        "ks_expected = 198.51.100.7\n",
+                        0600) != 0);
+    pid = fork();
+    MW_CHECK(pid >= 0);
+    if (pid == 0) {
+        execl(MW_DAEMON_PATH, MW_DAEMON_PATH, "--socket", p.socket,
+              "--log", p.log, "--profiles", p.profiles, "--rules",
+              p.rules, "--apps", p.apps, "--history", p.history,
+              "--config", p.config, "--fw-backend", "mock", "--tz-backend",
+              "mock", "--cgroup-root", p.cgroup, "--dns-takeover",
+              (char *)NULL);
+        _exit(127);
+    }
+    if (pid > 0) {
+        int st = 0;
+        pid_t r;
+
+        do {
+            r = waitpid(pid, &st, 0);
+        } while (r < 0 && errno == EINTR);
+        MW_CHECK(r == pid && WIFEXITED(st) && WEXITSTATUS(st) != 0);
+        len = read_file(p.state, buf, sizeof buf);
+        MW_CHECK(len > 0 &&
+                 strstr(buf, "generated kill-switch ruleset") != NULL);
+    }
+
+    /* 9. Rule/profile apply failures are reported and roll back both live
+     * state and the files (DEB-19). */
+    {
+        char fail[400];
+        const char *old_fail = getenv("MW_FW_MOCK_FAIL_FILE");
+        char old_val[400] = "";
+        int had_fail = old_fail != NULL;
+        int ffd;
+
+        if (old_fail)
+            (void)snprintf(old_val, sizeof old_val, "%s", old_fail);
+        (void)snprintf(fail, sizeof fail, "%s/fw-fail", dir);
+        (void)unlink(fail);
+        MW_CHECK(setenv("MW_FW_MOCK_FAIL_FILE", fail, 1) == 0);
+        clean(&p);
+        MW_CHECK(write_file(p.config,
+                            "ks_arm_at_startup = 1\n"
+                            "ks_expected = 198.51.100.7\n",
+                            0600) != 0);
+        pid = start_daemon(&p);
+        MW_CHECK(pid > 0);
+        if (pid > 0) {
+            int i, armed = 0;
+
+            MW_CHECK(wait_listen(p.socket));
+            MW_CHECK(wait_nonempty(p.state));
+            MW_CHECK(send_json(p.socket,
+                               "{\"id\":38,\"cmd\":\"panic\"}",
+                               38, &reply) == 1);
+            MW_CHECK(send_json(p.socket,
+                               "{\"id\":31,\"cmd\":\"resume\"}",
+                               31, &reply) == 1);
+            for (i = 0; i < 50; i++) {
+                if (send_json(p.socket,
+                              "{\"id\":1,\"cmd\":\"status\"}",
+                              1, &reply) == 1 &&
+                    mw_json_str(&reply, "killswitch") &&
+                    strcmp(mw_json_str(&reply, "killswitch"),
+                           "armed-ok") == 0) {
+                    armed = 1;
+                    break;
+                }
+                wait_ms(20);
+            }
+            MW_CHECK(armed);
+            ffd = open(fail, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+            MW_CHECK(ffd >= 0);
+            if (ffd >= 0)
+                MW_CHECK(close(ffd) == 0);
+            {
+                const char *err;
+
+                MW_CHECK(send_json(
+                             p.socket,
+                             "{\"id\":48,\"cmd\":\"set-rules\","
+                             "\"rules\":\"cgroup|steadipie-run/fail.scope|"
+                             "block|\\n\"}",
+                             48, &reply) == -1);
+                err = mw_json_str(&reply, "error");
+                MW_CHECK(err && strcmp(err, "cannot apply rules") == 0);
+                MW_CHECK(access(p.rules, F_OK) != 0);
+                MW_CHECK(send_json(
+                             p.socket,
+                             "{\"id\":28,\"cmd\":\"set-profiles\","
+                             "\"profiles\":\"home||DE|follow-ip||\\n\"}",
+                             28, &reply) == -1);
+                err = mw_json_str(&reply, "error");
+                MW_CHECK(err && strcmp(err, "cannot apply profiles") == 0);
+                MW_CHECK(access(p.profiles, F_OK) != 0);
+            }
+            (void)unlink(fail);
+            MW_CHECK(stop_daemon(pid));
+        }
+        if (had_fail)
+            (void)setenv("MW_FW_MOCK_FAIL_FILE", old_val, 1);
+        else
+            (void)unsetenv("MW_FW_MOCK_FAIL_FILE");
+        clean(&p);
     }
 
     (void)close(notify_fd);

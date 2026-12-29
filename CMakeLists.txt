@@ -873,6 +873,20 @@ configure_file(
     ${CMAKE_BINARY_DIR}/conffiles
     @ONLY)
 configure_file(
+    packaging/debian/copyright.in
+    ${CMAKE_BINARY_DIR}/copyright
+    @ONLY)
+find_program(MW_GZIP_EXECUTABLE gzip)
+if(MW_GZIP_EXECUTABLE)
+    execute_process(
+        COMMAND ${MW_GZIP_EXECUTABLE} -n -c ${CMAKE_SOURCE_DIR}/CHANGELOG.md
+        OUTPUT_FILE ${CMAKE_BINARY_DIR}/changelog.gz
+        RESULT_VARIABLE MW_CHANGELOG_GZIP_RC)
+    if(NOT MW_CHANGELOG_GZIP_RC EQUAL 0)
+        message(FATAL_ERROR "cannot compress CHANGELOG.md with gzip")
+    endif()
+endif()
+configure_file(
     packaging/desktop/application.desktop.in
     ${CMAKE_BINARY_DIR}/${MW_PRODUCT_SLUG}.desktop
     @ONLY)
@@ -1106,8 +1120,20 @@ foreach(_browser chromium firefox)
                 DESTINATION ${CMAKE_INSTALL_DATADIR}/${MW_PRODUCT_SLUG}/extension/${_browser}/icons)
     endforeach()
 endforeach()
-install(FILES README.md CHANGELOG.md LICENSE SECURITY.md docs/RECOVERY.md docs/SHUTDOWN.md docs/INSTALL_TEST.md docs/THREAT_MODEL.md docs/WINDOWS.md
+file(GLOB _mw_doc_md RELATIVE ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/docs/*.md)
+install(FILES README.md CHANGELOG.md LICENSE SECURITY.md ${_mw_doc_md}
         DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/${MW_PRODUCT_SLUG})
+install(FILES ${CMAKE_BINARY_DIR}/copyright
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/${MW_PRODUCT_SLUG})
+if(EXISTS ${CMAKE_BINARY_DIR}/changelog.gz)
+    install(FILES ${CMAKE_BINARY_DIR}/changelog.gz
+            DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/${MW_PRODUCT_SLUG})
+endif()
+install(DIRECTORY docs/
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/${MW_PRODUCT_SLUG}/docs
+        FILES_MATCHING PATTERN "*.md" PATTERN "*.png" PATTERN "SHA256SUMS")
+install(FILES extension/README.md
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/${MW_PRODUCT_SLUG}/extension)
 # CUI is statically linked and embeds fonts/icons/Unicode tables; ship its
 # MIT notice and the bundled third-party licenses with binary packages.
 if(DEFINED cui_SOURCE_DIR AND EXISTS "${cui_SOURCE_DIR}/LICENSE")
@@ -1197,7 +1223,11 @@ set(MW_DEB_LINKED_LIBS
     "${MW_SODIUM_LIBRARY}"
     "${MW_MAXMINDDB_LIBRARY}"
     "${MW_X11_LIBRARY}")
-set(MW_DEB_RUNTIME_PACKAGES "libc6")
+# Target distributions are Debian 12, Ubuntu 24.04 and ZorinOS (TD1). The
+# Debian 12 build baseline uses glibc 2.36; require that floor explicitly.
+set(MW_DEB_TARGET_GLIBC "2.36" CACHE STRING
+    "Minimum glibc version for .deb libc6 dependency")
+set(MW_DEB_RUNTIME_PACKAGES "libc6 (>= ${MW_DEB_TARGET_GLIBC})")
 foreach(_lib IN LISTS MW_DEB_LINKED_LIBS)
     if(_lib)
         # CURL_LIBRARIES may carry a list; map every path-like entry.
@@ -1212,8 +1242,10 @@ foreach(_lib IN LISTS MW_DEB_LINKED_LIBS)
     endif()
 endforeach()
 list(REMOVE_DUPLICATES MW_DEB_RUNTIME_PACKAGES)
+list(APPEND MW_DEB_RUNTIME_PACKAGES
+    init-system-helpers nftables systemd)
+list(APPEND MW_DEB_RUNTIME_PACKAGES awk)
 list(SORT MW_DEB_RUNTIME_PACKAGES)
-list(APPEND MW_DEB_RUNTIME_PACKAGES nftables systemd)
 string(REPLACE ";" ", " MW_DEB_DEPENDS "${MW_DEB_RUNTIME_PACKAGES}")
 set(CPACK_DEBIAN_PACKAGE_DEPENDS "${MW_DEB_DEPENDS}")
 set(CPACK_DEBIAN_PACKAGE_RECOMMENDS

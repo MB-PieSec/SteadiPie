@@ -55,6 +55,14 @@ int main(int argc, char **argv)
     if (argc == 2) {
         if (strcmp(argv[1], "--child-ok") == 0)
             return 0;
+        if (strcmp(argv[1], "--child-mask") == 0) {
+            sigset_t set;
+
+            if (sigprocmask(SIG_SETMASK, NULL, &set) != 0)
+                return 1;
+            return sigismember(&set, SIGTERM) ||
+                   sigismember(&set, SIGINT) ? 1 : 0;
+        }
         if (strcmp(argv[1], "--child-fail") == 0)
             return 1;
         if (strcmp(argv[1], "--child-hang") == 0) {
@@ -125,6 +133,22 @@ int main(int argc, char **argv)
     MW_CHECK(mw_reconnect_due(&rc, 500) == 0);
     MW_CHECK(mw_reconnect_due(&rc, 500 + MW_RECONNECT_COOLDOWN_S - 1) == 0);
     MW_CHECK(mw_reconnect_due(&rc, 500 + MW_RECONNECT_COOLDOWN_S) == 1);
+
+    /* The child runs with an unblocked signal mask even when the daemon has
+     * SIGINT/SIGTERM blocked for signalfd. */
+    {
+        sigset_t block, old;
+
+        sigemptyset(&block);
+        sigaddset(&block, SIGTERM);
+        sigaddset(&block, SIGINT);
+        MW_CHECK(sigprocmask(SIG_BLOCK, &block, &old) == 0);
+        args[0] = argv[0];
+        args[1] = "--child-mask";
+        MW_CHECK(mw_reconnect_set(&rc, 1, args, 2) == MW_OK);
+        MW_CHECK(mw_reconnect_run(&rc, 700) == 1);
+        MW_CHECK(sigprocmask(SIG_SETMASK, &old, NULL) == 0);
+    }
 
     /* A non-zero exit, and a missing program, are failures, not crashes. */
     args[1] = "--child-fail";

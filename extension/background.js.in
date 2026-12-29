@@ -494,21 +494,23 @@ if (api && api.runtime && api.runtime.onMessage) {
         return reply;
       });
     } else if (msg.mz === "visit" && typeof msg.host === "string" && msg.host) {
-      work = fetchVisit(msg.host).then((reply) => {
-        if (reply && reply.ok === 1 && reply.blocked === 1 &&
-            sender && sender.tab && sender.tab.id !== undefined &&
-            api.tabs && api.tabs.update) {
-          rememberPending(sender.tab.id, reply.site, reply.seq, msg.url);
-          try {
-            const updated = api.tabs.update(
-              sender.tab.id, { url: interstitialUrl(reply) });
-            if (updated && updated.catch) updated.catch(() => {});
-          } catch (err) {
-            console.warn("@MW_PRODUCT_SLUG@: interstitial redirect failed", err);
+      work = browserMode === 0
+        ? Promise.resolve({ ok: 1, blocked: 0, checked: 0 })
+        : fetchVisit(msg.host).then((reply) => {
+          if (reply && reply.ok === 1 && reply.blocked === 1 &&
+              sender && sender.tab && sender.tab.id !== undefined &&
+              api.tabs && api.tabs.update) {
+            rememberPending(sender.tab.id, reply.site, reply.seq, msg.url);
+            try {
+              const updated = api.tabs.update(
+                sender.tab.id, { url: interstitialUrl(reply) });
+              if (updated && updated.catch) updated.catch(() => {});
+            } catch (err) {
+              console.warn("@MW_PRODUCT_SLUG@: interstitial redirect failed", err);
+            }
           }
-        }
-        return reply;
-      });
+          return reply;
+        });
     } else if (msg.mz === "site-action" && typeof msg.site === "string" &&
                (msg.mode === 0 || msg.mode === 1 || msg.mode === 2)) {
       work = fetchNative({ id: 21, cmd: "site-action",

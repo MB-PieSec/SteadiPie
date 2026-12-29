@@ -37,4 +37,15 @@ mw_err mw_priv_drop(unsigned keep_mask);
  * Returns MW_ERR_PERM if asked to enable a capability that was not kept. */
 mw_err mw_priv_set_bind_service(int enable);
 
+/* Drops the short-lived network worker to an unprivileged UID/GID (nobody
+ * when running as root) with no capabilities. A tiny privileged helper child
+ * (nobody + CAP_NET_ADMIN only, fixed SO_MARK operation) marks the worker's
+ * sockets on request so the parser never holds privileged capabilities.
+ * Non-root test workers simply drop any remaining capabilities. */
+mw_err mw_priv_net_worker(void);
+
+/* Marks fd with SO_MARK, delegating to the network-worker marker helper when
+ * one is active; otherwise performs the raw setsockopt (daemon process). */
+int mw_priv_net_mark_socket(int fd, int mark);
+
 #endif /* MW_PRIV_H */

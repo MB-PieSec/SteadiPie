@@ -17,6 +17,7 @@
  * hostnames never reach the log. */
 
 #define MW_DNS_MSG_MAX MW_IPC_DNS_MSG_MAX
+#define MW_DNS_BUF_MAX (MW_DNS_MSG_MAX + 1)
 #define MW_DNS_EXEMPT_MAX MW_IPC_DNS_EXEMPT_MAX
 #define MW_DNS_ALLOW_MAX MW_IPC_DNS_ALLOW_MAX
 #define MW_DNS_HOST_MAX MW_IPC_DNS_HOST_MAX

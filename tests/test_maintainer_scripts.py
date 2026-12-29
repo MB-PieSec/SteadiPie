@@ -33,7 +33,6 @@ def write_exec(path, text):
 def script_env(root, fakebin, extra_env=None):
     env = {
         "PATH": f"{fakebin}:/usr/bin:/bin",
-        "DPKG_ROOT": str(root),
         "HOME": str(root),
         "LC_ALL": "C",
     }
@@ -45,6 +44,33 @@ def script_env(root, fakebin, extra_env=None):
 def run_script(script, arg, root, fakebin, extra_env=None, version=None):
     env = script_env(root, fakebin, extra_env)
     argv = ["sh", str(script), arg]
+    if version is not None:
+        argv.append(version)
+    return subprocess.run(argv, capture_output=True,
+                          text=True, env=env, timeout=20)
+
+
+def run_debian_script(script, arg, root, fakebin, extra_env=None,
+                      version=None, rootless=False):
+    """Run a generated Debian script against its staged root. Normally the
+    file-root assignment is rewritten to the temp root (DPKG_ROOT unset) so
+    dynamic service actions run with fake helpers; rootless=True keeps
+    DPKG_ROOT set to exercise the --force-script-chrootless skip path."""
+    env = script_env(root, fakebin, extra_env)
+    text = script.read_text()
+    path_marker = "PATH=/usr/sbin:/usr/bin:/sbin:/bin"
+    if path_marker in text:
+        text = text.replace(
+            path_marker,
+            f"PATH='{fakebin}:/usr/sbin:/usr/bin:/sbin:/bin'", 1)
+    if rootless:
+        env["DPKG_ROOT"] = str(root)
+    else:
+        text = text.replace("root=${DPKG_ROOT:-}", f"root='{root}'", 1)
+    staged = root / (".staged-" + script.name)
+    staged.write_text(text)
+    staged.chmod(0o755)
+    argv = ["sh", str(staged), arg]
     if version is not None:
         argv.append(version)
     return subprocess.run(argv, capture_output=True,
@@ -113,10 +139,22 @@ def main():
         fakebin = base / "bin"
         fakebin.mkdir()
         calls = base / "calls.log"
+        helper_log = base / "helpers.log"
 
         write_exec(fakebin / "systemctl",
                    "#!/bin/sh\n"
                    f"printf 'systemctl %s\\n' \"$*\" >> '{calls}'\n"
+                   "exit 0\n")
+        write_exec(fakebin / "deb-systemd-invoke",
+                   "#!/bin/sh\n"
+                   f"printf 'deb-systemd-invoke %s\\n' \"$*\" >> '{helper_log}'\n"
+                   f"printf 'systemctl %s\\n' \"$*\" >> '{calls}'\n"
+                   "exit 0\n")
+        write_exec(fakebin / "deb-systemd-helper",
+                   "#!/bin/sh\n"
+                   f"printf 'deb-systemd-helper %s\\n' \"$*\" >> '{helper_log}'\n"
+                   "action=$1; shift\n"
+                   f"printf 'systemctl %s %s\\n' \"$action\" \"$*\" >> '{calls}'\n"
                    "exit 0\n")
 
         def fresh_root(name):
@@ -124,11 +162,13 @@ def main():
             root.mkdir()
             if calls.exists():
                 calls.unlink()
+            if helper_log.exists():
+                helper_log.unlink()
             return root
 
         # postinst: adds PKEXEC_UID safely, enables and starts in order.
         root = fresh_root("fresh")
-        r = run_script(build / "postinst", "configure", root, fakebin,
+        r = run_debian_script(build / "postinst", "configure", root, fakebin,
                        {"PKEXEC_UID": "1234"})
         check(r.returncode == 0, f"postinst configure failed: {r.stderr}")
         users = root / f"etc/{slug}/users.conf"
@@ -156,14 +196,47 @@ def main():
               "postinst must daemon-reload before try-restart")
         check(0 <= reload_at < enable_at < start_at,
               "postinst must daemon-reload/enable before start")
+        hlog = helper_log.read_text() if helper_log.exists() else ""
+        check("deb-systemd-invoke daemon-reload" in hlog and
+              "deb-systemd-helper enable " in hlog and
+              "deb-systemd-invoke try-restart " in hlog and
+              "deb-systemd-invoke start " in hlog,
+              f"postinst must use Debian systemd helpers: {hlog!r}")
         etc_mode = stat.S_IMODE((root / f"etc/{slug}").stat().st_mode)
         check(etc_mode == 0o755,
               f"postinst must normalize /etc/{slug} to 0755 (got {etc_mode:o})")
 
+        # Non-root DPKG_ROOT (--force-script-chrootless): file/allowlist work
+        # still targets the staged root, but host systemd/CLI actions are
+        # skipped instead of touching the host bus.
+        root = fresh_root("rootless")
+        r = run_debian_script(build / "postinst", "configure", root, fakebin,
+                              {"PKEXEC_UID": "1234"}, rootless=True)
+        check(r.returncode == 0, f"postinst rootless failed: {r.stderr}")
+        log = calls.read_text() if calls.exists() else ""
+        check("systemctl start" not in log and
+              "systemctl try-restart" not in log and
+              "systemctl daemon-reload" not in log and
+              "systemctl enable" not in log and
+              not helper_log.exists(),
+              f"postinst rootless must skip dynamic host actions: {log!r}")
+        check("non-root DPKG_ROOT" in r.stderr,
+              "postinst rootless must warn about skipped service actions")
+        check((root / f"etc/{slug}/users.conf").exists(),
+              "postinst rootless must still write target-root users.conf")
+
+        root = fresh_root("prerm-rootless")
+        r = run_debian_script(build / "prerm", "remove", root, fakebin,
+                              rootless=True)
+        log = calls.read_text() if calls.exists() else ""
+        check(r.returncode == 0 and log == "" and
+              not helper_log.exists() and "non-root DPKG_ROOT" in r.stderr,
+              f"prerm rootless must skip host actions: {r.stderr!r} {log!r}")
+
         # Upgrade/reconfigure ($2 nonempty): reload + try-restart only;
         # never re-enable or start a service the administrator stopped.
         root = fresh_root("upgrade")
-        r = run_script(build / "postinst", "configure", root, fakebin,
+        r = run_debian_script(build / "postinst", "configure", root, fakebin,
                        {"PKEXEC_UID": "1234"}, version="0.2.0")
         check(r.returncode == 0, f"postinst upgrade failed: {r.stderr}")
         log = calls.read_text() if calls.exists() else ""
@@ -176,12 +249,34 @@ def main():
         check(f"systemctl start {slug}.service" not in log,
               "postinst upgrade must not start a stopped service")
 
+        # Remove followed by reinstall (same version, no purge) is fresh:
+        # prerm writes a removal marker and postinst enables/starts again.
+        root = fresh_root("reinstall")
+        ctl_m = root / ctl_rel.lstrip("/")
+        write_exec(ctl_m,
+                   "#!/bin/sh\n"
+                   f"printf 'ctl %s\\n' \"$*\" >> '{calls}'\n"
+                   "exit 0\n")
+        r = run_debian_script(build / "prerm", "remove", root, fakebin)
+        check(r.returncode == 0, f"prerm remove reinstall setup: {r.stderr}")
+        check((root / f"var/lib/{slug}/removed-by-package").exists(),
+              "prerm remove must record removal state for reinstall")
+        r = run_debian_script(build / "postinst", "configure", root, fakebin,
+                              {"PKEXEC_UID": "1234"}, version="0.4.0")
+        check(r.returncode == 0, f"postinst reinstall failed: {r.stderr}")
+        log = calls.read_text() if calls.exists() else ""
+        check(f"systemctl enable {slug}.service" in log and
+              f"systemctl start {slug}.service" in log,
+              f"postinst reinstall after remove must enable/start: {log!r}")
+        check(not (root / f"var/lib/{slug}/removed-by-package").exists(),
+              "postinst reinstall must clear the removal marker")
+
         # Existing 0775 config directory from an older package is repaired.
         root = fresh_root("etcmode")
         etc = root / f"etc/{slug}"
         etc.mkdir(parents=True)
         etc.chmod(0o775)
-        r = run_script(build / "postinst", "configure", root, fakebin,
+        r = run_debian_script(build / "postinst", "configure", root, fakebin,
                        {"PKEXEC_UID": "1234"}, version="0.2.0")
         check(r.returncode == 0, f"postinst etcmode failed: {r.stderr}")
         mode = stat.S_IMODE(etc.stat().st_mode)
@@ -190,7 +285,7 @@ def main():
 
         # Idempotent second configure: no duplicate uid.
         before = users.read_text() if users.exists() else ""
-        r = run_script(build / "postinst", "configure", root, fakebin,
+        r = run_debian_script(build / "postinst", "configure", root, fakebin,
                        {"PKEXEC_UID": "1234"})
         check(r.returncode == 0, "second postinst configure must succeed")
         check(users.read_text() == before,
@@ -202,7 +297,7 @@ def main():
         my_uid = str(os.geteuid())
         if os.geteuid() != 0:
             root = fresh_root("sudouser")
-            r = run_script(build / "postinst", "configure", root, fakebin,
+            r = run_debian_script(build / "postinst", "configure", root, fakebin,
                            {"SUDO_USER": me, "PKEXEC_UID": "99"})
             check(r.returncode == 0, "postinst SUDO_USER must succeed")
             users = root / f"etc/{slug}/users.conf"
@@ -212,15 +307,15 @@ def main():
                   "SUDO_USER must take precedence over PKEXEC_UID")
         else:
             root = fresh_root("sudouser-root")
-            r = run_script(build / "postinst", "configure", root, fakebin,
+            r = run_debian_script(build / "postinst", "configure", root, fakebin,
                            {"SUDO_USER": "root", "PKEXEC_UID": "99"})
             check(r.returncode == 0,
                   "postinst with SUDO_USER=root must succeed")
 
         # Root install via SUDO_USER=root ignores PKEXEC_UID and leaves
         # users.conf to the printed commands (root is always allowed).
-        root = fresh_root("sudouser-root")
-        r = run_script(build / "postinst", "configure", root, fakebin,
+        root = fresh_root("sudouser-root-2")
+        r = run_debian_script(build / "postinst", "configure", root, fakebin,
                        {"SUDO_USER": "root", "PKEXEC_UID": "99"})
         check(r.returncode == 0,
               "postinst with SUDO_USER=root must succeed")
@@ -229,7 +324,7 @@ def main():
 
         # SUDO_USER an unknown name falls back to the printed commands.
         root = fresh_root("nouser")
-        r = run_script(build / "postinst", "configure", root, fakebin,
+        r = run_debian_script(build / "postinst", "configure", root, fakebin,
                        {"SUDO_USER": "no-such-user-d7"})
         check(r.returncode == 0, "postinst unknown SUDO_USER must succeed")
         check("tee -a" in r.stderr and f"/etc/{slug}/users.conf" in r.stderr,
@@ -239,7 +334,7 @@ def main():
 
         # No user env at all prints exact commands and creates no file.
         root = fresh_root("nouser2")
-        r = run_script(build / "postinst", "configure", root, fakebin)
+        r = run_debian_script(build / "postinst", "configure", root, fakebin)
         check(r.returncode == 0, "postinst without user must succeed")
         check("tee -a" in r.stderr and f"/etc/{slug}/users.conf" in r.stderr,
               "postinst must print exact commands when no user is detected")
@@ -263,7 +358,7 @@ def main():
                 target = root / "target"
                 target.write_text("keep\n")
                 users.symlink_to(target)
-            r = run_script(build / "postinst", "configure", root, fakebin)
+            r = run_debian_script(build / "postinst", "configure", root, fakebin)
             check(r.returncode == 0, f"postinst no-user {mode} must succeed")
             check(has_repair_commands(r.stderr),
                   f"postinst no-user {mode} must print repair commands")
@@ -280,7 +375,7 @@ def main():
         users.parent.mkdir(parents=True)
         users.write_text("not-a-uid\n")
         users.chmod(0o644)
-        r = run_script(build / "postinst", "configure", root, fakebin,
+        r = run_debian_script(build / "postinst", "configure", root, fakebin,
                        {"PKEXEC_UID": "1234"})
         check(r.returncode == 0, "postinst on malformed file must succeed")
         check(users.read_text() == "not-a-uid\n",
@@ -302,7 +397,7 @@ def main():
             users.parent.mkdir(parents=True)
             users.write_text(content)
             users.chmod(0o644)
-            r = run_script(build / "postinst", "configure", root, fakebin,
+            r = run_debian_script(build / "postinst", "configure", root, fakebin,
                            {"PKEXEC_UID": "1234"})
             check(r.returncode == 0, f"postinst {tag} must succeed")
             check(users.read_text() == content and
@@ -313,7 +408,7 @@ def main():
         users.parent.mkdir(parents=True)
         users.write_text("+1000\n")
         users.chmod(0o644)
-        r = run_script(build / "postinst", "configure", root, fakebin,
+        r = run_debian_script(build / "postinst", "configure", root, fakebin,
                        {"PKEXEC_UID": "1000"})
         check(r.returncode == 0 and users.read_text() == "+1000\n" and
               "already allowed" in r.stdout and
@@ -326,7 +421,7 @@ def main():
         full = "".join(f"{u}\n" for u in range(1, 257))
         users.write_text(full)
         users.chmod(0o644)
-        r = run_script(build / "postinst", "configure", root, fakebin,
+        r = run_debian_script(build / "postinst", "configure", root, fakebin,
                        {"PKEXEC_UID": "1000"})
         check(r.returncode == 0 and users.read_text() == full and
               has_repair_commands(r.stderr) and "maximum of 256" in r.stderr,
@@ -338,7 +433,7 @@ def main():
         utf8 = "#" + "é" * 80 + "\n"
         users.write_text(utf8)
         users.chmod(0o644)
-        r = run_script(build / "postinst", "configure", root, fakebin,
+        r = run_debian_script(build / "postinst", "configure", root, fakebin,
                        {"PKEXEC_UID": "1234", "LC_ALL": "C.UTF-8"})
         check(r.returncode == 0 and users.read_text() == utf8 and
               has_repair_commands(r.stderr),
@@ -349,7 +444,7 @@ def main():
         users.parent.mkdir(parents=True)
         users.write_text("42\n")
         users.chmod(0o200)
-        r = run_script(build / "postinst", "configure", root, fakebin,
+        r = run_debian_script(build / "postinst", "configure", root, fakebin,
                        {"PKEXEC_UID": "1234"})
         users.chmod(0o600)
         check(r.returncode == 0 and users.read_text() == "42\n" and
@@ -363,7 +458,7 @@ def main():
         users.parent.mkdir(parents=True)
         users.write_text("42\n")
         users.chmod(0o666)
-        r = run_script(build / "postinst", "configure", root, fakebin,
+        r = run_debian_script(build / "postinst", "configure", root, fakebin,
                        {"PKEXEC_UID": "1234"})
         check(r.returncode == 0, "postinst on unsafe file must succeed")
         check(users.read_text() == "42\n",
@@ -380,7 +475,7 @@ def main():
         target.write_text("target\n")
         target.chmod(0o644)
         users.symlink_to(target)
-        r = run_script(build / "postinst", "configure", root, fakebin,
+        r = run_debian_script(build / "postinst", "configure", root, fakebin,
                        {"PKEXEC_UID": "1234"})
         check(r.returncode == 0, "postinst on symlink users.conf must succeed")
         check(users.is_symlink() and target.read_text() == "target\n",
@@ -391,7 +486,7 @@ def main():
         root = fresh_root("nondir")
         users = root / f"etc/{slug}/users.conf"
         users.mkdir(parents=True)
-        r = run_script(build / "postinst", "configure", root, fakebin,
+        r = run_debian_script(build / "postinst", "configure", root, fakebin,
                        {"PKEXEC_UID": "1234"})
         check(r.returncode == 0, "postinst on directory users.conf must succeed")
         check(users.is_dir(), "postinst must not remove directory users.conf")
@@ -405,7 +500,7 @@ def main():
             users.write_text("42\n")
             users.chmod(0o644)
             os.chown(users, 65534, -1)
-            r = run_script(build / "postinst", "configure", root, fakebin,
+            r = run_debian_script(build / "postinst", "configure", root, fakebin,
                            {"PKEXEC_UID": "1234"})
             check(r.returncode == 0,
                   "postinst on wrong-owner users.conf must succeed")
@@ -415,13 +510,32 @@ def main():
             check(has_repair_commands(r.stderr),
                   "postinst must print repair commands for wrong-owner users.conf")
 
+            root = fresh_root("etcdir-wrongowner")
+            etc = root / f"etc/{slug}"
+            etc.mkdir(parents=True)
+            etc.chmod(0o777)
+            os.chown(etc, 65534, -1)
+            r = run_debian_script(build / "postinst", "configure", root,
+                                  fakebin, {"PKEXEC_UID": "1234"})
+            log = calls.read_text() if calls.exists() else ""
+            check(r.returncode == 0,
+                  "postinst on wrong-owner etc dir must succeed")
+            check(not (etc / "users.conf").exists() and
+                  "not owned by root" in r.stderr and
+                  has_repair_commands(r.stderr) and
+                  "skipping service actions" in r.stderr and
+                  "systemctl start" not in log and
+                  "systemctl enable" not in log,
+                  "postinst must reject unsafe wrong-owner /etc dir and skip "
+                  "service actions")
+
         # Valid file without trailing newline gets the uid appended.
         root = fresh_root("append")
         users = root / f"etc/{slug}/users.conf"
         users.parent.mkdir(parents=True)
         users.write_text("# allow-list\n42")
         users.chmod(0o644)
-        r = run_script(build / "postinst", "configure", root, fakebin,
+        r = run_debian_script(build / "postinst", "configure", root, fakebin,
                        {"PKEXEC_UID": "99"})
         check(r.returncode == 0, "postinst append must succeed")
         check(users.read_text() == "# allow-list\n42\n99\n",
@@ -431,7 +545,7 @@ def main():
         # try-restart); aborted remove/deconfigure restore what prerm stopped.
         for action in ("abort-upgrade", "abort-remove", "abort-deconfigure"):
             root = fresh_root("postinst-" + action)
-            r = run_script(build / "postinst", action, root, fakebin,
+            r = run_debian_script(build / "postinst", action, root, fakebin,
                            {"PKEXEC_UID": "1234"})
             check(r.returncode == 0, f"postinst {action} must succeed")
             log = calls.read_text() if calls.exists() else ""
@@ -463,7 +577,7 @@ def main():
                    "#!/bin/sh\n"
                    f"printf 'ctl %s\\n' \"$*\" >> '{calls}'\n"
                    "exit 0\n")
-        r = run_script(build / "prerm", "upgrade", root, fakebin)
+        r = run_debian_script(build / "prerm", "upgrade", root, fakebin)
         check(r.returncode == 0, f"prerm upgrade failed: {r.stderr}")
         log = calls.read_text() if calls.exists() else ""
         check(log == "", f"prerm upgrade must not stop/disarm/restore: {log!r}")
@@ -476,7 +590,7 @@ def main():
                    "#!/bin/sh\n"
                    f"printf 'ctl %s\\n' \"$*\" >> '{calls}'\n"
                    "exit 0\n")
-        r = run_script(build / "prerm", "deconfigure", root, fakebin)
+        r = run_debian_script(build / "prerm", "deconfigure", root, fakebin)
         check(r.returncode == 0, f"prerm deconfigure failed: {r.stderr}")
         log = calls.read_text() if calls.exists() else ""
         check(f"systemctl stop {slug}.service" in log,
@@ -498,7 +612,7 @@ def main():
                        "#!/bin/sh\n"
                        f"printf 'ctl %s\\n' \"$*\" >> '{calls}'\n"
                        "exit 0\n")
-            r = run_script(build / "prerm", action, root_d, fakebin)
+            r = run_debian_script(build / "prerm", action, root_d, fakebin)
             check(r.returncode == 0, f"prerm {action} must succeed")
             log_d = calls.read_text() if calls.exists() else ""
             check(f"systemctl stop {slug}.service" in log_d,
@@ -511,10 +625,10 @@ def main():
                   f"prerm {action} must stop before disabling")
         # second run of upgrade remains clean, and missing control binary
         # / systemctl failure must not fail script.
-        r = run_script(build / "prerm", "upgrade", root, fakebin)
+        r = run_debian_script(build / "prerm", "upgrade", root, fakebin)
         check(r.returncode == 0, "idempotent prerm upgrade must succeed")
         root2 = fresh_root("prerm-missing")
-        r = run_script(build / "prerm", "remove", root2, fakebin)
+        r = run_debian_script(build / "prerm", "remove", root2, fakebin)
         check(r.returncode == 0, "prerm without control binary must succeed")
 
         # postrm: remove keeps state; purge deletes state and users.conf.
@@ -527,13 +641,13 @@ def main():
         for p in (state, logs, users, daemon_conf, temp_conf):
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text("x")
-        r = run_script(build / "postrm", "remove", root, fakebin)
+        r = run_debian_script(build / "postrm", "remove", root, fakebin)
         check(r.returncode == 0, "postrm remove must succeed")
         check(state.exists() and logs.exists() and users.exists(),
               "postrm remove must keep state")
         check(f"systemctl daemon-reload" in calls.read_text(),
               "postrm remove must daemon-reload after unit removal")
-        r = run_script(build / "postrm", "purge", root, fakebin)
+        r = run_debian_script(build / "postrm", "purge", root, fakebin)
         check(r.returncode == 0, "postrm purge must succeed")
         check(not (root / f"var/lib/{slug}").exists(),
               "postrm purge must remove state directory")
@@ -546,8 +660,37 @@ def main():
               "postrm purge must remove stale users.conf temp files")
         check(not (root / f"run/{slug}").exists(),
               "postrm purge must remove runtime directory")
-        r = run_script(build / "postrm", "purge", root, fakebin)
+        r = run_debian_script(build / "postrm", "purge", root, fakebin)
         check(r.returncode == 0, "postrm purge must be idempotent")
+
+        # Failed cleanup records recovery state; purge preserves /run and
+        # /var/lib instead of deleting the files needed to recover.
+        root = fresh_root("prerm-fail")
+        ctl_f = root / ctl_rel.lstrip("/")
+        write_exec(ctl_f,
+                   "#!/bin/sh\n"
+                   f"printf 'ctl %s\\n' \"$*\" >> '{calls}'\n"
+                   "echo 'simulated cleanup failure' >&2\n"
+                   "exit 1\n")
+        r = run_debian_script(build / "prerm", "remove", root, fakebin)
+        check(r.returncode == 0 and "cleanup failed" in r.stderr and
+              "simulated cleanup failure" in r.stderr,
+              f"prerm must report cleanup failure: {r.stderr!r}")
+        marker = root / f"run/{slug}/cleanup-pending"
+        check(marker.exists(), "prerm must record cleanup-pending marker")
+        state_f = root / f"var/lib/{slug}/history.bin"
+        logs_f = root / f"var/log/{slug}/events.log"
+        users_f = root / f"etc/{slug}/users.conf"
+        for p in (state_f, logs_f, users_f):
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text("x")
+        r = run_debian_script(build / "postrm", "purge", root, fakebin)
+        check(r.returncode == 0 and "still pending" in r.stderr,
+              f"postrm purge with pending cleanup must warn: {r.stderr!r}")
+        check(state_f.exists() and marker.exists(),
+              "postrm purge must preserve recovery state when cleanup pending")
+        check(not logs_f.exists() and not users_f.exists(),
+              "postrm purge may still remove logs/users.conf")
 
         # RPM scriptlets: stage copies under a temp root and run with fake
         # systemctl/ctl so the shell logic (not only syntax) is exercised.

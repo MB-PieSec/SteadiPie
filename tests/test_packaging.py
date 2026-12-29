@@ -33,8 +33,10 @@ def check(cond, label):
 def cmd_order(text):
     # Line-anchored command order (BUG-117): a comment mentioning
     # daemon-reload must not satisfy the upgrade-path order check.
-    reload_m = re.search(r"^\s*systemctl daemon-reload\b", text, re.M)
-    restart_m = re.search(r"^\s*systemctl try-restart\b", text, re.M)
+    reload_m = re.search(
+        r"^\s*(?:systemctl|systemd_invoke) daemon-reload\b", text, re.M)
+    restart_m = re.search(
+        r"^\s*(?:systemctl|systemd_invoke) try-restart\b", text, re.M)
     return (reload_m is not None and restart_m is not None
             and restart_m.start() > reload_m.start())
 
@@ -120,6 +122,8 @@ def main():
           "while still ordering before network-pre.target")
     check(re.search(r"^Restart=on-failure$", unit, re.M) is not None,
           "unit must declare Restart=on-failure")
+    check("Environment=PATH=/usr/sbin:/usr/bin:/sbin:/bin" in unit,
+          "unit must use a root-safe helper PATH without /usr/local")
     check(re.search(r"^WatchdogSec=[0-9]+$", unit, re.M) is not None,
           "unit must declare WatchdogSec for hung daemon restarts")
     check(re.search(r"^NotifyAccess=main$", unit, re.M) is not None and
@@ -163,7 +167,8 @@ def main():
     check(cpack_path.exists(), f"CPackConfig missing: {cpack_path}")
     cpack = cpack_path.read_text() if cpack_path.exists() else ""
     for lib in ("libcurl4", "libssl3", "libsodium23", "libmaxminddb0",
-                "libx11-6", "nftables", "systemd"):
+                "libx11-6", "nftables", "systemd", "awk",
+                "init-system-helpers", "libc6 (>= 2.36)"):
         check("CPACK_DEBIAN_PACKAGE_DEPENDS" in cpack and lib in cpack,
               f"CPack DEB Depends must include {lib}")
     check("CPACK_DEBIAN_PACKAGE_RECOMMENDS" in cpack and
@@ -186,10 +191,15 @@ def main():
           "postinst must not create a socket group (BUG-109)")
     check(cmd_order(postinst),
           "postinst must daemon-reload before try-restart (upgrade path)")
-    check(re.search(r"^\s*systemctl enable ", postinst, re.M) is not None,
+    check(re.search(r"^\s*systemd_enable_unit\b", postinst, re.M) is not None
+          or re.search(r"^\s*systemctl enable ", postinst, re.M) is not None,
           "postinst must enable the service")
-    check(re.search(r"^\s*systemctl start ", postinst, re.M) is not None,
+    check(re.search(r"^\s*systemd_invoke start ", postinst, re.M) is not None
+          or re.search(r"^\s*systemctl start ", postinst, re.M) is not None,
           "postinst must start the service")
+    check("deb-systemd-invoke" in postinst and
+          "deb-systemd-helper" in postinst,
+          "postinst must use Debian systemd helpers (policy-rc.d/chroot aware)")
     check("PKEXEC_UID" in postinst and "SUDO_USER" in postinst and
           "users.conf" in postinst,
           "postinst must add SUDO_USER/PKEXEC_UID to users.conf safely")
@@ -204,9 +214,14 @@ def main():
     postrm = (build / "postrm").read_text() if (build / "postrm").exists() else ""
     for action in ("disarm", "dns-restore", "tz-restore"):
         check(action in prerm, f"prerm must invoke {action}")
-    check("systemctl stop" in prerm, "prerm must stop the service")
-    check("systemctl disable" in prerm,
+    check("systemd_invoke stop" in prerm or "systemctl stop" in prerm,
+          "prerm must stop the service")
+    check("systemd_disable_unit" in prerm or "systemctl disable" in prerm,
           "prerm must disable the unit on remove/purge")
+    check("deb-systemd-invoke" in prerm and "deb-systemd-helper" in prerm,
+          "prerm must use Debian systemd helpers")
+    check("cleanup-pending" in prerm and "cleanup-pending" in postrm,
+          "prerm/postrm must preserve recovery state on failed cleanup")
     check('"purge"' in postrm or "purge)" in postrm,
           "postrm must handle purge")
     conffiles = (build / "conffiles").read_text() if (build / "conffiles").exists() else ""
@@ -501,8 +516,11 @@ def main():
               and "libssl3" in out.stdout
               and "libx11-6" in out.stdout
               and "nftables" in out.stdout
-              and "systemd" in out.stdout,
-              "deb Depends must declare runtime libraries, nftables, systemd")
+              and "systemd" in out.stdout
+              and "awk" in out.stdout
+              and "init-system-helpers" in out.stdout
+              and "libc6 (>= 2.36)" in out.stdout,
+              "deb Depends must declare runtime libraries, tools and baseline")
         check(re.search(r"^Recommends: .*ca-certificates", out.stdout, re.M)
               is not None and
               re.search(r"^Recommends: .*logrotate", out.stdout, re.M)
@@ -618,6 +636,16 @@ def main():
                   f"expected generated files (got {sorted(actual_ext)})")
         check("overrides-main.js" not in listing.stdout,
               "deb must not package stale overrides-main.js")
+        for path in ("share/doc/steadipie/copyright",
+                     "share/doc/steadipie/changelog.gz",
+                     "share/doc/steadipie/docs/FIREWALL.md",
+                     "share/doc/steadipie/docs/DNS.md",
+                     "share/doc/steadipie/extension/README.md"):
+            check(path in listing.stdout,
+                  f"deb must install {path}")
+        check("share/doc/steadipie/FIREWALL.md" in listing.stdout and
+              "share/doc/steadipie/WINDOWS_VM.md" in listing.stdout,
+              "deb must install the full flat docs set")
         check("/mozilla/native-messaging-hosts/steadipie_native_host.json"
               not in listing.stdout.replace(firefox_rel, ""),
               "deb must install only the canonical Firefox manifest path")
@@ -752,6 +780,32 @@ def main():
             llist = list(root.rglob("logrotate.d/steadipie"))
             check(len(llist) == 1 and llist[0].read_text() == logrotate_text,
                   "packaged logrotate snippet must match generated snippet")
+            doc_roots = [p for p in root.rglob("share/doc/steadipie")
+                         if p.is_dir()]
+            check(len(doc_roots) == 1,
+                  "deb must install one /usr/share/doc/steadipie tree")
+            if doc_roots:
+                broken_links = []
+                for md in sorted(doc_roots[0].rglob("*.md")):
+                    text = md.read_text(errors="replace")
+                    for target in re.findall(
+                            r'\]\(([^)\s]+)(?:\s+"[^"]*")?\)', text):
+                        if target.startswith(("http://", "https://",
+                                              "mailto:", "#")):
+                            continue
+                        rel = target.split("#", 1)[0].split("?", 1)[0]
+                        if not rel:
+                            continue
+                        target_path = (root / rel.lstrip("/")
+                                       if rel.startswith("/")
+                                       else md.parent / rel)
+                        if not target_path.exists():
+                            broken_links.append(
+                                (md.relative_to(doc_roots[0]).as_posix(),
+                                 target))
+                check(not broken_links,
+                      "installed Markdown local links must resolve: "
+                      f"{broken_links[:8]}")
     elif not (build / "steadipie-daemon").exists():
         print("packaging: no built daemon (deb checks skipped)")
 
@@ -892,6 +946,10 @@ def main():
           "branches: [main]" not in linux_packages_text and
           "'v0.4.0'" not in linux_publish,
           "linux-packages.yml publish must be tag-gated and version-verified")
+    deb_job = linux_builds.split("  rpm:\n", 1)[0]
+    check("container: debian:12" in deb_job and
+          "Verify Debian 12 glibc baseline" in deb_job,
+          "linux-packages.yml .deb build must run and check the Debian 12 baseline")
     pages_workflow_text = (repo / ".github" / "workflows" / "pages.yml").read_text()
     pages_build, pages_deploy = pages_workflow_text.split("  deploy:\n", 1)
     check("pages: write" not in pages_build and

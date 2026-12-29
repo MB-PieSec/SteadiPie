@@ -40,17 +40,27 @@ dpkg-deb -I build-pkg/steadipie_*.deb
 dpkg-deb -c build-pkg/steadipie_*.deb | sed -n '1,120p'
 ```
 
-Check that `Depends:` includes the linked libraries plus `nftables` and
-`systemd`, `Recommends:` includes `ca-certificates`/`logrotate`/`pkexec`, control
-archive scripts `postinst`/`prerm`/`postrm` are executable, and `conffiles`
-lists `/etc/steadipie/users.conf.example`, `/etc/logrotate.d/steadipie`, and
-the Chrome/Chromium native manifests. The `packaging` test also checks release
-package hygiene: installed binaries are stripped, only the six production
-ELF binaries are packaged, and Release binaries contain no demo/debug hooks,
-developer paths, or secret patterns. The `screenshots` check verifies the
-committed UI screenshot manifest; the maintainer-script and settings/config
-tests run in the ordinary test suite (`ctest --test-dir build-pkg
---output-on-failure`).
+Release `.deb` builds use the Debian 12 glibc 2.36 baseline (not the host's
+newer glibc); the workflow builds inside a `debian:12` container and CI checks
+the version floor. Check that `Depends:` includes the linked libraries plus
+`nftables`, `systemd`, `init-system-helpers`, `awk`, and `libc6 (>= 2.36)`,
+`Recommends:` includes `ca-certificates`/`logrotate`/`pkexec`, control archive
+scripts `postinst`/`prerm`/`postrm` are executable, and `conffiles` lists
+`/etc/steadipie/users.conf.example`, `/etc/logrotate.d/steadipie`, and the
+Chrome/Chromium native manifests. The package also installs Debian-required
+`copyright`, compressed `changelog.gz`, and the full documentation tree under
+`/usr/share/doc/steadipie/`. Maintainer scripts use `deb-systemd-helper` /
+`deb-systemd-invoke` (honoring `policy-rc.d` and skipping dynamic host actions
+under a non-root `DPKG_ROOT`), record a cleanup-pending marker when DNS/firewall/
+timezone restore fails so purge preserves recovery state, and record removal
+state so remove-then-reinstall enables/starts fresh while normal upgrades keep
+the administrator's disabled/stopped choice. The `packaging` test also checks
+release package hygiene: installed binaries are stripped, only the six
+production ELF binaries are packaged, and Release binaries contain no
+demo/debug hooks, developer paths, or secret patterns. The `screenshots` check
+verifies the committed UI screenshot manifest; the maintainer-script and
+settings/config tests run in the ordinary test suite (`ctest --test-dir
+build-pkg --output-on-failure`).
 
 ## Maintainer scripts in a staging root
 

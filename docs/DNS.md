@@ -47,6 +47,8 @@ steadipie-daemon --dns-listen 127.0.0.1:53 --dns-upstream 203.0.113.9:53
 - A query must be a standard query with at least one question. Responses (the
   QR bit), other opcodes, short packets and datagrams over 4096 bytes are
   dropped rather than forwarded, so the listener cannot be used as a reflector.
+  DNS-over-TCP client requests and upstream TCP/DoH messages use the DNS
+  65535-byte limit instead of the UDP datagram cap.
 - The reply must come from the upstream address (`connect()` on the UDP socket)
   and carry the client's transaction ID. Anything else is discarded.
 - The upstream socket carries the kill-switch mark (`MW_FW_MARK`), so forwarding
@@ -68,14 +70,16 @@ steadipie-daemon --dns-listen 127.0.0.1:53 --dns-upstream 203.0.113.9:53
 ## Site memory and mismatch halting
 
 When the encrypted history is unlocked and the current public IP is
-known, every query that is forwarded is reduced to its registrable domain with
-the bundled [Public Suffix List](https://publicsuffix.org/) and
-remembered with the current IP. A
-name that is remembered with a *different* IP is answered **REFUSED** and never
-reaches the upstream: the requested halt. The daemon keeps the newest blocked
-site (name, remembered identity, current identity) so the UI can explain it,
-logs one line for it, and skips repeats of the same name so a retrying browser
-does not reopen the dialog.
+known, every forwarded query is reduced to its registrable domain with the
+bundled [Public Suffix List](https://publicsuffix.org/) and checked against the
+remembered sites. A name remembered with a *different* IP is answered
+**REFUSED** and never reaches the upstream: the requested halt. New sites are
+remembered only through the authenticated browser `site-visit` IPC, so an
+unprivileged local process cannot fill or poison site memory through the
+unauthenticated DNS listener; resolver queries check existing records only.
+The daemon keeps the newest blocked site (name, remembered identity, current
+identity) so the UI can explain it, logs one line for it, and skips repeats of
+the same name so a retrying browser does not reopen the dialog.
 
 Not every name is a site:
 
@@ -504,9 +508,9 @@ network events, and reports requested/active/truth state in status replies.
 - Unit: `ctest --test-dir build -R '^dns$'` runs the forwarder against a forked
   fake upstream over loopback (forwarding, wrong ID rejected, responses and
   garbage dropped), the rule policy, and the site memory: a site seen with
-  another IP is refused without upstream traffic, a new site is forwarded and
-  then reported, the exempt list lets the daemon's own hosts through, and a
-  locked store turns the check off.
+  another IP is refused without upstream traffic, a new site is forwarded but
+  not recorded from the resolver path, the exempt list lets the daemon's own
+  hosts through, and a locked store turns the check off.
 - Unit: `ctest --test-dir build -R '^resolvconf$'` runs the takeover against
   temporary files: regular file with its mode, symlink, missing file, crash
   recovery, every refusal (bad nameserver, second takeover, corrupt backup,

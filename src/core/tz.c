@@ -87,6 +87,11 @@ mw_err mw_tz_apply(mw_tz_state *state, const char *id)
     rc = mw_tz_validate(id);
     if (rc != MW_OK)
         return rc;
+    /* After a successful restore, 'original' is kept only for display. A
+     * later apply must capture the system's current zone again so an external
+     * zone change between restore and reapply is never overwritten. */
+    if (!state->applied[0])
+        state->original[0] = '\0';
     rc = mw_tz_capture(state);
     if (rc != MW_OK)
         return rc;

@@ -14,6 +14,7 @@
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -126,7 +127,7 @@ static pid_t fake_upstream(int fd, int mode)
     if (pid != 0)
         return pid;
     {
-        unsigned char buf[512];
+        unsigned char buf[8192];
         struct sockaddr_storage from;
         socklen_t from_len = sizeof from;
         struct timeval tv;
@@ -400,6 +401,54 @@ int main(void)
         }
     }
 
+    /* TCP/DoH DNS paths accept valid messages beyond 4 KiB (DNSSEC-sized
+     * responses) instead of imposing the old 4096-byte shared cap. */
+    {
+        unsigned char bigq[5000], bigreply[5000], bhdr[2];
+        size_t base, need, got = 0;
+        int tcp = socket(AF_INET, SOCK_STREAM, 0);
+        struct timeval tv = { 3, 0 };
+
+        MW_CHECK(tcp >= 0);
+        memset(bigq, 0, sizeof bigq);
+        base = make_query(bigq, 0x7a7a);
+        MW_CHECK(base < sizeof bigq);
+        qlen = sizeof bigq;
+        if (tcp >= 0) {
+            MW_CHECK(setsockopt(tcp, SOL_SOCKET, SO_RCVTIMEO, &tv,
+                                sizeof tv) == 0);
+            MW_CHECK(connect(tcp, (struct sockaddr *)&to, sizeof to) == 0);
+            bhdr[0] = (unsigned char)(qlen >> 8);
+            bhdr[1] = (unsigned char)(qlen & 0xff);
+            MW_CHECK(send(tcp, bhdr, 2, 0) == 2);
+            MW_CHECK(send(tcp, bigq, qlen, 0) == (ssize_t)qlen);
+            pid = fake_upstream(up, 0);
+            MW_CHECK(mw_dns_handle_tcp(dns) == MW_OK);
+            MW_CHECK(wait_ok(pid));
+            while (got < 2) {
+                n = recv(tcp, bhdr + got, 2 - got, 0);
+                if (n <= 0)
+                    break;
+                got += (size_t)n;
+            }
+            need = got == 2 ? (size_t)(bhdr[0] << 8 | bhdr[1]) : 0;
+            MW_CHECK(need == qlen);
+            got = 0;
+            while (need > 0 && got < need) {
+                n = recv(tcp, bigreply + got, need - got, 0);
+                if (n <= 0)
+                    break;
+                got += (size_t)n;
+            }
+            MW_CHECK(got == need);
+            if (got == need) {
+                MW_CHECK(bigreply[0] == 0x7a && bigreply[1] == 0x7a);
+                MW_CHECK((bigreply[2] & 0x80) != 0);
+            }
+            close(tcp);
+        }
+    }
+
     /* UDP/TCP listener conflict reports MW_ERR_INUSE. */
     {
         mw_dns *dup = NULL;
@@ -665,7 +714,9 @@ int main(void)
         MW_CHECK(n == (ssize_t)qlen && (reply[3] & 0x0f) == 5);
         MW_CHECK(log.mismatches == 2);
 
-        /* A new site answers normally and is reported once, after the reply. */
+        /* A new site answers normally but is not recorded from the
+         * unauthenticated resolver path (only the browser IPC records new
+         * sites); existing mismatch memory remains intact. */
         qlen = make_named_query(q, 0x4444, "new.test");
         MW_CHECK(sendto(client, q, qlen, 0, (struct sockaddr *)&to,
                         sizeof to) == (ssize_t)qlen);
@@ -674,12 +725,11 @@ int main(void)
         MW_CHECK(wait_ok(pid));
         n = recv(client, reply, sizeof reply, MSG_DONTWAIT);
         MW_CHECK(n == (ssize_t)qlen);
-        MW_CHECK(log.visits == 1 && log.mismatches == 2);
-        MW_CHECK(strcmp(log.site, "new.test") == 0);
-        MW_CHECK(strcmp(log.now_ip, "203.0.113.9") == 0);
+        MW_CHECK(log.visits == 0 && log.mismatches == 2);
+        MW_CHECK(strcmp(log.site, "seen.test") == 0);
 
         /* A malformed upstream reply is not forwarded and does not record a
-         * new site visit. */
+         * new site visit either. */
         qlen = make_named_query(q, 0x4a4a, "badreply.test");
         MW_CHECK(sendto(client, q, qlen, 0, (struct sockaddr *)&to,
                         sizeof to) == (ssize_t)qlen);
@@ -688,8 +738,8 @@ int main(void)
         MW_CHECK(wait_ok(pid));
         n = recv(client, reply, sizeof reply, MSG_DONTWAIT);
         MW_CHECK(n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK));
-        MW_CHECK(log.visits == 1 && log.mismatches == 2);
-        MW_CHECK(strcmp(log.site, "new.test") == 0);
+        MW_CHECK(log.visits == 0 && log.mismatches == 2);
+        MW_CHECK(strcmp(log.site, "seen.test") == 0);
 
         /* The daemon's own hosts are exempt: forwarded despite the mismatch. */
         exempt[0] = "seen.test";
@@ -702,7 +752,7 @@ int main(void)
         MW_CHECK(wait_ok(pid));
         n = recv(client, reply, sizeof reply, MSG_DONTWAIT);
         MW_CHECK(n == (ssize_t)qlen && (reply[3] & 0x0f) == 0);
-        MW_CHECK(log.mismatches == 2 && log.visits == 1);
+        MW_CHECK(log.mismatches == 2 && log.visits == 0);
         MW_CHECK(mw_dns_set_exempt(dns, NULL, 0) == MW_OK);
 
         /* "Allow once" (M7.4) lets the same site through without touching the
@@ -720,7 +770,7 @@ int main(void)
             MW_CHECK(wait_ok(pid));
             n = recv(client, reply, sizeof reply, MSG_DONTWAIT);
             MW_CHECK(n == (ssize_t)qlen && (reply[3] & 0x0f) == 0);
-            MW_CHECK(log.mismatches == 2 && log.visits == 1);
+            MW_CHECK(log.mismatches == 2 && log.visits == 0);
 
             /* Allow-once covers the registrable site's subdomains too. */
             qlen = make_named_query(q, 0x6667, "www.seen.test");
@@ -731,7 +781,7 @@ int main(void)
             MW_CHECK(wait_ok(pid));
             n = recv(client, reply, sizeof reply, MSG_DONTWAIT);
             MW_CHECK(n == (ssize_t)qlen && (reply[3] & 0x0f) == 0);
-            MW_CHECK(log.mismatches == 2 && log.visits == 1);
+            MW_CHECK(log.mismatches == 2 && log.visits == 0);
 
             MW_CHECK(mw_dns_set_allow(dns, NULL, 0) == MW_OK);
             qlen = make_named_query(q, 0x7777, "seen.test");
@@ -753,7 +803,7 @@ int main(void)
         MW_CHECK(wait_ok(pid));
         n = recv(client, reply, sizeof reply, MSG_DONTWAIT);
         MW_CHECK(n == (ssize_t)qlen && (reply[3] & 0x0f) == 0);
-        MW_CHECK(log.mismatches == 3 && log.visits == 1);
+        MW_CHECK(log.mismatches == 3 && log.visits == 0);
 
         /* Setting validation. */
         exempt[0] = "";
@@ -909,8 +959,8 @@ int main(void)
         close(aclient);
     }
 
-    /* Async site recording: a successful lookup reports the IP captured at
-     * queue time; a failed upstream reply does not record a visit. */
+    /* Async site callback: resolver lookups do not record new sites and
+     * failed upstream replies never report visits. */
     {
         mw_dns *sdns = NULL;
         mw_history shist;
@@ -964,9 +1014,7 @@ int main(void)
             MW_CHECK(mw_dns_async_poll(sdns) == MW_OK);
             sn = recv(sclient, sreply, sizeof sreply, MSG_DONTWAIT);
             MW_CHECK(sn == (ssize_t)sqlen);
-            MW_CHECK(alog.visits == 1 && alog.mismatches == 0);
-            MW_CHECK(strcmp(alog.site, "async-ok.test") == 0);
-            MW_CHECK(strcmp(alog.now_ip, "203.0.113.9") == 0);
+            MW_CHECK(alog.visits == 0 && alog.mismatches == 0);
             MW_CHECK(wait_ok(spid));
 
             /* Malformed upstream reply: no visit recorded for the failed
@@ -1065,6 +1113,233 @@ int main(void)
         }
         close(qclient);
         close(qclient2);
+    }
+
+    /* Slow/partial TCP client writes are retried until the deadline instead
+     * of dropping the connection on EAGAIN. */
+    {
+        mw_dns *tdns = NULL;
+        int tfd, sup;
+        unsigned support = 0;
+        char tspec[64];
+        unsigned char tq[512], hdr[2], trep[1024];
+        size_t tqlen;
+        struct sockaddr_in tsa;
+        struct pollfd tpfd;
+        pid_t sender, tup;
+        ssize_t tn;
+        size_t got = 0;
+
+        tqlen = make_query(tq, 0x9301);
+        hdr[0] = (unsigned char)(tqlen >> 8);
+        hdr[1] = (unsigned char)tqlen;
+        sup = open_udp(&support);
+        MW_CHECK(sup >= 0);
+        (void)snprintf(tspec, sizeof tspec, "127.0.0.1:%u", support);
+        MW_CHECK(mw_dns_open("127.0.0.1:0", tspec, &tdns) == MW_OK);
+        if (tdns) {
+            MW_CHECK(mw_dns_enable_async(tdns) == MW_OK);
+            tfd = socket(AF_INET, SOCK_STREAM, 0);
+            MW_CHECK(tfd >= 0);
+            if (tfd >= 0) {
+                struct timeval tv = { 5, 0 };
+
+                MW_CHECK(setsockopt(tfd, SOL_SOCKET, SO_RCVTIMEO, &tv,
+                                    sizeof tv) == 0);
+                memset(&tsa, 0, sizeof tsa);
+                tsa.sin_family = AF_INET;
+                tsa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+                tsa.sin_port = htons((uint16_t)mw_dns_port(tdns));
+                MW_CHECK(connect(tfd, (struct sockaddr *)&tsa,
+                                 sizeof tsa) == 0);
+                MW_CHECK(send(tfd, hdr, 1, 0) == 1);
+                sender = fork();
+                MW_CHECK(sender >= 0);
+                if (sender == 0) {
+                    struct timespec delay = { 0, 100 * 1000 * 1000 };
+                    unsigned char frame[512];
+
+                    (void)nanosleep(&delay, NULL);
+                    frame[0] = hdr[1];
+                    memcpy(frame + 1, tq, tqlen);
+                    (void)send(tfd, frame, tqlen + 1, 0);
+                    _exit(0);
+                }
+                tup = fake_upstream(sup, 0);
+                MW_CHECK(mw_dns_handle_tcp(tdns) == MW_OK);
+                MW_CHECK(wait_ok(sender));
+                tpfd.fd = mw_dns_event_fd(tdns);
+                tpfd.events = POLLIN;
+                tpfd.revents = 0;
+                MW_CHECK(poll(&tpfd, 1, 3000) == 1);
+                MW_CHECK(mw_dns_async_poll(tdns) == MW_OK);
+                MW_CHECK(wait_ok(tup));
+                while (got < 2) {
+                    tn = recv(tfd, hdr + got, 2 - got, 0);
+                    if (tn <= 0)
+                        break;
+                    got += (size_t)tn;
+                }
+                MW_CHECK(got == 2 && (size_t)(hdr[0] << 8 | hdr[1]) == tqlen);
+                got = 0;
+                while (got < tqlen) {
+                    tn = recv(tfd, trep + got, tqlen - got, 0);
+                    if (tn <= 0)
+                        break;
+                    got += (size_t)tn;
+                }
+                MW_CHECK(got == tqlen && (trep[2] & 0x80) != 0);
+                close(tfd);
+            }
+            mw_dns_close(tdns);
+        }
+        if (sup >= 0)
+            close(sup);
+    }
+
+    /* One source's full pending quota drops its oldest queued job instead of
+     * refusing a new local query. */
+    {
+        mw_dns *ddns = NULL;
+        int dclient;
+        unsigned dport = 0;
+        char dspec[64];
+        unsigned char dq[512];
+        struct sockaddr_in dto;
+        struct pollfd dpfd;
+        size_t dqlen;
+        int di;
+
+        dclient = open_udp(&dport);
+        MW_CHECK(dclient >= 0);
+        (void)snprintf(dspec, sizeof dspec, "127.0.0.1:%u", up_port);
+        MW_CHECK(mw_dns_open("127.0.0.1:0", dspec, &ddns) == MW_OK);
+        if (ddns) {
+            MW_CHECK(mw_dns_enable_async(ddns) == MW_OK);
+            memset(&dto, 0, sizeof dto);
+            dto.sin_family = AF_INET;
+            dto.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            dto.sin_port = htons((uint16_t)mw_dns_port(ddns));
+            dqlen = make_query(dq, 0x9500);
+            for (di = 0; di < 33; di++) {
+                dq[0] = (unsigned char)(0x95 + (di >> 8));
+                dq[1] = (unsigned char)di;
+                MW_CHECK(sendto(dclient, dq, dqlen, 0,
+                                (struct sockaddr *)&dto, sizeof dto) ==
+                         (ssize_t)dqlen);
+                MW_CHECK(mw_dns_handle(ddns) == MW_OK);
+            }
+            dpfd.fd = dclient;
+            dpfd.events = POLLIN;
+            dpfd.revents = 0;
+            MW_CHECK(poll(&dpfd, 1, 100) == 0);
+            mw_dns_close(ddns);
+        }
+        close(dclient);
+    }
+
+    /* A failed async enable leaves no stale stop flag; retry succeeds. */
+    {
+        mw_dns *edns = NULL;
+        char espec[64];
+        struct rlimit rl, old_rl;
+
+        (void)snprintf(espec, sizeof espec, "127.0.0.1:%u", up_port);
+        MW_CHECK(mw_dns_open("127.0.0.1:0", espec, &edns) == MW_OK);
+        if (edns) {
+            MW_CHECK(getrlimit(RLIMIT_NOFILE, &old_rl) == 0);
+            rl = old_rl;
+            rl.rlim_cur = 0;
+            if (setrlimit(RLIMIT_NOFILE, &rl) == 0) {
+                MW_CHECK(mw_dns_enable_async(edns) == MW_ERR_IO);
+                MW_CHECK(setrlimit(RLIMIT_NOFILE, &old_rl) == 0);
+                MW_CHECK(mw_dns_enable_async(edns) == MW_OK);
+                MW_CHECK(mw_dns_event_fd(edns) >= 0);
+            } else {
+                (void)setrlimit(RLIMIT_NOFILE, &old_rl);
+            }
+            mw_dns_close(edns);
+        }
+    }
+
+    /* Rate admission happens before resolver policy and malformed-query
+     * checks: a flood of policy-refused or malformed queries consumes the
+     * source bucket and cannot bypass the limiter. */
+    {
+        mw_dns *rdns = NULL;
+        mw_rule_set rules;
+        mw_profile_set profiles;
+        unsigned char rq[512], rrep[512];
+        struct sockaddr_in rto;
+        struct pollfd rpfd;
+        int rclient, pass;
+        unsigned rport = 0;
+        char rspec[64];
+        size_t rlen;
+
+        memset(&rules, 0, sizeof rules);
+        memset(&profiles, 0, sizeof profiles);
+        MW_CHECK(mw_rules_parse(&rules, "site|blocked.test|block|\n",
+                                sizeof("site|blocked.test|block|\n") - 1) ==
+                 MW_OK);
+        (void)snprintf(rspec, sizeof rspec, "127.0.0.1:%u", up_port);
+        for (pass = 0; pass < 2; pass++) {
+            int i;
+
+            rclient = open_udp(&rport);
+            MW_CHECK(rclient >= 0);
+            MW_CHECK(mw_dns_open("127.0.0.1:0", rspec, &rdns) == MW_OK);
+            if (!rdns || rclient < 0)
+                break;
+            MW_CHECK(mw_dns_enable_async(rdns) == MW_OK);
+            MW_CHECK(mw_dns_set_rules(rdns, &rules, &profiles, "", "") ==
+                     MW_OK);
+            memset(&rto, 0, sizeof rto);
+            rto.sin_family = AF_INET;
+            rto.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            rto.sin_port = htons((uint16_t)mw_dns_port(rdns));
+            rlen = make_named_query(rq, 0x8800, "blocked.test");
+            for (i = 0; i < 400; i++) {
+                rq[0] = (unsigned char)(0x88 + (i >> 8));
+                rq[1] = (unsigned char)i;
+                if (pass == 0) {
+                    MW_CHECK(sendto(rclient, rq, rlen, 0,
+                                    (struct sockaddr *)&rto,
+                                    sizeof rto) == (ssize_t)rlen);
+                } else {
+                    unsigned char bad[12] = { 0x12, 0x34, 0x80, 0 };
+
+                    MW_CHECK(sendto(rclient, bad, sizeof bad, 0,
+                                    (struct sockaddr *)&rto,
+                                    sizeof rto) == (ssize_t)sizeof bad);
+                }
+                MW_CHECK(mw_dns_handle(rdns) == MW_OK);
+                (void)recv(rclient, rrep, sizeof rrep, MSG_DONTWAIT);
+            }
+            for (;;) {
+                ssize_t rn = recv(rclient, rrep, sizeof rrep, MSG_DONTWAIT);
+
+                if (rn <= 0)
+                    break;
+            }
+            rlen = make_named_query(rq, 0x8999, "allowed.test");
+            MW_CHECK(sendto(rclient, rq, rlen, 0,
+                            (struct sockaddr *)&rto, sizeof rto) ==
+                     (ssize_t)rlen);
+            MW_CHECK(mw_dns_handle(rdns) == MW_OK);
+            rpfd.fd = rclient;
+            rpfd.events = POLLIN;
+            rpfd.revents = 0;
+            MW_CHECK(poll(&rpfd, 1, 200) == 1);
+            {
+                ssize_t rn = recv(rclient, rrep, sizeof rrep, 0);
+
+                MW_CHECK(rn >= 4 && (rrep[3] & 0x0f) == 5);
+            }
+            mw_dns_close(rdns);
+            rdns = NULL;
+            close(rclient);
+        }
     }
 
     mw_dns_close(dns);

@@ -901,7 +901,7 @@ static mw_err tz_restore_logged(struct daemon *d, const char *why);
 static int tz_follow_profile(struct daemon *d, const char *why);
 static void allow_clear(struct daemon *d);
 static void net_job_cancel(struct daemon *d);
-static void apply_rules(struct daemon *d);
+static mw_err apply_rules(struct daemon *d);
 
 /* Endpoints come from argv or IPC, so they are validated before use: https
  * only, bounded length, and no bytes that would break the JSON reply. */
@@ -1833,7 +1833,7 @@ static void handle_settings(struct daemon *d, mw_ipc_conn *conn,
     reply_ok(d, conn, id);
 }
 
-static void apply_rules(struct daemon *d);
+static mw_err apply_rules(struct daemon *d);
 static mw_err sync_fw_config(struct daemon *d);
 
 static void handle_kill_switch_settings(struct daemon *d, mw_ipc_conn *conn,
@@ -2035,6 +2035,8 @@ static void handle_kill_switch_settings(struct daemon *d, mw_ipc_conn *conn,
     rc = save_config(d);
     if (!mw_err_committed(rc)) {
         mw_err rrc = MW_OK;
+        int new_applied = d->ks_enabled ? d->ksctl.applied : 0;
+        int new_rules = d->ks_enabled ? d->ksctl.rules_applied : 0;
 
         d->ksctl = old_ksctl;
         d->nft_cfg = old_nft_cfg;
@@ -2050,8 +2052,21 @@ static void handle_kill_switch_settings(struct daemon *d, mw_ipc_conn *conn,
         d->ks_resync_retry_logged = old_resync_retry_logged;
         if (old_ks_enabled)
             rrc = mw_ksctl_set_config(&d->ksctl, &old_nft_cfg);
-        else if (d->fw)
+        else if (d->fw) {
             rrc = mw_fw_clear(d->fw);
+            if (rrc != MW_OK) {
+                /* The attempted arming may have left rules installed. Keep
+                 * a controller binding with an explicit CLEAR retry so the
+                 * main loop (and clean stop) cannot forget the residual
+                 * table while reporting disarmed forever. */
+                d->ksctl.fw = d->fw;
+                d->ksctl.applied = new_applied;
+                d->ksctl.rules_applied = new_rules;
+                d->ksctl.resync_pending = 1;
+                d->ksctl.resync_target = MW_KS_RESYNC_CLEAR;
+                d->ks_resync_retry_at = mono_ms() + 1000;
+            }
+        }
         if (rrc != MW_OK) {
             log_line(d, MW_LOG_ERROR,
                      "kill switch: rollback after save failure failed: %s",
@@ -2433,9 +2448,10 @@ static mw_err ensure_cgroup_path(struct daemon *d, const char *rel)
  * identity store there are no site checks, so queries are forwarded as if no
  * policy existed. The firewall plane stays on: the kill switch must never
  * depend on whether the history is unlocked. */
-static void apply_rules(struct daemon *d)
+static mw_err apply_rules(struct daemon *d)
 {
     mw_fw_user_rules fw_rules;
+    mw_err result = MW_OK;
 
     /* nftables refuses a cgroup rule whose path does not exist yet, so the
      * groups under our own subtree are created before compiling. Paths
@@ -2471,15 +2487,17 @@ static void apply_rules(struct daemon *d)
 
     if (mw_rules_compile_fw(&d->rules, &fw_rules) != MW_OK) {
         log_line(d, MW_LOG_ERROR, "rules: cannot compile user rules");
-        return;
+        return MW_ERR_INVALID;
     }
     if (d->ks_enabled && d->ksctl.fw) {
         mw_err rc = mw_ksctl_set_user_rules(&d->ksctl, &fw_rules);
         ks_sync_cleared(d);
 
-        if (rc != MW_OK)
+        if (rc != MW_OK) {
             log_line(d, MW_LOG_WARN, "rules: cannot apply firewall rules: %s",
                      mw_strerror(rc));
+            result = rc;
+        }
     }
     if (d->dns) {
         const char *ip = (d->state.flags & MW_IPSTATE_VALID)
@@ -2490,13 +2508,17 @@ static void apply_rules(struct daemon *d)
             mw_history_unlocked(&d->history) ? &d->rules : NULL;
 
         if (mw_dns_set_rules(d->dns, rules, &d->profiles, ip, country) !=
-            MW_OK)
+            MW_OK) {
             log_line(d, MW_LOG_WARN, "rules: cannot apply resolver rules");
+            if (result == MW_OK)
+                result = MW_ERR_IO;
+        }
         /* Site memory (M7.3) runs on the same identity as the rules. */
         (void)mw_dns_set_history(d->dns, &d->history, on_site, d);
         sync_dns_exempt(d);
         sync_dns_allow(d);
     }
+    return result;
 }
 
 static void reply_profiles(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
@@ -2567,16 +2589,28 @@ static void handle_profiles(struct daemon *d, mw_ipc_conn *conn,
             return;
         }
     }
-    rc = mw_profiles_save(d->profiles_path, &set);
-    if (!mw_err_committed(rc)) {
-        log_line(d, MW_LOG_ERROR, "cannot save profiles to %s: %s",
-                 d->profiles_path, mw_strerror(rc));
-        reply_error(d, conn, id, "cannot save profiles");
-        return;
+    {
+        mw_profile_set old_profiles = d->profiles;
+
+        d->profiles = set;
+        rc = apply_rules(d); /* a profile edit changes what rules resolve to */
+        if (rc != MW_OK) {
+            d->profiles = old_profiles;
+            (void)apply_rules(d);
+            reply_error(d, conn, id, "cannot apply profiles");
+            return;
+        }
+        rc = mw_profiles_save(d->profiles_path, &set);
+        if (!mw_err_committed(rc)) {
+            d->profiles = old_profiles;
+            (void)apply_rules(d);
+            log_line(d, MW_LOG_ERROR, "cannot save profiles to %s: %s",
+                     d->profiles_path, mw_strerror(rc));
+            reply_error(d, conn, id, "cannot save profiles");
+            return;
+        }
+        log_durability_warning(d, "profiles", rc);
     }
-    log_durability_warning(d, "profiles", rc);
-    d->profiles = set;
-    apply_rules(d); /* a profile edit changes what rules resolve to */
     tz_follow_profile(d, "profiles changed");
     log_line(d, MW_LOG_INFO, "profiles changed over ipc: %zu profile(s)",
              set.count);
@@ -2638,16 +2672,28 @@ static void handle_rules(struct daemon *d, mw_ipc_conn *conn,
             return;
         }
     }
-    rc = mw_rules_save(d->rules_path, &set);
-    if (!mw_err_committed(rc)) {
-        log_line(d, MW_LOG_ERROR, "cannot save rules to %s: %s",
-                 d->rules_path, mw_strerror(rc));
-        reply_error(d, conn, id, "cannot save rules");
-        return;
+    {
+        mw_rule_set old_rules = d->rules;
+
+        d->rules = set;
+        rc = apply_rules(d);
+        if (rc != MW_OK) {
+            d->rules = old_rules;
+            (void)apply_rules(d);
+            reply_error(d, conn, id, "cannot apply rules");
+            return;
+        }
+        rc = mw_rules_save(d->rules_path, &set);
+        if (!mw_err_committed(rc)) {
+            d->rules = old_rules;
+            (void)apply_rules(d);
+            log_line(d, MW_LOG_ERROR, "cannot save rules to %s: %s",
+                     d->rules_path, mw_strerror(rc));
+            reply_error(d, conn, id, "cannot save rules");
+            return;
+        }
+        log_durability_warning(d, "rules", rc);
     }
-    log_durability_warning(d, "rules", rc);
-    d->rules = set;
-    apply_rules(d);
     log_line(d, MW_LOG_INFO, "rules changed over ipc: %zu rule(s)",
              set.count);
     reply_ok(d, conn, id);
@@ -2964,8 +3010,10 @@ static void handle_site_visit(struct daemon *d, mw_ipc_conn *conn,
                  ? d->state.ip.address
                  : "";
     site[0] = '\0';
-    d->ext_visits++;
-    d->ext_last_seen = wall_secs();
+    if (d->browser_mode != 0) {
+        d->ext_visits++;
+        d->ext_last_seen = wall_secs();
+    }
     if (d->browser_mode != 0 && !d->history.locked && now_ip[0] &&
         mw_psl_registrable(host, site, sizeof site) == MW_PSL_OK &&
         strlen(site) < MW_HISTORY_HOST_MAX &&
@@ -4327,16 +4375,26 @@ static void handle_site_action(struct daemon *d, mw_ipc_conn *conn,
                 break;
         }
         if (i == d->rules.count) {
+            mw_rule_set old_rules;
+            mw_err rc;
+
             if (d->rules.count == MW_RULE_MAX) {
                 reply_error(d, conn, id, "rule list is full");
                 return;
             }
-            mw_err rc;
-
+            old_rules = d->rules;
             d->rules.items[d->rules.count++] = rule;
+            rc = apply_rules(d);
+            if (rc != MW_OK) {
+                d->rules = old_rules;
+                (void)apply_rules(d);
+                reply_error(d, conn, id, "cannot apply the block rule");
+                return;
+            }
             rc = mw_rules_save(d->rules_path, &d->rules);
             if (!mw_err_committed(rc)) {
-                d->rules.count--;
+                d->rules = old_rules;
+                (void)apply_rules(d);
                 reply_error(d, conn, id, "cannot save the block rule");
                 return;
             }
@@ -4348,7 +4406,10 @@ static void handle_site_action(struct daemon *d, mw_ipc_conn *conn,
     (void)snprintf(d->mismatch_outcome, sizeof d->mismatch_outcome, "%s",
                    mode == 0 ? "allow-once" : mode == 1 ? "remember" : "block");
     d->mismatch_site[0] = '\0';
-    apply_rules(d);
+    if (apply_rules(d) != MW_OK) {
+        reply_error(d, conn, id, "cannot apply site action");
+        return;
+    }
     reply_ok(d, conn, id);
 }
 
@@ -4893,17 +4954,26 @@ static void net_job_kick(struct daemon *d);
 static void apply_geo_result(struct daemon *d, mw_err rc, const mw_geo *geo)
 {
     if (rc != MW_OK) {
+        int had_geo = d->geo_valid;
+
         memset(&d->geo, 0, sizeof d->geo);
         d->geo_valid = 0;
         log_line(d, MW_LOG_WARN, "geo lookup failed (%s): %s",
                  d->geo_mode == 2 ? "offline database" :
                  "online endpoint", mw_strerror(rc));
+        apply_rules(d);
+        tz_follow_profile(d, "geo lookup failed");
+        if (had_geo)
+            broadcast(d);
         return;
     }
     d->geo = *geo;
     d->geo_valid = 1;
     log_line(d, MW_LOG_INFO, "geo %s / %s / %s", geo->country, geo->city,
              geo->timezone);
+    apply_rules(d);
+    tz_follow_profile(d, "geo lookup");
+    broadcast(d);
 }
 
 /* Only called when the IP changed, so a third-party geo service sees at most
@@ -5080,6 +5150,10 @@ static void apply_ip_result(struct daemon *d, const char *reason, mw_err rc,
         memset(&d->reputation, 0, sizeof d->reputation);
         d->rep_gen++;
         d->rep_pending = 0;
+        memset(&d->geo, 0, sizeof d->geo);
+        d->geo_valid = 0;
+        d->geo_gen++;
+        d->geo_pending = 0;
         fetch_geo(d);
         fetch_reputation(d);
         broadcast(d);
@@ -5139,6 +5213,8 @@ static int net_job_worker_main(void)
 
     (void)prctl(PR_SET_PDEATHSIG, SIGKILL);
     if (getppid() == 1)
+        return 1;
+    if (mw_priv_net_worker() != MW_OK)
         return 1;
     rc = mw_net_job_worker_run(&io);
     if (rc == MW_OK)
@@ -6221,7 +6297,7 @@ static mw_err save_config(struct daemon *d)
     {
         mw_config *old = NULL;
         mw_err orc = mw_config_load(d->config_path, &old);
-        int write_ks = d->ks_flag || d->ks_config_dirty;
+        int write_ks = d->ks_flag || d->ks_config_dirty || d->config_error;
 
         if (write_ks) {
             if (d->ks_flag) {
@@ -6298,8 +6374,10 @@ static mw_err save_config(struct daemon *d)
     else
         log_durability_warning(d, "settings", rc);
     mw_config_free(cfg);
-    if (mw_err_committed(rc))
+    if (mw_err_committed(rc)) {
         d->ks_config_dirty = 0;
+        d->config_error = 0;
+    }
     return rc;
 }
 
@@ -7075,19 +7153,25 @@ static void dns_txn_take(const struct daemon *d, struct dns_txn_snapshot *s)
     s->takeover_retry_logged = d->dns_takeover_retry_logged;
 }
 
-/* Rebuilds the DNS runtime from the pre-handler requested settings. */
+/* Rebuilds the DNS runtime from the pre-handler requested settings. Even on
+ * failure the requested snapshot metadata is restored to A (never left as
+ * rejected B), with rollback_failed set and the rebuild error retained so the
+ * mismatch between disk A and residual runtime state is visible and retryable. */
 static mw_err dns_txn_restore(struct daemon *d,
                               const struct dns_txn_snapshot *s)
 {
+    char rollback_error[sizeof d->dns_last_error];
     mw_err rc;
 
+    rollback_error[0] = '\0';
     if (s->listen[0])
         rc = set_dns_runtime(d, s->listen, s->mode, s->upstream, s->doh,
                              s->dot, s->takeover);
     else
         rc = clear_dns_runtime(d);
     if (rc != MW_OK)
-        return rc;
+        (void)snprintf(rollback_error, sizeof rollback_error, "%s",
+                       d->dns_last_error);
     (void)snprintf(d->dns_listen_text, sizeof d->dns_listen_text, "%s",
                    s->listen);
     (void)snprintf(d->dns_upstream_text, sizeof d->dns_upstream_text, "%s",
@@ -7096,9 +7180,10 @@ static mw_err dns_txn_restore(struct daemon *d,
     (void)snprintf(d->dns_dot_text, sizeof d->dns_dot_text, "%s", s->dot);
     d->dns_mode = s->mode;
     d->dns_takeover = s->takeover;
-    d->dns_rollback_failed = s->rollback_failed;
+    d->dns_rollback_failed = rc == MW_OK ? s->rollback_failed : 1;
     (void)snprintf(d->dns_last_error, sizeof d->dns_last_error, "%s",
-                   s->last_error);
+                   rc == MW_OK || !rollback_error[0] ? s->last_error
+                                                     : rollback_error);
     d->last_error_from_startup = s->last_error_from_startup;
     d->startup_resolvconf_pending = s->startup_resolvconf_pending;
     d->startup_resolved_pending = s->startup_resolved_pending;
@@ -7108,9 +7193,10 @@ static mw_err dns_txn_restore(struct daemon *d,
     d->nm_skipped = s->nm_skipped;
     d->resolved_error = s->resolved_error;
     d->resolved_restore_pending = s->resolved_restore_pending;
-    d->dns_takeover_retry_at = s->takeover_retry_at;
-    d->dns_takeover_retry_logged = s->takeover_retry_logged;
-    return MW_OK;
+    d->dns_takeover_retry_at = rc == MW_OK ? s->takeover_retry_at : 0;
+    d->dns_takeover_retry_logged =
+        rc == MW_OK ? s->takeover_retry_logged : 0;
+    return rc;
 }
 
 static void handle_dns_settings(struct daemon *d, mw_ipc_conn *conn,
@@ -7312,6 +7398,8 @@ static void handle_geo_settings(struct daemon *d, mw_ipc_conn *conn,
              d->geo_mode == 1 ? "online endpoint" : "off");
     if (d->state.flags & MW_IPSTATE_VALID)
         fetch_geo(d);
+    apply_rules(d);
+    tz_follow_profile(d, "geo source changed");
     reply_ok(d, conn, id);
 }
 
@@ -7886,6 +7974,8 @@ static enum stop_job_kind systemd_stop_job_kind(int allow_absent)
     return allow_absent ? STOP_JOB_STOP : STOP_JOB_UNKNOWN;
 }
 
+static void warn_firewall_left(struct daemon *d);
+
 /* Called only on the SIGTERM/SIGINT stop path. Removes the firewall table on
  * a clean stop unless block_on_stop, a systemd restart job, or an unclear
  * systemd job query keeps it (fail closed). Returns 1 when rules were
@@ -7895,7 +7985,7 @@ static int stop_firewall(struct daemon *d)
     int has_rules;
     enum stop_job_kind kind;
 
-    if (!d->fw || !d->ks_enabled)
+    if (!d->fw)
         return 0;
     has_rules = mw_ksctl_applied(&d->ksctl) ||
                 mw_ksctl_rules_applied(&d->ksctl) ||
@@ -7920,6 +8010,7 @@ static int stop_firewall(struct daemon *d)
                  "kill switch: cannot determine the systemd job type; leaving"
                  " rules in place fail-closed (run '%sctl disarm' if this was"
                  " an ordinary stop)", MW_PRODUCT_SLUG);
+        warn_firewall_left(d);
         return 1;
     }
     {
@@ -8019,6 +8110,10 @@ static void startup_cleanup(struct daemon *d, int lock_fd, int signal_fd,
 int main(int argc, char **argv)
 {
     struct daemon d;
+
+    /* Root helpers must never resolve through /usr/local or a user PATH. */
+    if (geteuid() == 0)
+        (void)setenv("PATH", "/usr/sbin:/usr/bin:/sbin:/bin", 1);
 
     if (argc >= 2 && strcmp(argv[1], "--internal-netjob") == 0)
         return net_job_worker_main();
@@ -8303,11 +8398,14 @@ int main(int argc, char **argv)
     if (!d.ks_flag) {
         /* TD4: a fresh/missing config starts disarmed. An existing config
          * with arm_at_startup on arms; an unreadable existing config stays
-         * fail-closed rather than silently dropping protection. */
+         * fail-closed rather than silently dropping protection. Persist that
+         * fail-closed intent if a later settings save rewrites the file. */
         if (d.arm_at_startup || d.config_error)
             d.ks_enabled = 1;
         else
             d.ks_enabled = 0;
+        if (d.config_error)
+            d.arm_at_startup = 1;
     }
     if (d.ks_enabled && !expected_set) {
         if (!d.config_present) {
@@ -8356,41 +8454,6 @@ int main(int argc, char **argv)
         return EXIT_FAILURE;
     }
 
-    if (d.geo_mode == 2 &&
-        mw_geodb_open(d.geodb_path_text, &d.geodb) != MW_OK) {
-        fprintf(stderr, "%s-daemon: cannot open geo database %s\n",
-                MW_PRODUCT_SLUG, d.geodb_path_text);
-        return EXIT_FAILURE;
-    }
-    {
-        int dns_modes = (d.dns_upstream != NULL) + (d.dns_doh != NULL) +
-                        (d.dns_dot != NULL);
-
-        if ((d.dns_listen == NULL && dns_modes != 0) ||
-            (d.dns_listen != NULL && dns_modes != 1)) {
-            fprintf(stderr,
-                    "%s-daemon: --dns-listen needs exactly one of"
-                    " --dns-upstream, --dns-doh or --dns-dot\n",
-                    MW_PRODUCT_SLUG);
-            return EXIT_FAILURE;
-        }
-    }
-    if (d.dns_takeover && d.dns_listen == NULL) {
-        fprintf(stderr,
-                "%s-daemon: --dns-takeover needs --dns-listen and one"
-                " DNS upstream option\n", MW_PRODUCT_SLUG);
-        return EXIT_FAILURE;
-    }
-    if (d.resolvconf_path && !d.dns_takeover) {
-        fprintf(stderr, "%s-daemon: --resolvconf needs --dns-takeover\n",
-                MW_PRODUCT_SLUG);
-        return EXIT_FAILURE;
-    }
-    if (d.nm_conf_path && !d.dns_takeover) {
-        fprintf(stderr, "%s-daemon: --nm-conf needs --dns-takeover\n",
-                MW_PRODUCT_SLUG);
-        return EXIT_FAILURE;
-    }
     if (!socket_path) {
         if (mw_ipc_default_path(default_socket, sizeof default_socket) !=
             MW_OK) {
@@ -8577,66 +8640,6 @@ int main(int argc, char **argv)
     /* BUG-161: a marker left behind while no daemon was running is stale;
      * this start applies its configured arming policy afresh. */
     local_disarm_marker_remove(&d);
-    /* Recover resolver state a crashed takeover left behind before DoT
-     * hostname resolution, the server snapshot, or a new takeover reads it. */
-    recover_early_resolvconf(&d);
-    recover_pending_resolved(&d);
-    /* A nameserver snapshot only belongs to an active/requested DNS
-     * takeover; drop it when this start has no takeover configured. */
-    if (!d.dns_takeover)
-        mw_dns_query_remove_snapshot(d.runtime_dir_fd);
-    else {
-        char exclude[64];
-
-        (void)mw_dns_query_save_snapshot(
-            d.runtime_dir_fd,
-            listen_host_text(&d, exclude, sizeof exclude) ? exclude : NULL);
-    }
-    /* Before the kill switch, so a bad DNS option can never leave the machine
-     * blocked by a daemon that then refuses to start. */
-    if (d.dns_listen) {
-        mw_err dns_rc;
-
-        /* The config loader may already have put these in the text buffers,
-         * so never snprintf a buffer into itself. */
-        if (d.dns_listen != d.dns_listen_text)
-            (void)snprintf(d.dns_listen_text, sizeof d.dns_listen_text, "%s",
-                           d.dns_listen);
-        if (d.dns_doh) {
-            d.dns_mode = 1;
-            if (d.dns_doh != d.dns_doh_text)
-                (void)snprintf(d.dns_doh_text, sizeof d.dns_doh_text, "%s",
-                               d.dns_doh);
-        } else if (d.dns_dot) {
-            d.dns_mode = 2;
-            if (d.dns_dot != d.dns_dot_text)
-                (void)snprintf(d.dns_dot_text, sizeof d.dns_dot_text, "%s",
-                               d.dns_dot);
-        } else {
-            if (d.dns_upstream != d.dns_upstream_text)
-                (void)snprintf(d.dns_upstream_text,
-                               sizeof d.dns_upstream_text, "%s",
-                               d.dns_upstream);
-        }
-        dns_rc = open_dns(&d);
-
-        if (dns_rc != MW_OK) {
-            const char *mode_name =
-                d.dns_mode == 1 ? "DoH (HTTPS)" :
-                d.dns_mode == 2 ? "DoT (TLS)" : "plain DNS";
-            const char *upstream_name =
-                d.dns_mode == 1 ? d.dns_doh_text :
-                d.dns_mode == 2 ? d.dns_dot_text : d.dns_upstream_text;
-
-            fprintf(stderr,
-                    "%s-daemon: cannot open %s upstream %s on %s: %s\n",
-                    MW_PRODUCT_SLUG, mode_name, upstream_name,
-                    d.dns_listen_text, mw_strerror(dns_rc));
-            startup_cleanup(&d, lock_fd, signal_fd, 0);
-            return EXIT_FAILURE;
-        }
-    }
-
     /* Always open the firewall backend so the UI can arm/disarm without a
      * restart; a fresh service start still installs no rules while disarmed
      * (TD4). */
@@ -8709,6 +8712,112 @@ int main(int argc, char **argv)
             }
         }
     }
+
+    /* Optional offline geo is best-effort: a missing/corrupt database must
+     * never abort a startup that may be arming the kill switch. Keep mode/path
+     * so a later settings save does not erase the source; lookup stays off
+     * until the path is fixed. */
+    if (d.geo_mode == 2 && !d.geodb &&
+        mw_geodb_open(d.geodb_path_text, &d.geodb) != MW_OK) {
+        fprintf(stderr,
+                "%s-daemon: cannot open geo database %s; offline geo disabled"
+                " until the path is fixed\n",
+                MW_PRODUCT_SLUG, d.geodb_path_text);
+    }
+
+    {
+        int dns_modes = (d.dns_upstream != NULL) + (d.dns_doh != NULL) +
+                        (d.dns_dot != NULL);
+
+        if ((d.dns_listen == NULL && dns_modes != 0) ||
+            (d.dns_listen != NULL && dns_modes != 1)) {
+            fprintf(stderr,
+                    "%s-daemon: --dns-listen needs exactly one of"
+                    " --dns-upstream, --dns-doh or --dns-dot\n",
+                    MW_PRODUCT_SLUG);
+            startup_cleanup(&d, lock_fd, signal_fd, 0);
+            return EXIT_FAILURE;
+        }
+    }
+    if (d.dns_takeover && d.dns_listen == NULL) {
+        fprintf(stderr,
+                "%s-daemon: --dns-takeover needs --dns-listen and one"
+                " DNS upstream option\n", MW_PRODUCT_SLUG);
+        startup_cleanup(&d, lock_fd, signal_fd, 0);
+        return EXIT_FAILURE;
+    }
+    if (d.resolvconf_path && !d.dns_takeover) {
+        fprintf(stderr, "%s-daemon: --resolvconf needs --dns-takeover\n",
+                MW_PRODUCT_SLUG);
+        startup_cleanup(&d, lock_fd, signal_fd, 0);
+        return EXIT_FAILURE;
+    }
+    if (d.nm_conf_path && !d.dns_takeover) {
+        fprintf(stderr, "%s-daemon: --nm-conf needs --dns-takeover\n",
+                MW_PRODUCT_SLUG);
+        startup_cleanup(&d, lock_fd, signal_fd, 0);
+        return EXIT_FAILURE;
+    }
+    /* Recover resolver state a crashed takeover left behind before DoT
+     * hostname resolution, the server snapshot, or a new takeover reads it. */
+    recover_early_resolvconf(&d);
+    recover_pending_resolved(&d);
+    /* A nameserver snapshot only belongs to an active/requested DNS
+     * takeover; drop it when this start has no takeover configured. */
+    if (!d.dns_takeover)
+        mw_dns_query_remove_snapshot(d.runtime_dir_fd);
+    else {
+        char exclude[64];
+
+        (void)mw_dns_query_save_snapshot(
+            d.runtime_dir_fd,
+            listen_host_text(&d, exclude, sizeof exclude) ? exclude : NULL);
+    }
+    /* The firewall/kill switch is initialized before DNS now, so a DNS
+     * listener failure still fails closed with any boot-armed rules kept. */
+    if (d.dns_listen) {
+        mw_err dns_rc;
+
+        /* The config loader may already have put these in the text buffers,
+         * so never snprintf a buffer into itself. */
+        if (d.dns_listen != d.dns_listen_text)
+            (void)snprintf(d.dns_listen_text, sizeof d.dns_listen_text, "%s",
+                           d.dns_listen);
+        if (d.dns_doh) {
+            d.dns_mode = 1;
+            if (d.dns_doh != d.dns_doh_text)
+                (void)snprintf(d.dns_doh_text, sizeof d.dns_doh_text, "%s",
+                               d.dns_doh);
+        } else if (d.dns_dot) {
+            d.dns_mode = 2;
+            if (d.dns_dot != d.dns_dot_text)
+                (void)snprintf(d.dns_dot_text, sizeof d.dns_dot_text, "%s",
+                               d.dns_dot);
+        } else {
+            if (d.dns_upstream != d.dns_upstream_text)
+                (void)snprintf(d.dns_upstream_text,
+                               sizeof d.dns_upstream_text, "%s",
+                               d.dns_upstream);
+        }
+        dns_rc = open_dns(&d);
+
+        if (dns_rc != MW_OK) {
+            const char *mode_name =
+                d.dns_mode == 1 ? "DoH (HTTPS)" :
+                d.dns_mode == 2 ? "DoT (TLS)" : "plain DNS";
+            const char *upstream_name =
+                d.dns_mode == 1 ? d.dns_doh_text :
+                d.dns_mode == 2 ? d.dns_dot_text : d.dns_upstream_text;
+
+            fprintf(stderr,
+                    "%s-daemon: cannot open %s upstream %s on %s: %s\n",
+                    MW_PRODUCT_SLUG, mode_name, upstream_name,
+                    d.dns_listen_text, mw_strerror(dns_rc));
+            startup_cleanup(&d, lock_fd, signal_fd, 0);
+            return EXIT_FAILURE;
+        }
+    }
+
 
     if (!log_path) {
         if (snprintf(default_log, sizeof default_log, "/var/log/%s/events.log",

@@ -16,11 +16,14 @@
 #include <mw/reconnect.h>
 #include <errno.h>
 #include <signal.h>
+#include <spawn.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+
+extern char **environ;
 #endif
 
 static int arg_ok(const char *s)
@@ -129,9 +132,12 @@ int mw_reconnect_run(mw_reconnect *r, unsigned long long now)
 {
     char *argv[MW_RECONNECT_MAX_ARGS + 1];
     const struct timespec nap = { 0, 100 * 1000 * 1000 };
+    posix_spawnattr_t attr;
+    sigset_t empty_mask;
     unsigned waited = 0;
     pid_t pid;
     int status = 0;
+    int spawned;
     size_t i;
 
     if (!r || !r->enabled || r->argc == 0 ||
@@ -141,19 +147,29 @@ int mw_reconnect_run(mw_reconnect *r, unsigned long long now)
         argv[i] = r->args[i];
     argv[r->argc] = NULL;
 
-    pid = fork();
-    if (pid < 0) {
+    /* posix_spawnp avoids unsafe libc work after fork in this multithreaded
+     * daemon; the attributes give the command its own process group and an
+     * unblocked signal mask (the daemon blocks SIGINT/SIGTERM for signalfd). */
+    sigemptyset(&empty_mask);
+    spawned = posix_spawnattr_init(&attr);
+    if (spawned == 0) {
+        spawned = posix_spawnattr_setflags(
+            &attr, POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGMASK);
+        if (spawned == 0)
+            spawned = posix_spawnattr_setpgroup(&attr, 0);
+        if (spawned == 0)
+            spawned = posix_spawnattr_setsigmask(&attr, &empty_mask);
+    }
+    if (spawned == 0) {
+        spawned = posix_spawnp(&pid, argv[0], NULL, &attr, argv, environ);
+        (void)posix_spawnattr_destroy(&attr);
+    }
+    if (spawned != 0) {
         r->last_at = now;
         r->last_ok = 0;
         r->attempts++;
         return 0;
     }
-    if (pid == 0) {
-        (void)setpgid(0, 0);
-        execvp(argv[0], argv);
-        _exit(127); /* argv[0] missing or not executable */
-    }
-    (void)setpgid(pid, pid);
     for (;;) {
         pid_t got = waitpid(pid, &status, WNOHANG);
 

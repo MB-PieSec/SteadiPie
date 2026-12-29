@@ -1,6 +1,7 @@
 #define _DEFAULT_SOURCE /* SO_MARK is behind __USE_MISC under strict C99 */
 #include <mw/nft_rules.h>
 #include <mw/branding.h>
+#include <mw/priv.h>
 #ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -18,11 +19,7 @@ void mw_nft_mark_socket(int fd)
 #if defined(_WIN32)
     (void)fd;
 #elif defined(SO_MARK)
-    {
-        int mark = (int)MW_FW_MARK;
-
-        (void)setsockopt(fd, SOL_SOCKET, SO_MARK, &mark, sizeof mark);
-    }
+    (void)mw_priv_net_mark_socket(fd, (int)MW_FW_MARK);
 #else
     (void)fd;
 #endif
@@ -563,6 +560,14 @@ static int nft_live_add_pin(mw_nft_live *out, const mw_nft_pin *pin)
     return 1;
 }
 
+static int nft_take_rank(int *last, int rank)
+{
+    if (rank < *last)
+        return 0;
+    *last = rank;
+    return 1;
+}
+
 mw_err mw_nft_parse_live(const char *text, mw_nft_live *out)
 {
     static const char hdr[] = "table inet " MW_PRODUCT_SLUG " {";
@@ -577,6 +582,8 @@ mw_err mw_nft_parse_live(const char *text, mw_nft_live *out)
     int v6_tunnel_kind = 0, v6_tunnel_name = 0;
     int ipv6_drop = 0;
     unsigned dns_drops = 0;
+    int last_rank = 0;
+    char mark_line[64], empty_table[64], delete_table[64];
     static const char v4kind_pre[] = "meta nfproto ipv4 meta oifkind { ";
     static const char v4name_pre[] = "meta nfproto ipv4 oifname { ";
     static const char v6kind_pre[] = "meta nfproto ipv6 meta oifkind { ";
@@ -586,6 +593,12 @@ mw_err mw_nft_parse_live(const char *text, mw_nft_live *out)
     if (!text || !out)
         return MW_ERR_INVALID;
     memset(out, 0, sizeof *out);
+    (void)snprintf(mark_line, sizeof mark_line, "meta mark 0x%08x accept",
+                   MW_FW_MARK);
+    (void)snprintf(empty_table, sizeof empty_table,
+                   "table inet " MW_PRODUCT_SLUG " { }");
+    (void)snprintf(delete_table, sizeof delete_table,
+                   "delete table inet " MW_PRODUCT_SLUG);
 
     p = text;
     while (*p != '\0') {
@@ -597,114 +610,82 @@ mw_err mw_nft_parse_live(const char *text, mw_nft_live *out)
 
         p = nl ? nl + 1 : raw + rawlen;
         nft_line_trim(raw, rawlen, &s, &len);
-        if (len == 0)
+        if (len == 0 || s[0] == '#')
+            continue;
+        if (nft_line_is(s, len, "}"))
             continue;
 
         if (nft_line_is(s, len, hdr)) {
             found_header = 1;
+            if (!nft_take_rank(&last_rank, 0))
+                malformed = 1;
+            continue;
+        }
+        if (nft_line_is(s, len, empty_table) ||
+            nft_line_is(s, len, delete_table)) {
+            if (!nft_take_rank(&last_rank, 0))
+                malformed = 1;
             continue;
         }
         if (nft_line_is(s, len, chain_hdr)) {
             found_chain = 1;
+            if (!nft_take_rank(&last_rank, 0))
+                malformed = 1;
             continue;
         }
         if (nft_line_starts(s, len, "type filter hook output")) {
-            if (nft_line_policy(s, len))
+            if (nft_line_policy(s, len)) {
                 found_policy = 1;
-            else
+                if (!nft_take_rank(&last_rank, 0))
+                    malformed = 1;
+            } else {
+                malformed = 1;
+            }
+            continue;
+        }
+        if (nft_line_is(s, len, "oifname \"lo\" accept") ||
+            nft_line_is(s, len, "ip daddr 127.0.0.0/8 accept") ||
+            nft_line_is(s, len, "ip6 daddr ::1 accept")) {
+            if (!nft_take_rank(&last_rank, 1))
                 malformed = 1;
             continue;
         }
-        if (nft_line_is(s, len, lan4)) {
-            lan_v4 = 1;
-            continue;
-        }
-        if (nft_line_is(s, len, lan6)) {
-            lan_v6 = 1;
-            continue;
-        }
-        if (nft_line_is(s, len, "udp dport 53 drop")) {
-            dns_drops |= 1u;
-            continue;
-        }
-        if (nft_line_is(s, len, "tcp dport 53 drop")) {
-            dns_drops |= 2u;
-            continue;
-        }
-        if (nft_line_is(s, len, "udp dport 853 drop")) {
-            dns_drops |= 4u;
-            continue;
-        }
-        if (nft_line_is(s, len, "tcp dport 853 drop")) {
-            dns_drops |= 8u;
-            continue;
-        }
-        if (nft_line_is(s, len, "meta nfproto ipv6 drop")) {
-            ipv6_drop = 1;
-            continue;
-        }
-        if (nft_line_starts(s, len, v4kind_pre)) {
-            if (nft_quoted_set_matches(s, len, v4kind_pre, set_suf,
-                                       nft_tunnel_kind_names,
-                                       sizeof nft_tunnel_kind_names /
-                                           sizeof nft_tunnel_kind_names[0]))
-                v4_tunnel_kind = 1;
-            else
+        if (nft_line_is(s, len, mark_line)) {
+            if (!nft_take_rank(&last_rank, 2))
                 malformed = 1;
-            continue;
-        }
-        if (nft_line_starts(s, len, v4name_pre)) {
-            if (nft_quoted_set_matches(s, len, v4name_pre, set_suf,
-                                       nft_tunnel_iface_names,
-                                       sizeof nft_tunnel_iface_names /
-                                           sizeof nft_tunnel_iface_names[0]))
-                v4_tunnel_name = 1;
-            else
-                malformed = 1;
-            continue;
-        }
-        if (nft_line_starts(s, len, v6kind_pre)) {
-            if (nft_quoted_set_matches(s, len, v6kind_pre, set_suf,
-                                       nft_tunnel_kind_names,
-                                       sizeof nft_tunnel_kind_names /
-                                           sizeof nft_tunnel_kind_names[0]))
-                v6_tunnel_kind = 1;
-            else
-                malformed = 1;
-            continue;
-        }
-        if (nft_line_starts(s, len, v6name_pre)) {
-            if (nft_quoted_set_matches(s, len, v6name_pre, set_suf,
-                                       nft_tunnel_iface_names,
-                                       sizeof nft_tunnel_iface_names /
-                                           sizeof nft_tunnel_iface_names[0]))
-                v6_tunnel_name = 1;
-            else
-                malformed = 1;
-            continue;
-        }
-        if (nft_line_starts(s, len, "meta nfproto ipv6 ") ||
-            nft_line_starts(s, len, "meta nfproto ipv4 meta ") ||
-            nft_line_starts(s, len, "meta nfproto ipv4 oifname ")) {
-            malformed = 1;
             continue;
         }
         if (nft_line_starts(s, len, "oifname { ")) {
+            if (!nft_take_rank(&last_rank, 3))
+                malformed = 1;
             if (nft_parse_exempt(s, len, out) < 0)
                 malformed = 1;
             continue;
         }
         if (nft_line_starts(s, len, "oifname \"")) {
+            if (!nft_take_rank(&last_rank, 3))
+                malformed = 1;
             if (nft_parse_exempt_single(s, len, out) < 0)
                 malformed = 1;
             continue;
         }
-        if (nft_line_is(s, len, "ip daddr 127.0.0.0/8 accept") ||
-            nft_line_is(s, len, "ip6 daddr ::1 accept"))
+        if (nft_line_is(s, len, lan4)) {
+            if (!nft_take_rank(&last_rank, 8))
+                malformed = 1;
+            lan_v4 = 1;
             continue;
+        }
+        if (nft_line_is(s, len, lan6)) {
+            if (!nft_take_rank(&last_rank, 8))
+                malformed = 1;
+            lan_v6 = 1;
+            continue;
+        }
         if (nft_line_starts(s, len, "ip6 daddr ")) {
             mw_nft_pin pin;
 
+            if (!nft_take_rank(&last_rank, 4))
+                malformed = 1;
             if (nft_parse_pin(s, len, "ip6", &pin) < 0 ||
                 nft_live_add_pin(out, &pin) < 0)
                 malformed = 1;
@@ -713,9 +694,27 @@ mw_err mw_nft_parse_live(const char *text, mw_nft_live *out)
         if (nft_line_starts(s, len, "ip daddr ")) {
             mw_nft_pin pin;
 
+            if (!nft_take_rank(&last_rank, 4))
+                malformed = 1;
             if (nft_parse_pin(s, len, "ip", &pin) < 0 ||
                 nft_live_add_pin(out, &pin) < 0)
                 malformed = 1;
+            continue;
+        }
+        if (nft_line_is(s, len, "udp dport 53 drop") ||
+            nft_line_is(s, len, "tcp dport 53 drop") ||
+            nft_line_is(s, len, "udp dport 853 drop") ||
+            nft_line_is(s, len, "tcp dport 853 drop")) {
+            if (!nft_take_rank(&last_rank, 5))
+                malformed = 1;
+            if (nft_line_is(s, len, "udp dport 53 drop"))
+                dns_drops |= 1u;
+            else if (nft_line_is(s, len, "tcp dport 53 drop"))
+                dns_drops |= 2u;
+            else if (nft_line_is(s, len, "udp dport 853 drop"))
+                dns_drops |= 4u;
+            else
+                dns_drops |= 8u;
             continue;
         }
         /* D5e-1: the embedded user cgroup block/direct statements
@@ -732,6 +731,8 @@ mw_err mw_nft_parse_live(const char *text, mw_nft_live *out)
                 size_t pre = sizeof direct_pre - 1;
                 size_t suf = sizeof " accept" - 1;
 
+                if (!nft_take_rank(&last_rank, 6))
+                    malformed = 1;
                 if (len < pre + suf ||
                     nft_live_add_app_rule(out, s + pre, len - pre - suf,
                                           1) < 0)
@@ -743,6 +744,8 @@ mw_err mw_nft_parse_live(const char *text, mw_nft_live *out)
                 size_t pre = sizeof block_pre - 1;
                 size_t suf = sizeof " drop" - 1;
 
+                if (!nft_take_rank(&last_rank, 6))
+                    malformed = 1;
                 if (len < pre + suf ||
                     nft_live_add_app_rule(out, s + pre, len - pre - suf,
                                           0) < 0)
@@ -750,9 +753,63 @@ mw_err mw_nft_parse_live(const char *text, mw_nft_live *out)
                 continue;
             }
         }
-        /* Anything else (hook/policy, mark accept, tunnel oifname accepts,
-         * trailing ipv6 drop, braces) is boilerplate this parser does not
-         * need to understand. */
+        if (nft_line_starts(s, len, v4kind_pre)) {
+            if (!nft_take_rank(&last_rank, 7))
+                malformed = 1;
+            if (nft_quoted_set_matches(s, len, v4kind_pre, set_suf,
+                                       nft_tunnel_kind_names,
+                                       sizeof nft_tunnel_kind_names /
+                                           sizeof nft_tunnel_kind_names[0]))
+                v4_tunnel_kind = 1;
+            else
+                malformed = 1;
+            continue;
+        }
+        if (nft_line_starts(s, len, v4name_pre)) {
+            if (!nft_take_rank(&last_rank, 7))
+                malformed = 1;
+            if (nft_quoted_set_matches(s, len, v4name_pre, set_suf,
+                                       nft_tunnel_iface_names,
+                                       sizeof nft_tunnel_iface_names /
+                                           sizeof nft_tunnel_iface_names[0]))
+                v4_tunnel_name = 1;
+            else
+                malformed = 1;
+            continue;
+        }
+        if (nft_line_starts(s, len, v6kind_pre)) {
+            if (!nft_take_rank(&last_rank, 7))
+                malformed = 1;
+            if (nft_quoted_set_matches(s, len, v6kind_pre, set_suf,
+                                       nft_tunnel_kind_names,
+                                       sizeof nft_tunnel_kind_names /
+                                           sizeof nft_tunnel_kind_names[0]))
+                v6_tunnel_kind = 1;
+            else
+                malformed = 1;
+            continue;
+        }
+        if (nft_line_starts(s, len, v6name_pre)) {
+            if (!nft_take_rank(&last_rank, 7))
+                malformed = 1;
+            if (nft_quoted_set_matches(s, len, v6name_pre, set_suf,
+                                       nft_tunnel_iface_names,
+                                       sizeof nft_tunnel_iface_names /
+                                           sizeof nft_tunnel_iface_names[0]))
+                v6_tunnel_name = 1;
+            else
+                malformed = 1;
+            continue;
+        }
+        if (nft_line_is(s, len, "meta nfproto ipv6 drop")) {
+            if (!nft_take_rank(&last_rank, 9))
+                malformed = 1;
+            ipv6_drop = 1;
+            continue;
+        }
+        /* Unknown lines are not boilerplate: fail closed rather than claim
+         * the live ruleset matches the expected policy. */
+        malformed = 1;
     }
 
     if (dns_drops != 0 && dns_drops != 15u)
