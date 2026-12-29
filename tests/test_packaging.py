@@ -945,7 +945,7 @@ def main():
           "linux-packages.yml checkouts must select the release tag")
     check("Verify release tag matches source" in linux_publish and
           "branches: [main]" not in linux_packages_text and
-          "'v0.4.4'" not in linux_publish,
+          "'v0.4.5'" not in linux_publish,
           "linux-packages.yml publish must be tag-gated and version-verified")
     deb_job = linux_builds.split("  rpm:\n", 1)[0]
     check("container: debian:12" in deb_job and

@@ -3,6 +3,26 @@
 All notable changes to SteadiPie are recorded here. Versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.4.5] - 2026-12-30
+
+### Changed
+
+- History lock and site checks are now independent (owner option A). **Lock
+  now** persists `history_locked` in `settings.conf`, hides the remembered-site
+  list and refuses list/forget/wipe until unlocked with the saved key or a
+  matching passphrase, while site checks keep running from the auto-unlock key
+  file across daemon restarts. History status reports `checks_on`, and History
+  and Dashboard wording distinguish list-locked-with-checks-on from the legacy
+  keyless state where checks are off.
+- Version bumped from 0.4.4 to 0.4.5.
+- Linux and Windows preview packages rebuilt for 0.4.5; Windows remains
+  unsigned and pending real elevated VM acceptance.
+
+### Fixed
+
+- A stale History notice could still say the history was locked after the
+  daemon had already unlocked.
+
 ## [0.4.4] - 2026-12-29
 
 ### Added

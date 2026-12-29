@@ -94,9 +94,9 @@ installed `.exe`, and that `SHA256SUMS.txt` matches the signed files. Unsigned
 VM tests are acceptable for logic/acceptance but public downloads should be
 signed before release.
 
-The 0.4.4 preview artifacts are published on GitHub Release `v0.4.4`:
-`SteadiPie-0.4.4-windows-x64-setup.exe` and
-`SteadiPie-0.4.4-windows-x64.zip`, each with a `.sha256` sidecar (the source
+The 0.4.5 preview artifacts are published on GitHub Release `v0.4.5`:
+`SteadiPie-0.4.5-windows-x64-setup.exe` and
+`SteadiPie-0.4.5-windows-x64.zip`, each with a `.sha256` sidecar (the source
 repo tracks the ZIP hash in `packaging/windows/release.sha256`). They are
 unsigned; verify `Get-FileHash` matches the sidecars before running or
 extracting. After signing and VM acceptance pass, rebuild, sign, update

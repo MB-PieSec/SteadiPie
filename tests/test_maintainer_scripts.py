@@ -262,7 +262,7 @@ def main():
         check((root / f"var/lib/{slug}/removed-by-package").exists(),
               "prerm remove must record removal state for reinstall")
         r = run_debian_script(build / "postinst", "configure", root, fakebin,
-                              {"PKEXEC_UID": "1234"}, version="0.4.4")
+                              {"PKEXEC_UID": "1234"}, version="0.4.5")
         check(r.returncode == 0, f"postinst reinstall failed: {r.stderr}")
         log = calls.read_text() if calls.exists() else ""
         check(f"systemctl enable {slug}.service" in log and
