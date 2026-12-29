@@ -336,7 +336,9 @@ int main(void)
                   loaded.leak.count == 1);
             loaded.health.checked = 1;
             loaded.health.report.count = 1;
-            loaded.health.report.checks[0].name = "Service active";
+            (void)snprintf(loaded.health.report.checks[0].name,
+                           sizeof loaded.health.report.checks[0].name,
+                           "%s", "Service active");
             loaded.health.report.checks[0].status = MW_DIAG_FAIL;
             (void)snprintf(loaded.health.report.checks[0].detail,
                            sizeof loaded.health.report.checks[0].detail,

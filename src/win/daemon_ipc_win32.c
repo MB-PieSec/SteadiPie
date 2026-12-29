@@ -8,6 +8,7 @@
 #include "win_daemon_state.h"
 #include "win_selftest.h"
 #include <mw/branding.h>
+#include <mw/diagnostics.h>
 #include <mw/eventlog.h>
 #include <mw/json.h>
 #include <mw/mem.h>
@@ -87,6 +88,7 @@ int daemon_cmd_restricted(const char *cmd)
     static const char *const restricted[] = {
         MW_IPC_CMD_EVENTS_EXPORT,
         MW_IPC_CMD_SET_SETTINGS,
+        MW_IPC_CMD_DIAGNOSTICS,
         MW_IPC_CMD_IP_CHECK,
         MW_IPC_CMD_SET_KILL_SWITCH,
         MW_IPC_CMD_SET_RECONNECT,
@@ -163,6 +165,7 @@ static int cmd_known(const char *cmd)
         MW_IPC_CMD_EVENTS_EXPORT,
         MW_IPC_CMD_UNSAFE_PERIODS,
         MW_IPC_CMD_SELFTEST,
+        MW_IPC_CMD_DIAGNOSTICS,
         MW_IPC_CMD_SETTINGS,
         MW_IPC_CMD_SET_SETTINGS,
         MW_IPC_CMD_IP_CHECK,
@@ -1623,6 +1626,25 @@ static void allow_remove_at(mw_win_daemon *d, size_t index)
     d->allow_visits[d->allow_count] = 0;
 }
 
+static void reply_diagnostics(mw_win_daemon *d, struct out *o, uint64_t id)
+{
+    mw_diag_report report;
+    char entries[8192];
+    char esc[MW_JSON_STR_MAX];
+
+    (void)d;
+    mw_diag_run_for(&report, NULL);
+    if (!mw_diag_report_serialize(&report, entries, sizeof entries)) {
+        reply_error(o, id, "reply too large");
+        return;
+    }
+    daemon_json_escape(esc, sizeof esc, entries, strlen(entries));
+    out_printf(o, "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK
+               "\":1,\"" MW_IPC_F_COUNT "\":%llu,\"" MW_IPC_F_ENTRIES
+               "\":\"%s\"}",
+               (unsigned long long)id, (unsigned long long)report.count, esc);
+}
+
 static void reply_history(mw_win_daemon *d, struct out *o, uint64_t id)
 {
     int locked = d->history.locked || d->history_locked;
@@ -2786,6 +2808,8 @@ mw_err mw_win_daemon_request(mw_win_daemon *d, const char *peer_sid,
         reply_unsafe_periods(d, &o, id);
     else if (strcmp(cmd, MW_IPC_CMD_SELFTEST) == 0)
         reply_selftest(d, &o, &req, id);
+    else if (strcmp(cmd, MW_IPC_CMD_DIAGNOSTICS) == 0)
+        reply_diagnostics(d, &o, id);
     else if (strcmp(cmd, MW_IPC_CMD_SETTINGS) == 0)
         reply_settings(d, &o, id);
     else if (strcmp(cmd, MW_IPC_CMD_SET_SETTINGS) == 0)

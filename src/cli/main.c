@@ -859,7 +859,8 @@ static int doctor_cmd(const char *socket_path)
     mw_diag_report report;
     size_t i;
 
-    mw_diag_run_for(&report, socket_path);
+    if (!mw_diag_fetch_ipc(socket_path, &report))
+        mw_diag_run_for(&report, socket_path);
     for (i = 0; i < report.count; i++) {
         const mw_diag_check *c = &report.checks[i];
 

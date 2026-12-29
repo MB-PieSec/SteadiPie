@@ -41,6 +41,7 @@ static int command_restricted(const char *cmd)
     static const char *const restricted[] = {
         MW_IPC_CMD_EVENTS_EXPORT,
         MW_IPC_CMD_SET_SETTINGS,
+        MW_IPC_CMD_DIAGNOSTICS,
         MW_IPC_CMD_IP_CHECK,
         MW_IPC_CMD_SET_KILL_SWITCH,
         MW_IPC_CMD_SET_RECONNECT,

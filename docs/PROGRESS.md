@@ -47,6 +47,7 @@ The owner, not the agent, marks a task `confirmed`. The agent moves a task to
 | M5.10 | UI: export the event log                                                                                                                        | confirmed |
 | M5.11 | Unsafe-moments timeline in the event log                                                                                                        | confirmed |
 | M5.12 | UI + daemon: Check my IP button in Settings -> Network with immediate IP check                                                                    | confirmed |
+| M5.13 | Health panel + doctor: run privileged diagnostics in the daemon over IPC so UI users do not see root-only warnings                                    | confirmed |
 | H3    | UI: button to fill the shipped IP-check endpoints (owner-requested extra)                                                                       | confirmed |
 | M6.1a | Profile data model + file storage + IPC (split from M6.1)                                                                                       | confirmed |
 | M6.1b | Profiles UI screen                                                                                                                              | confirmed |

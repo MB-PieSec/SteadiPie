@@ -1,7 +1,10 @@
 # Diagnostics
 
 `steadipiectl doctor` and the UI **Health** page run the same installation
-checks from `src/common/diagnostics.c`:
+checks from `src/common/diagnostics.c`. Both first ask the authenticated
+daemon for a report using the `diagnostics` IPC command, so the checks run
+with the daemon's root/CAP_NET_ADMIN privileges and the UI stays unprivileged;
+if the daemon is unreachable they fall back to running the checks locally:
 
 1. Service active (daemon socket accepts a connection)
 2. Socket permissions (socket is a socket at mode 0666; runtime dir stays 0755)
@@ -9,7 +12,7 @@ checks from `src/common/diagnostics.c`:
    parsed with the same grammar as the daemon, including trailing comments,
    CRLF, duplicate rejection, 128-byte line cap and 256-uid cap)
 4. `nft` present on `PATH`
-5. `nft` tables (`nft list tables` read-only; warns when the product table is absent while other tables remain, with stale-VPN-table recovery guidance; run doctor as root for this read)
+5. `nft` tables (`nft list tables` read-only; warns when the product table is absent while other tables remain, with stale-VPN-table recovery guidance; the daemon report has the privileges needed for this read; a local fallback needs root for this check)
 6. `resolv.conf` mode (scans every `nameserver` line; passes only when all are
    loopback/local, warns and names a non-local fallback otherwise)
 7. NetworkManager or systemd-resolved detected
@@ -24,6 +27,8 @@ checks from `src/common/diagnostics.c`:
 
 Every check reports PASS/WARN/FAIL with a plain-language detail and a fix for
 non-PASS results. `steadipiectl doctor` exits non-zero when any check FAILs.
+The daemon report is returned as `count` plus a tab/newline-separated `entries`
+text field and parsed back into the same report structure.
 
 ## Windows checks
 

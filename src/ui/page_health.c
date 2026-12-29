@@ -21,7 +21,10 @@
 
 static int diag_worker(const char *socket_path, void *arg)
 {
-    mw_diag_run_for((mw_diag_report *)arg, socket_path);
+    mw_diag_report *report = arg;
+
+    if (!mw_diag_fetch_ipc(socket_path, report))
+        mw_diag_run_for(report, socket_path);
     return 1;
 }
 

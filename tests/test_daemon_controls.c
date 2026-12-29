@@ -4,6 +4,7 @@
 #include "mw_test.h"
 #include "test_sandbox.h"
 #include <mw/branding.h>
+#include <mw/diagnostics.h>
 #include <mw/geo.h>
 #include <mw/history.h>
 #include <mw/ipc.h>
@@ -926,6 +927,17 @@ int main(int argc, char **argv)
         (void)snprintf(run_dir, sizeof run_dir, "/run/%s", MW_PRODUCT_SLUG);
         MW_CHECK(stat(run_dir, &st) == 0 && S_ISDIR(st.st_mode));
         MW_CHECK((st.st_mode & 0777) == 0755);
+    }
+
+    /* Health diagnostics run in the privileged daemon and round-trip. */
+    {
+        mw_diag_report dr;
+
+        memset(&dr, 0, sizeof dr);
+        MW_CHECK(mw_diag_fetch_ipc(socket_path, &dr) == 1);
+        MW_CHECK(dr.count > 0 && dr.count <= MW_DIAG_MAX_CHECKS);
+        MW_CHECK(dr.passed + dr.warned + dr.failed == dr.count);
+        MW_CHECK(dr.checks[0].name[0] != '\0');
     }
 
     /* A subscribed connection remains owned by the poll loop after its ack;

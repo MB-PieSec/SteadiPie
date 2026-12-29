@@ -683,7 +683,7 @@ N bytes  JSON object body
   numbers are
   unsigned ints in the parser.
 
-### Commands (49 dispatches in `handle_conn`)
+### Commands (53 dispatches in `handle_conn`)
 
 Notation: fields are exact JSON keys. "req" = request; "rep" = reply beyond
 `id`/`ok`. Error text examples are exact where quoted.
@@ -697,6 +697,7 @@ Notation: fields are exact JSON keys. "req" = request; "rep" = reply beyond
 | `events-export` | `offset` uint | `chunk`: escaped log page (<=4096 raw bytes), `next` uint | `missing export offset`; `cannot read event log` |
 | `unsafe-periods` | none | `periods`: `"start|end|cause\n"` lines, ongoing last with `end=0` | max 32 stored periods |
 | `selftest` | `index` uint; optional `drill` (any nonzero enables drill) | `count`, `index`, `name`, `status` (`pass`/`fail`/`warn`/`skip`), `title`, `detail`, `fix` | One check per request; `no such check` when `index >= count`; `count` = base + 1 when drill |
+| `diagnostics` | none | `count`, `entries` (`STATUS\tname\tdetail\tfix\n` lines, up to 12) | Restricted to authorized peers; runs the installation Health checks inside the privileged daemon; CLI `doctor` and UI Health request it and fall back locally only when the daemon is unreachable |
 
 #### Settings and network
 
@@ -1048,6 +1049,7 @@ arbitrary ids to verify transparent echo):
 | `reputation-run` | 46 | `set-appearance` | 47 |
 | `set-rules` | 48 | `set-browser-mode` | 49 |
 | `subscribe` | 50 | `ip-check` | 52 |
+| `diagnostics` | 53 | | |
 
 Clients:
 
@@ -1091,6 +1093,7 @@ UI page → main operations:
 - Apps: `apps`/`set-apps` + `profiles`; launches via `steadipie-run` path.
 - Browser: `browser-status`/`set-browser-mode` + `profiles`.
 - Leak test: `selftest` paged by index (optionally `drill:1`).
+- Health: `diagnostics` for the check report; event log/status reads for the copy bundle.
 - History: `history-status`, `unlock-history`/`create-history`,
   `lock-history`, `history-sites`, `forget-site`, `wipe-history`,
   `site-action`, `site-mismatches`, `rules` for block results.

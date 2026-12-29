@@ -44,6 +44,7 @@ static const contract_case cases[] = {
     { "events-export", ",\"offset\":0", 1, "chunk" },
     { "unsafe-periods", "", 1, "periods" },
     { "selftest", ",\"index\":0", 1, "status" },
+    { "diagnostics", "", 1, "entries" },
     { "settings", "", 1, "interval" },
     { "set-settings", ",\"interval\":30,\"endpoint_count\":0", 1, NULL },
     { "ip-check", "", 0, NULL },

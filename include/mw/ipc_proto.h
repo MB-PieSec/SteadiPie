@@ -96,6 +96,7 @@
 #define MW_IPC_CMD_EVENTS_EXPORT             "events-export"
 #define MW_IPC_CMD_UNSAFE_PERIODS            "unsafe-periods"
 #define MW_IPC_CMD_SELFTEST                  "selftest"
+#define MW_IPC_CMD_DIAGNOSTICS               "diagnostics"
 #define MW_IPC_CMD_SETTINGS                  "settings"
 #define MW_IPC_CMD_SET_SETTINGS              "set-settings"
 #define MW_IPC_CMD_IP_CHECK                  "ip-check"
@@ -150,6 +151,7 @@
     X(MW_IPC_CMD_EVENTS_EXPORT) \
     X(MW_IPC_CMD_UNSAFE_PERIODS) \
     X(MW_IPC_CMD_SELFTEST) \
+    X(MW_IPC_CMD_DIAGNOSTICS) \
     X(MW_IPC_CMD_SETTINGS) \
     X(MW_IPC_CMD_SET_SETTINGS) \
     X(MW_IPC_CMD_IP_CHECK) \
@@ -233,6 +235,7 @@
 #define MW_IPC_F_DRILL                       "drill"
 #define MW_IPC_F_ENABLED                     "enabled"
 #define MW_IPC_F_ENDPOINT_COUNT              "endpoint_count"
+#define MW_IPC_F_ENTRIES                     "entries"
 #define MW_IPC_F_ERROR                       "error"
 #define MW_IPC_F_EVENT                       "event"
 #define MW_IPC_F_EVENTS                      "events"

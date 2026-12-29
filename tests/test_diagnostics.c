@@ -384,6 +384,37 @@ int main(void)
         }
     }
 
+    /* Diagnostics report text round-trip (IPC payload) and malformed input. */
+    {
+        mw_diag_report sr, back;
+        char enc[8192], tiny[8];
+
+        memset(&sr, 0, sizeof sr);
+        (void)snprintf(sr.checks[0].name, sizeof sr.checks[0].name,
+                       "Check %d", 1);
+        sr.checks[0].status = MW_DIAG_WARN;
+        (void)snprintf(sr.checks[0].detail, sizeof sr.checks[0].detail,
+                       "has\ttab and\nnewline");
+        (void)snprintf(sr.checks[0].fix, sizeof sr.checks[0].fix, "do it");
+        sr.checks[1].status = MW_DIAG_PASS;
+        (void)snprintf(sr.checks[1].name, sizeof sr.checks[1].name, "Ok");
+        sr.count = 2;
+        sr.passed = 1;
+        sr.warned = 1;
+        CHECK(mw_diag_report_serialize(&sr, enc, sizeof enc) == 1);
+        CHECK(strstr(enc, "WARN\tCheck 1\thas tab and newline\tdo it\n") !=
+              NULL);
+        CHECK(mw_diag_report_serialize(&sr, tiny, sizeof tiny) == 0);
+        CHECK(mw_diag_report_parse(enc, &back) == 1);
+        CHECK(back.count == 2 && back.passed == 1 && back.warned == 1 &&
+              back.failed == 0);
+        CHECK(strcmp(back.checks[0].name, "Check 1") == 0);
+        CHECK(strcmp(back.checks[0].detail, "has tab and newline") == 0);
+        CHECK(strcmp(back.checks[1].name, "Ok") == 0);
+        CHECK(mw_diag_report_parse("NOTASTATUS\tx\ty\tz\n", &back) == 0);
+        CHECK(mw_diag_report_parse("PASS\tonly\tthree\n", &back) == 0);
+    }
+
     if (server)
         mw_ipc_server_close(server);
     (void)unlink(sock);

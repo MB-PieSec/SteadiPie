@@ -59,7 +59,7 @@ static void add_check(mw_diag_report *r, const char *name,
 {
     mw_diag_check *c = &r->checks[r->count++];
 
-    c->name = name;
+    (void)snprintf(c->name, sizeof c->name, "%s", name);
     c->status = status;
     (void)snprintf(c->detail, sizeof c->detail, "%s", detail);
     (void)snprintf(c->fix, sizeof c->fix, "%s", fix);

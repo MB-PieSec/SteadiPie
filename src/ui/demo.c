@@ -404,7 +404,7 @@ static void demo_health_check(mw_diag_report *r, const char *name,
     if (r->count >= MW_DIAG_MAX_CHECKS)
         return;
     c = &r->checks[r->count++];
-    c->name = name;
+    (void)snprintf(c->name, sizeof c->name, "%.63s", name ? name : "");
     c->status = status;
     (void)snprintf(c->detail, sizeof c->detail, "%s", detail ? detail : "");
     (void)snprintf(c->fix, sizeof c->fix, "%s", fix ? fix : "");

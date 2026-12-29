@@ -8,6 +8,7 @@
 #include <mw/branding.h>
 #include <mw/config.h>
 #include <mw/daemon_core.h>
+#include <mw/diagnostics.h>
 #include <mw/event_loop.h>
 #include <mw/net_job.h>
 #include <mw/priv.h>
@@ -221,6 +222,7 @@ struct daemon {
     const char *endpoints[MW_ENDPOINT_MAX]; /* point into endpoint_text */
     size_t endpoint_count;
     mw_ipc_server *server;
+    const char *socket_path; /* path passed to the diagnostics service check */
     mw_netmon *netmon;
     mw_eventlog *events;
     mw_ip_state state;
@@ -3245,6 +3247,32 @@ static void leak_expected_tz(struct daemon *d, const mw_profile **profile_out,
     }
 }
 
+/* Installation health diagnostics (D9) run with the daemon's privileges so
+ * nftables and root-only config checks work while the UI stays unprivileged. */
+static void reply_diagnostics(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
+{
+    mw_diag_report report;
+    char entries[8192];
+    char esc[MW_JSON_STR_MAX];
+    char buf[MW_JSON_STR_MAX + 200];
+    int n;
+
+    mw_diag_run_for(&report, d->socket_path);
+    if (!mw_diag_report_serialize(&report, entries, sizeof entries)) {
+        reply_error(d, conn, id, "reply too large");
+        return;
+    }
+    json_escape(esc, sizeof esc, entries, strlen(entries));
+    n = snprintf(buf, sizeof buf,
+                 "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK "\":1,\"" MW_IPC_F_COUNT "\":%zu,\"" MW_IPC_F_ENTRIES "\":\"%s\"}",
+                 (unsigned long long)id, report.count, esc);
+    if (n < 0 || (size_t)n >= sizeof buf) {
+        reply_error(d, conn, id, "reply too large");
+        return;
+    }
+    send_reply(d, conn, buf, (size_t)n);
+}
+
 static void reply_selftest(struct daemon *d, mw_ipc_conn *conn,
                            const mw_json_obj *req, uint64_t id)
 {
@@ -4861,6 +4889,7 @@ CMD_ID(events, reply_events)
 CMD_REQ(events_export, reply_events_export)
 CMD_ID(unsafe_periods, reply_unsafe_periods)
 CMD_REQ(selftest, reply_selftest)
+CMD_ID(diagnostics, reply_diagnostics)
 CMD_ID(settings, reply_settings)
 CMD_REQ(set_settings, handle_settings)
 CMD_ID(ip_check, handle_ip_check)
@@ -4938,6 +4967,7 @@ static const mw_daemon_cmd daemon_cmds[] = {
     { MW_IPC_CMD_EVENTS_EXPORT, cmd_events_export },
     { MW_IPC_CMD_UNSAFE_PERIODS, cmd_unsafe_periods },
     { MW_IPC_CMD_SELFTEST, cmd_selftest },
+    { MW_IPC_CMD_DIAGNOSTICS, cmd_diagnostics },
     { MW_IPC_CMD_SETTINGS, cmd_settings },
     { MW_IPC_CMD_SET_SETTINGS, cmd_set_settings },
     { MW_IPC_CMD_IP_CHECK, cmd_ip_check },
@@ -8626,6 +8656,7 @@ int main(int argc, char **argv)
         socket_path = default_socket;
         default_socket_used = 1;
     }
+    d.socket_path = socket_path;
     /* Acquire the instance lock before opening DNS or applying firewall
      * rules. A duplicate must have no system-side effects. */
     {

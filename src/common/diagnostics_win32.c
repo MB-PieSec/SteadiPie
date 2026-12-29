@@ -40,7 +40,7 @@ static void set_check(mw_diag_report *r, const char *name,
     if (!r || r->count >= MW_DIAG_MAX_CHECKS)
         return;
     c = &r->checks[r->count++];
-    c->name = name;
+    (void)snprintf(c->name, sizeof c->name, "%.63s", name ? name : "");
     c->status = status;
     (void)snprintf(c->detail, sizeof c->detail, "%.191s",
                    detail ? detail : "");

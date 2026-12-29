@@ -786,7 +786,10 @@ Related: [firewall and kill switch](FIREWALL.md) · [DNS](DNS.md) ·
   memory, hostnames only; new records come only from authenticated browser
   site-visit IPC), browser
   context/status, geo/reputation, leak self-test and Windows diagnostics are
-  all implemented. Windows executable-path rules map to WFP app-id filters
+  all implemented. Installation diagnostics (`diagnostics` IPC) run inside
+  the daemon on Linux and Windows so the unprivileged UI does not need raw
+  nftables or root-only state access (payload is bounded flat text up to 12
+  checks; authorized-peer restricted). Windows executable-path rules map to WFP app-id filters
   and clear/replace the app key range in the same WFP transaction, with live
   truth reconstructed from filter descriptions and checked app-id blobs; real
   WFP app-id behavior is still VM-only. An Administrator fallback while
