@@ -287,6 +287,10 @@ static void child_check_mark_helper(void)
     MW_CHECK(become_userns_root());
     if (unshare(CLONE_NEWNET) != 0)
         _exit(77);
+    /* The daemon has already dropped CAP_SETUID/CAP_SETGID before it spawns
+     * the worker; the helper path must work without changing UID/GID. */
+    MW_CHECK(mw_priv_drop(MW_PRIV_KEEP_NET_ADMIN | MW_PRIV_KEEP_CHOWN) ==
+             MW_OK);
     MW_CHECK(mw_priv_net_worker() == MW_OK);
     MW_CHECK(status_get("CapEff:", &eff) && eff == 0);
     fd = socket(AF_INET, SOCK_DGRAM, 0);

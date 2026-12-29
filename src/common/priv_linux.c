@@ -5,8 +5,6 @@
 #include <mw/priv.h>
 #include <mw/nft_rules.h>
 #include <errno.h>
-#include <grp.h>
-#include <pwd.h>
 #include <linux/capability.h>
 #include <stdio.h>
 #include <signal.h>
@@ -187,30 +185,11 @@ static int caps_equal(const struct cap_io *a, const struct cap_io *b)
     return memcmp(a, b, sizeof *a) == 0;
 }
 
-static int id_is_mapped(const char *map_path, unsigned long id)
-{
-    FILE *fp = fopen(map_path, "r");
-    char line[256];
-
-    if (!fp)
-        return 1; /* unable to inspect: keep the normal drop behavior */
-    while (fgets(line, sizeof line, fp)) {
-        unsigned long inside, outside, count;
-
-        if (sscanf(line, "%lu %lu %lu", &inside, &outside, &count) == 3 &&
-            id >= inside && id - inside < count) {
-            (void)fclose(fp);
-            return 1;
-        }
-    }
-    (void)fclose(fp);
-    return 0;
-}
-
-/* Changes to the worker/marker UID/GID and capability set. When
- * keep_net_admin is set the caller is the tiny marker helper and retains only
- * CAP_NET_ADMIN; otherwise every capability is dropped. */
-static int drop_worker_ids(uid_t uid, gid_t gid, int keep_net_admin)
+/* The network worker and its marker helper cannot switch UID after the
+ * daemon has dropped CAP_SETUID/CAP_SETGID; keep the current UID and reduce
+ * only capabilities. The marker helper keeps CAP_NET_ADMIN for SO_MARK; the
+ * worker drops every capability. */
+static int drop_worker_caps(int keep_net_admin)
 {
     struct cap_io old_caps, new_caps, want;
 
@@ -218,19 +197,6 @@ static int drop_worker_ids(uid_t uid, gid_t gid, int keep_net_admin)
         return -1;
     if (prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0) != 0)
         return -1;
-    if (keep_net_admin && prctl(PR_SET_KEEPCAPS, 1, 0, 0, 0) != 0)
-        return -1;
-    if (uid != geteuid() || gid != getegid()) {
-        if (setgroups(0, NULL) != 0)
-            return -1;
-        if (setresgid(gid, gid, gid) != 0)
-            return -1;
-        if (setresuid(uid, uid, uid) != 0)
-            return -1;
-    } else {
-        /* Root inside a single-UID user namespace cannot map/clear groups. */
-        (void)setgroups(0, NULL);
-    }
     if (cap_get(&old_caps) != 0)
         return -1;
     memset(&new_caps, 0, sizeof new_caps);
@@ -322,7 +288,7 @@ int mw_priv_net_mark_socket(int fd, int mark)
         cm->cmsg_len = CMSG_LEN(sizeof(int));
         memcpy(CMSG_DATA(cm), &fd, sizeof fd);
         do {
-            n = sendmsg(mark_helper_fd, &msg, 0);
+            n = sendmsg(mark_helper_fd, &msg, MSG_NOSIGNAL);
         } while (n < 0 && errno == EINTR);
         if (n != 1)
             return 0;
@@ -341,27 +307,12 @@ int mw_priv_net_mark_socket(int fd, int mark)
 
 mw_err mw_priv_net_worker(void)
 {
-    struct passwd *pw;
-    uid_t uid = 65534;
-    gid_t gid = 65534;
     int sv[2];
     pid_t pid;
     int i;
 
     if (geteuid() != 0)
         return mw_priv_drop(0);
-    pw = getpwnam("nobody");
-    if (pw && pw->pw_uid != 0) {
-        uid = pw->pw_uid;
-        gid = pw->pw_gid;
-    }
-    /* A root-in-user-namespace test process maps only its own host UID; the
-     * namespace root is already unprivileged on the host, so keep it when the
-     * target UID/GID is not mapped instead of failing the worker. */
-    if (!id_is_mapped("/proc/self/uid_map", (unsigned long)uid))
-        uid = geteuid();
-    if (!id_is_mapped("/proc/self/gid_map", (unsigned long)gid))
-        gid = getegid();
     if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0)
         return MW_ERR_IO;
     pid = fork();
@@ -377,7 +328,7 @@ mw_err mw_priv_net_worker(void)
         for (i = 0; i < 3; i++)
             if (i != sv[1])
                 (void)close(i);
-        if (drop_worker_ids(uid, gid, 1) != 0)
+        if (drop_worker_caps(1) != 0)
             _exit(1);
         mark_helper_loop(sv[1]);
         _exit(0);
@@ -388,7 +339,7 @@ mw_err mw_priv_net_worker(void)
 
         (void)setsockopt(sv[0], SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
     }
-    if (drop_worker_ids(uid, gid, 0) != 0) {
+    if (drop_worker_caps(0) != 0) {
         (void)close(sv[0]);
         (void)kill(pid, SIGKILL);
         (void)waitpid(pid, NULL, 0);
