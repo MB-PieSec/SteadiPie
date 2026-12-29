@@ -3,6 +3,25 @@
 All notable changes to SteadiPie are recorded here. Versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.4.2] - 2026-12-29
+
+### Fixed
+
+- Network checks regression from 0.4.1: the short-lived `--internal-netjob`
+  worker tried to switch from root to `nobody` after the daemon had already
+  dropped `CAP_SETUID`/`CAP_SETGID`, so the worker exited before every IP, geo
+  and reputation fetch and the daemon logged `ip check failed (periodic): i/o
+  error`. The worker now keeps the current UID, drops every capability, and the
+  tiny marker helper retains only `CAP_NET_ADMIN` for the fixed `SO_MARK`
+  operation. Added a regression covering the worker/helper path after the
+  daemon capability reduction.
+
+### Changed
+
+- Version bumped from 0.4.1 to 0.4.2.
+- Linux and Windows preview packages rebuilt for 0.4.2; Windows remains
+  unsigned and pending real elevated VM acceptance.
+
 ## [0.4.1] - 2026-12-29
 
 ### Fixed
