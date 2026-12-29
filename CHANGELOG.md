@@ -3,6 +3,25 @@
 All notable changes to SteadiPie are recorded here. Versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.4.4] - 2026-12-29
+
+### Added
+
+- Site history now auto-unlocks at daemon startup using a private key file
+  (`history.bin.key`, mode 0600 on Linux / private ACL on Windows). Fresh
+  installs generate a random key and create empty history automatically, so
+  remembered sites and checks work without a passphrase prompt. Existing
+  passphrase-only histories unlock once with their passphrase and then save
+  the key for later starts. The History screen shows when a saved key exists,
+  allows unlocking with it without retyping a passphrase, and explains that
+  Lock now pauses checks until the next daemon start.
+
+### Changed
+
+- Version bumped from 0.4.3 to 0.4.4.
+- Linux and Windows preview packages rebuilt for 0.4.4; Windows remains
+  unsigned and pending real elevated VM acceptance.
+
 ## [0.4.3] - 2026-12-29
 
 ### Added

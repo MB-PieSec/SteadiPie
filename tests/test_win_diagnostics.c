@@ -316,8 +316,8 @@ int main(void)
         char redacted[256];
 
         memset(&in, 0, sizeof in);
-        in.ui_version = "0.4.3";
-        in.daemon_version = "0.4.3";
+        in.ui_version = "0.4.4";
+        in.daemon_version = "0.4.4";
         in.state_summary = "ip=198.51.100.7 v6=2001:db8::1";
         in.interfaces = "Ethernet 203.0.113.5";
         in.ruleset_summary = "armed";
