@@ -100,12 +100,15 @@ int main(void)
     d.history.locked = 1;
     d.history.exists = 1;
     d.history.has_key = 1;
+    d.history.checks_on = 1;
     d.history.notice = NULL;
     frames(ui, &d, 2);
+    CHECK(cui_get_rect(ui, cui_make_id(ui, "history-summary")).h > 0);
     click(ui, &d, text.history_unlock);
     CHECK(d.history.notice == text.history_unavailable);
     CHECK(d.history.notice_tone == CUI_TONE_DANGER);
     d.history.has_key = 0;
+    d.history.checks_on = 0;
     d.history.notice = NULL;
 
     /* No file yet: Create is disabled under the minimum length. */

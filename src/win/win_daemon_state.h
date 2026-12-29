@@ -52,6 +52,7 @@ struct mw_win_daemon {
     mw_rule_set rules;
     mw_app_set apps;
     mw_history history;
+    int history_locked; /* persisted UI list lock; checks stay on if key exists */
     unsigned long long mismatch_seq;
     char mismatch_site[MW_HISTORY_HOST_MAX];
     char mismatch_seen_ip[MW_HISTORY_IP_MAX];

@@ -24,6 +24,7 @@
 #include "refresh.h"
 #include "shell.h"
 #include "state.h"
+#include "ui.h"
 
 #ifndef MW_TEST_TMP_DIR
 #error MW_TEST_TMP_DIR must name a writable test directory
@@ -526,6 +527,30 @@ int main(void)
     CHECK(strstr(d.events, "event-two") != NULL);
     CHECK(d.history.ok == 1 && d.link_backoff_ms == 0);
     CHECK(d.apps.running[0] == 1 && d.apps.pid[0] == 999);
+
+    /* A stale lock notice clears once the daemon reports unlocked. */
+    d.history.notice = text.history_locked_toast;
+    d.history.notice_tone = CUI_TONE_WARNING;
+    stop_fake(&fake);
+    CHECK(start_fake(&fake, "histstale",
+                     &(fake_opts){ .pid_value = 2223, .ks = "armed-ok",
+                                   .events = "histstale",
+                                   .mismatch_seq = 1 }, NULL));
+    dashboard_refresh(fake.path, &d, 12.5);
+    CHECK(d.history.ok == 1 && d.history.locked == 0 &&
+          d.history.notice == NULL &&
+          d.history.notice_tone == CUI_TONE_NEUTRAL);
+    stop_fake(&fake);
+    CHECK(start_fake(&fake, "histstale2",
+                     &(fake_opts){ .pid_value = 2224, .ks = "armed-ok",
+                                   .events = "histstale2" }, NULL));
+    dashboard_refresh(fake.path, &d, 12.8);
+    d.history.notice = text.history_unlocked_toast;
+    d.history.notice_tone = CUI_TONE_SUCCESS;
+    dashboard_refresh(fake.path, &d, 12.9);
+    CHECK(d.history.ok == 1 && d.history.locked == 1 &&
+          d.history.notice == NULL &&
+          d.history.notice_tone == CUI_TONE_NEUTRAL);
 
     /* Daemon restart while already connected: a changed status pid clears
      * previously loaded forms and re-reads everything from the new daemon. */

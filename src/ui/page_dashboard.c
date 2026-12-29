@@ -781,8 +781,11 @@ static int dash_collect_alerts(const dashboard_state *dashboard,
                   CUI_TONE_WARNING);
     if (dashboard->connected && dashboard->history.ok &&
         dashboard->history.locked)
-        alert_add(out, &count, max, text.history_locked_banner, NULL,
-                  CUI_TONE_WARNING);
+        alert_add(out, &count, max,
+                  dashboard->history.checks_on
+                      ? text.history_locked_banner_checks_on
+                      : text.history_locked_banner,
+                  NULL, CUI_TONE_WARNING);
     rep = mw_json_str(&dashboard->status, MW_IPC_F_REPUTATION);
     if (dashboard->connected && rep && strcmp(rep, "flagged") == 0) {
         detail = mw_json_str(&dashboard->status,

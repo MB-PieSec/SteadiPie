@@ -78,6 +78,10 @@ mw_err mw_history_create(mw_history *h, const char *passphrase);
 mw_err mw_history_auto_unlock(mw_history *h);
 mw_err mw_history_save_key(mw_history *h, const char *passphrase);
 int mw_history_has_saved_key(const mw_history *h);
+/* 1 when passphrase derives the key of an unlocked store (used when the
+ * daemon already auto-unlocked it but the UI list is locked and the user
+ * elects to type a passphrase instead of the saved key). */
+int mw_history_passphrase_matches(const mw_history *h, const char *passphrase);
 
 /* Reads and decrypts path. MW_ERR_NOTFOUND when there is no file,
  * MW_ERR_INVALID for a wrong passphrase or a modified file (the two are

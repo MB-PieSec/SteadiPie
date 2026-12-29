@@ -87,7 +87,7 @@ Every literal `reply_error()` message in `src/daemon/main.c` is mapped here. `sr
 | `event log reply too large` | The event log reply was too large. | Update app and daemon to matching versions. |
 | `geo settings reply too large` | The location reply was too large. | Update app and daemon to matching versions. |
 | `hello reply too large` | The version handshake reply was too large. | Restart app and daemon; update them to matching versions. |
-| `history locked` | The site history is locked. | Unlock the history with your passphrase first. |
+| `history locked` | The site history list or store is locked. | Unlock the history list with your passphrase or saved key first. |
 | `history reply too large` | The history reply was too large. | Update app and daemon to matching versions. |
 | `interval out of range` | The check interval is outside the allowed range. | Enter a whole number of seconds between 1 and 3600. |
 | `invalid IPv6 setting` | The allow-IPv6 setting is invalid. | Toggle allow-IPv6 in tunnel again and save. |

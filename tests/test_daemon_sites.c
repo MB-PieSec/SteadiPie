@@ -913,10 +913,20 @@ int main(int argc, char **argv)
                        "{\"id\":15,\"cmd\":\"lock-history\"}",
                        15, &reply) == 1);
     MW_CHECK(send_json(socket_path,
+                       "{\"id\":13,\"cmd\":\"history-status\"}",
+                       13, &reply) == 1);
+    MW_CHECK(mw_json_uint(&reply, "locked", &value) && value == 1);
+    MW_CHECK(mw_json_uint(&reply, "checks_on", &value) && value == 1);
+    MW_CHECK(mw_json_uint(&reply, "count", &value) && value == 0);
+    /* Lock hides the site list but site checks keep running. */
+    MW_CHECK(send_json(socket_path,
+                       "{\"id\":18,\"cmd\":\"history-sites\","
+                       "\"offset\":0}", 18, &reply) == -1);
+    MW_CHECK(send_json(socket_path,
                        "{\"id\":17,\"cmd\":\"site-mismatches\"}",
                        17, &reply) == 1);
-    MW_CHECK_STR(mw_json_str(&reply, "site"), "");
-    MW_CHECK_STR(mw_json_str(&reply, "outcome"), "cleared");
+    MW_CHECK_STR(mw_json_str(&reply, "site"), "bank.example");
+    MW_CHECK_STR(mw_json_str(&reply, "outcome"), "");
     MW_CHECK(mw_json_uint(&reply, "seq", &value) && value == seq);
 
     /* Mode 2 (Block) records its outcome too. */
@@ -935,8 +945,7 @@ int main(int argc, char **argv)
                        33, &reply) == 1);
     MW_CHECK(mw_json_uint(&reply, "blocked", &value) && value == 1);
     MW_CHECK(mw_json_uint(&reply, "checked", &value) && value == 1);
-    MW_CHECK(mw_json_uint(&reply, "seq", &value) && value > seq);
-    seq = value;
+    MW_CHECK(mw_json_uint(&reply, "seq", &value) && value == seq);
     MW_CHECK(send_json(socket_path,
                        "{\"id\":21,\"cmd\":\"site-action\","
                        "\"site\":\"bank.example\",\"mode\":2}",

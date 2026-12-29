@@ -545,6 +545,9 @@ int main(int argc, char **argv)
                  st.st_size > 0);
     }
     check_after_restart(); /* file assertions before restart */
+    expect_ok("lock history",
+              "{\"id\":16,\"cmd\":\"lock-history\"}");
+    MW_CHECK(file_has(g_cfg, "history_locked = 1"));
     stop_daemon(pid);
 
     /* Phase 2: restart from file with only --kill-switch as the KS gate (no
@@ -563,10 +566,21 @@ int main(int argc, char **argv)
     check_after_restart();
     get_str("{\"id\":22,\"cmd\":\"tz-status\"}", "applied", "",
             "timezone restore");
+    get_uint_eq("{\"id\":13,\"cmd\":\"history-status\"}", "locked", 1,
+                "history list lock persisted");
+    get_uint_eq("{\"id\":13,\"cmd\":\"history-status\"}", "checks_on", 1,
+                "history checks stay on while list locked");
+    get_uint_eq("{\"id\":13,\"cmd\":\"history-status\"}", "count", 0,
+                "locked history count hidden");
+    expect_ok("unlock history with saved key",
+              "{\"id\":14,\"cmd\":\"unlock-history\",\"use_key\":1}");
     get_uint_eq("{\"id\":13,\"cmd\":\"history-status\"}", "locked", 0,
-                "history auto-unlocked");
+                "history list unlocked");
+    get_uint_eq("{\"id\":13,\"cmd\":\"history-status\"}", "checks_on", 1,
+                "history checks still on");
     get_uint_eq("{\"id\":13,\"cmd\":\"history-status\"}", "exists", 1,
                 "history exists");
+    MW_CHECK(file_has(g_cfg, "history_locked = 0"));
     /* No setting flags were passed on restart: override list is empty. */
     {
         mw_json_obj reply;

@@ -485,8 +485,13 @@ Related: [firewall and kill switch](FIREWALL.md) · [DNS](DNS.md) ·
   `/etc/<slug>/users.conf` / `--users` at accept, before reading or parsing;
   runtime dir 0755 and socket mode 0666 make the allow-list the sole gate; per-uid
   pending slots and connection rate are capped); after unlock the passphrase
-  is in the private key file rather than the daemon's memory. Deleting the key
-  file makes an auto-generated history unrecoverable.
+  is in the private key file rather than the daemon's memory. Lock now is a
+  persisted UI list lock (settings.conf `history_locked`): it hides the list
+  and rejects list/forget/wipe IPC until unlocked with the saved key or a
+  matching passphrase, while resolver site checks keep running whenever the
+  key file made the store usable. Legacy files without a key still start with
+  checks off until unlocked. Deleting the key file makes an auto-generated
+  history unrecoverable.
 
 - Site checks run in the daemon's resolver, not in the browser: every
   forwarded query is reduced to its registrable domain (Public Suffix List) and, while the history is unlocked,

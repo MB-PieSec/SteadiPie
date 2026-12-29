@@ -3152,6 +3152,9 @@ int main(int argc, char **argv)
                             sid, 0, reply, sizeof reply));
         MW_CHECK(exempt_has(&fake, "123.456"));
         MW_CHECK(exempt_has(&fake, "doh.example.test"));
+        fake.mono += 3000;
+        mw_win_daemon_tick(d, (int64_t)fake.mono);
+        MW_CHECK(wait_status_ip(d, sid, &fake, "198.51.100.6"));
         MW_CHECK(request_ok(d,
                             "{\"id\":179,\"cmd\":\"lock-history\"}",
                             sid, 0, reply, sizeof reply));
@@ -3159,15 +3162,22 @@ int main(int argc, char **argv)
                             "{\"id\":180,\"cmd\":\"history-status\"}",
                             sid, 0, reply, sizeof reply));
         MW_CHECK(read_int_field(reply, "locked", &nv) && nv == 1);
+        MW_CHECK(read_int_field(reply, "checks_on", &nv) && nv == 1);
+        MW_CHECK(config_value_is(config_path, "history_locked", "1"));
+        MW_CHECK(!request_ok(d,
+                             "{\"id\":179,\"cmd\":\"history-sites\","
+                             "\"offset\":0}",
+                             sid, 0, reply, sizeof reply));
         MW_CHECK(request_ok(d,
                             "{\"id\":181,\"cmd\":\"site-visit\","
                             "\"host\":\"sub.example.com\"}",
                             sid, 0, reply, sizeof reply));
-        MW_CHECK(read_int_field(reply, "checked", &nv) && nv == 0);
+        MW_CHECK(read_int_field(reply, "checked", &nv) && nv == 1);
+        MW_CHECK(read_int_field(reply, "blocked", &nv) && nv == 0);
         MW_CHECK(request_ok(d, "{\"id\":182,\"cmd\":\"status\"}", sid, 0,
                             reply, sizeof reply));
         MW_CHECK(json_str_eq(reply, "dns_rules_truth", "match"));
-        MW_CHECK(fake.dns_history_unlocked == 0);
+        MW_CHECK(fake.dns_history_unlocked == 1);
         mw_win_daemon_close(d);
         d = NULL;
     }

@@ -218,6 +218,7 @@
 #define MW_IPC_F_CHECKED                     "checked"
 #define MW_IPC_F_CHUNK                       "chunk"
 #define MW_IPC_F_CITY                        "city"
+#define MW_IPC_F_CHECKS_ON                   "checks_on"
 #define MW_IPC_F_CMD                         "cmd"
 #define MW_IPC_F_CODE                        "code"
 #define MW_IPC_F_CONTEXTS                    "contexts"

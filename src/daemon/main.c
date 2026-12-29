@@ -320,6 +320,10 @@ struct daemon {
      * root-only key file so startup auto-unlocks it; the derived key alone
      * stays in memory while unlocked. */
     mw_history history;
+    /* Persisted UI list lock (owner decision, M7.6): hides the remembered
+     * site list until unlocked, while site checks stay on whenever the key
+     * file auto-unlocked the store. */
+    int history_locked;
     int store_warned; /* one warning per unlock when visits cannot be saved */
     /* Newest site mismatch (M7.3): the last site refused because it was seen
      * with another IP, kept so the UI can explain it. The sequence number
@@ -3414,13 +3418,17 @@ too_large:
 
 static void reply_history(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
 {
-    char buf[224];
+    char buf[256];
+    int locked = d->history.locked || d->history_locked;
+    int checks_on = !d->history.locked;
     int n = snprintf(buf, sizeof buf,
                      "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK "\":1,\"" MW_IPC_F_LOCKED "\":%d,\"" MW_IPC_F_EXISTS "\":%d,"
-                     "\"" MW_IPC_F_COUNT "\":%zu,\"" MW_IPC_F_HAS_KEY "\":%d}",
-                     (unsigned long long)id, d->history.locked,
-                     d->history.exists, mw_history_count(&d->history),
-                     mw_history_has_saved_key(&d->history) ? 1 : 0);
+                     "\"" MW_IPC_F_COUNT "\":%zu,\"" MW_IPC_F_HAS_KEY "\":%d,"
+                     "\"" MW_IPC_F_CHECKS_ON "\":%d}",
+                     (unsigned long long)id, locked, d->history.exists,
+                     locked ? 0 : mw_history_count(&d->history),
+                     mw_history_has_saved_key(&d->history) ? 1 : 0,
+                     checks_on);
 
     if (n < 0 || (size_t)n >= sizeof buf) {
         reply_error(d, conn, id, "history reply too large");
@@ -4076,7 +4084,7 @@ static void reply_sites(struct daemon *d, mw_ipc_conn *conn,
     size_t i;
     int n;
 
-    if (d->history.locked) {
+    if (d->history.locked || d->history_locked) {
         reply_error(d, conn, id, "history locked");
         return;
     }
@@ -4154,28 +4162,56 @@ static int decode_passphrase(const char *hex, char *out, size_t cap)
     return 1;
 }
 
+/* Persist the UI list lock flag in settings.conf; roll back the in-memory
+ * value when the save did not commit. */
+static mw_err persist_history_locked(struct daemon *d, int value)
+{
+    int old = d->history_locked;
+    mw_err rc;
+
+    if (old == value)
+        return MW_OK;
+    d->history_locked = value;
+    rc = save_config(d);
+    if (!mw_err_committed(rc)) {
+        d->history_locked = old;
+        return rc;
+    }
+    if (rc == MW_ERR_DURABILITY)
+        log_durability_warning(d, "settings", rc);
+    return rc;
+}
+
 /* Unlock or create the encrypted site history (M7.1). The daemon keeps no
  * copy of the passphrase in memory, only the key Argon2id derives from it,
  * and only while the store is unlocked. A successful manual unlock/create
  * also saves the passphrase in the private auto-unlock key file (M7.5); a
- * `use_key:1` request unlocks with that saved key without a passphrase. A
- * failed attempt changes nothing. */
+ * `use_key:1` request unlocks with that saved key without a passphrase.
+ * Since M7.6 the list lock is separate from the store: unlocking only reveals
+ * the hidden list when the store is already auto-unlocked, and site checks
+ * stay on. A failed attempt changes nothing. */
 static void handle_history_pass(struct daemon *d, mw_ipc_conn *conn,
                                 const mw_json_obj *req, uint64_t id, int create)
 {
     char pass[MW_HISTORY_PASS_MAX + 1];
-    mw_err rc, key_rc = MW_OK;
+    mw_err rc, key_rc = MW_OK, lock_rc;
     uint64_t use_key = 0;
     int keyed = !create &&
                 mw_json_uint(req, MW_IPC_F_USE_KEY, &use_key) && use_key;
+    int was_unlocked = mw_history_unlocked(&d->history);
 
     if (keyed) {
-        rc = mw_history_auto_unlock(&d->history);
-        if (!mw_err_committed(rc)) {
-            log_line(d, MW_LOG_WARN, "history: unlock with saved key failed: %s",
-                     mw_strerror(rc));
-            reply_error(d, conn, id, "cannot unlock history");
-            return;
+        if (was_unlocked) {
+            rc = MW_OK;
+        } else {
+            rc = mw_history_auto_unlock(&d->history);
+            if (!mw_err_committed(rc)) {
+                log_line(d, MW_LOG_WARN,
+                         "history: unlock with saved key failed: %s",
+                         mw_strerror(rc));
+                reply_error(d, conn, id, "cannot unlock history");
+                return;
+            }
         }
     } else {
         if (!decode_passphrase(mw_json_str(req, MW_IPC_F_PASSPHRASE_HEX),
@@ -4184,10 +4220,22 @@ static void handle_history_pass(struct daemon *d, mw_ipc_conn *conn,
             reply_error(d, conn, id, "bad passphrase encoding");
             return;
         }
-        rc = create ? mw_history_create(&d->history, pass)
-                    : mw_history_unlock(&d->history, pass);
-        if (mw_err_committed(rc))
+        if (!create && was_unlocked) {
+            if (!mw_history_passphrase_matches(&d->history, pass)) {
+                mw_memzero(pass, sizeof pass);
+                log_line(d, MW_LOG_WARN,
+                         "history: unlock failed: wrong passphrase");
+                reply_error(d, conn, id, "wrong passphrase");
+                return;
+            }
+            rc = MW_OK;
             key_rc = mw_history_save_key(&d->history, pass);
+        } else {
+            rc = create ? mw_history_create(&d->history, pass)
+                        : mw_history_unlock(&d->history, pass);
+            if (mw_err_committed(rc))
+                key_rc = mw_history_save_key(&d->history, pass);
+        }
         mw_memzero(pass, sizeof pass);
         if (!mw_err_committed(rc)) {
             log_line(d, MW_LOG_WARN, "history: %s failed: %s",
@@ -4210,10 +4258,20 @@ static void handle_history_pass(struct daemon *d, mw_ipc_conn *conn,
     log_durability_warning(d, "site history", rc);
     d->store_warned = 0;
     allow_clear(d); /* a new session starts with no one-off allowances */
-    apply_rules(d); /* the resolver plane returns with the unlock */
+    apply_rules(d); /* keep/return the resolver policy with history */
+    lock_rc = persist_history_locked(d, 0);
+    if (!mw_err_committed(lock_rc)) {
+        log_line(d, MW_LOG_ERROR,
+                 "history: cannot save unlocked list state: %s",
+                 mw_strerror(lock_rc));
+        reply_error(d, conn, id, "cannot save settings");
+        return;
+    }
     log_line(d, MW_LOG_INFO, "site history %s over ipc: %zu site(s)",
-             create ? "created" : keyed ? "unlocked with saved key"
-                                        : "unlocked",
+             create ? "created"
+                    : was_unlocked ? "list unlocked"
+                                   : keyed ? "unlocked with saved key"
+                                           : "unlocked",
              mw_history_count(&d->history));
     reply_ok(d, conn, id);
 }
@@ -4221,15 +4279,28 @@ static void handle_history_pass(struct daemon *d, mw_ipc_conn *conn,
 static void handle_history_lock(struct daemon *d, mw_ipc_conn *conn,
                                 uint64_t id)
 {
-    (void)mw_history_lock(&d->history);
-    /* Site checks are off now, so a pending mismatch no longer blocks
-     * anything: do not let the UI show it as if it still did. */
-    d->mismatch_site[0] = '\0';
-    (void)snprintf(d->mismatch_outcome, sizeof d->mismatch_outcome, "%s",
-                   "cleared");
-    allow_clear(d);
-    apply_rules(d);
-    log_line(d, MW_LOG_INFO, "site history locked; site checks off");
+    mw_err rc = persist_history_locked(d, 1);
+
+    if (!mw_err_committed(rc)) {
+        log_line(d, MW_LOG_ERROR, "history: cannot save locked list state: %s",
+                 mw_strerror(rc));
+        reply_error(d, conn, id, "cannot save settings");
+        return;
+    }
+    if (d->history.locked) {
+        /* No key: checks really are off, so clear pending mismatch state. */
+        d->mismatch_site[0] = '\0';
+        (void)snprintf(d->mismatch_outcome, sizeof d->mismatch_outcome, "%s",
+                       "cleared");
+        allow_clear(d);
+        apply_rules(d);
+        log_line(d, MW_LOG_INFO,
+                 "site history locked; site checks off (key unavailable)");
+    } else {
+        /* M7.6: the list lock only hides the UI list; checks keep running. */
+        log_line(d, MW_LOG_INFO,
+                 "site history list locked; site checks stay on");
+    }
     reply_ok(d, conn, id);
 }
 
@@ -4241,6 +4312,10 @@ static void handle_forget(struct daemon *d, mw_ipc_conn *conn,
     const char *host = mw_json_str(req, MW_IPC_F_HOST);
     mw_err rc;
 
+    if (d->history.locked || d->history_locked) {
+        reply_error(d, conn, id, "history locked");
+        return;
+    }
     if (!host) {
         reply_error(d, conn, id, "cannot forget site");
         return;
@@ -4266,8 +4341,13 @@ static void handle_forget(struct daemon *d, mw_ipc_conn *conn,
 static void handle_history_wipe(struct daemon *d, mw_ipc_conn *conn,
                                 uint64_t id)
 {
-    mw_err rc = mw_history_wipe_save(&d->history);
+    mw_err rc;
 
+    if (d->history.locked || d->history_locked) {
+        reply_error(d, conn, id, "history locked");
+        return;
+    }
+    rc = mw_history_wipe_save(&d->history);
     if (!mw_err_committed(rc)) {
         reply_error(d, conn, id, "cannot wipe history");
         return;
@@ -5936,6 +6016,7 @@ static void load_config(struct daemon *d, int flags_interval,
     (void)config_int(cfg, "ui_accent", 0, MW_APPEARANCE_ACCENT_MAX,
                      &d->ui_accent);
     (void)config_int(cfg, "ui_reduce_motion", 0, 1, &d->ui_reduce_motion);
+    (void)config_int(cfg, "history_locked", 0, 1, &d->history_locked);
 
     if (d->endpoint_count == 0 &&
         (value = mw_config_get(cfg, "endpoint_count")) != NULL) {
@@ -6327,6 +6408,8 @@ static mw_err save_config(struct daemon *d)
     (void)mw_config_set(cfg, "tz_follow_profile", nbuf);
     (void)snprintf(nbuf, sizeof nbuf, "%d", d->browser_mode);
     (void)mw_config_set(cfg, "browser_mode", nbuf);
+    (void)snprintf(nbuf, sizeof nbuf, "%d", d->history_locked);
+    (void)mw_config_set(cfg, "history_locked", nbuf);
     (void)mw_config_set(cfg, "tz_original", d->tz_saved_original);
     (void)mw_config_set(cfg, "tz_applied", d->tz_saved_applied);
 
@@ -8239,6 +8322,7 @@ int main(int argc, char **argv)
     d.tz_backend = "linux";
     d.daemon_euid = geteuid();
     d.ui_theme = 1; /* dark by default (DESIGN §4) */
+    d.history_locked = 0;
     (void)snprintf(d.cgroup_root, sizeof d.cgroup_root, "%s",
                    "/sys/fs/cgroup");
 

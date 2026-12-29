@@ -754,13 +754,13 @@ because the timezone change itself already succeeded.
 
 | Command | Request | Reply | Notes |
 | --- | --- | --- | --- |
-| `history-status` | none | `locked` 0/1, `exists` 0/1, `count`, `has_key` 0/1 | count only meaningful unlocked; `has_key` reports whether `<history>.key` exists |
-| `unlock-history` | `passphrase_hex` (even-length hex, decoded <256 bytes, no decoded byte <0x20), or `use_key:1` with no passphrase | none | errors `bad passphrase encoding`, `wrong passphrase`, `cannot unlock history`; successful passphrase unlock/create saves `<history>.key` (mode 0600/private ACL); clears allow-once list |
+| `history-status` | none | `locked` 0/1, `exists` 0/1, `count`, `has_key` 0/1, `checks_on` 0/1 | `locked` is the UI list lock or encryption lock; `count` hidden (0) while locked; `has_key` reports whether `<history>.key` exists; `checks_on` reports whether resolver site checks are active |
+| `unlock-history` | `passphrase_hex` (even-length hex, decoded <256 bytes, no decoded byte <0x20), or `use_key:1` with no passphrase | none | errors `bad passphrase encoding`, `wrong passphrase`, `cannot unlock history`, `cannot save settings`; when already auto-unlocked, passphrase must match the store key; clearing the list lock persists `history_locked = 0`; successful passphrase unlock/create saves `<history>.key` (mode 0600/private ACL); clears allow-once list |
 | `create-history` | `passphrase_hex` | none | `bad passphrase encoding`, `cannot create history`; startup normally auto-creates history and its key, so this is only for an explicit manual create after auto-create failed |
-| `lock-history` | none | none | clears mismatch and allow-once list |
-| `history-sites` | `offset` uint (optional, default 0; clamped to count) | `total`, `next`, `chunk` (`host\tip\n` lines) | `history locked` when locked |
-| `forget-site` | `host` | none | `cannot forget site` |
-| `wipe-history` | none | none | `cannot wipe history` |
+| `lock-history` | none | none | persists `history_locked = 1` in settings.conf; hides the list and rejects `history-sites`/`forget-site`/`wipe-history` with `history locked`; site checks stay on when the key file is available, and remain off for a legacy keyless store (which clears pending mismatch); errors `cannot save settings` |
+| `history-sites` | `offset` uint (optional, default 0; clamped to count) | `total`, `next`, `chunk` (`host\tip\n` lines) | `history locked` when the list or store is locked |
+| `forget-site` | `host` | none | `history locked` while locked; `cannot forget site` |
+| `wipe-history` | none | none | `history locked` while locked; `cannot wipe history` |
 | `site-mismatches` | none | `seq`, `site`, `seen_ip`, `seen_where`, `now_ip`, `now_where`, `outcome` | `site:""` when none pending; `outcome` is `""`, `allow-once`, `remember`, `block`, `resolved`, or `cleared` |
 | `site-action` | `site`, `mode` 0 allow once / 1 remember current IP / 2 add block rule | none | errors `invalid site action`, `history locked`, `no such mismatch`, `too many allowed sites` (max 16), `cannot remember site`, `rule list is full`, `cannot save the block rule`; allow/remember on a site already matching current IP are accepted no-ops; block strict |
 

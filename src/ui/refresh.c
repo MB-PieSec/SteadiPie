@@ -351,9 +351,22 @@ void dashboard_refresh(const char *socket_path, dashboard_state *d, double now)
         d->rules.loaded = 0;
         d->rules.checked = 0;
     }
-    if (read_history(socket_path, &d->history))
+    if (read_history(socket_path, &d->history)) {
         d->history.ok = 1;
-    else
+        /* A lock/unlock notice describes the previous state; clear it when
+         * the daemon's state changed elsewhere (for example another UI or a
+         * daemon restart) so the screen never contradicts the status. */
+        if (!d->history.locked &&
+            d->history.notice == text.history_locked_toast) {
+            d->history.notice = NULL;
+            d->history.notice_tone = CUI_TONE_NEUTRAL;
+        } else if (d->history.locked &&
+                   (d->history.notice == text.history_unlocked_toast ||
+                    d->history.notice == text.history_created_toast)) {
+            d->history.notice = NULL;
+            d->history.notice_tone = CUI_TONE_NEUTRAL;
+        }
+    } else
         all_ok = 0;
     d->history.checked = 1;
     if (d->tab == 5 && d->history.ok && !d->history.locked) {

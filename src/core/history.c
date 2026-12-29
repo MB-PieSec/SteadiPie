@@ -402,6 +402,20 @@ int mw_history_has_saved_key(const mw_history *h)
     return mw_file_exists(keypath);
 }
 
+int mw_history_passphrase_matches(const mw_history *h, const char *passphrase)
+{
+    unsigned char key[MW_HISTORY_KEY_MAX] = {0};
+    int match = 0;
+
+    if (!h || h->locked || !passphrase)
+        return 0;
+    if (derive_key(passphrase, h->salt, h->opslimit, h->memlimit, key) ==
+        MW_OK)
+        match = sodium_memcmp(key, h->key, sizeof key) == 0;
+    mw_memzero(key, sizeof key);
+    return match;
+}
+
 mw_err mw_history_auto_unlock(mw_history *h)
 {
     char keypath[MW_HISTORY_KEY_PATH_MAX];

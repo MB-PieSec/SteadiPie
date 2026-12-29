@@ -80,8 +80,8 @@ static const msg_fix message_fixes[] = {
       "App match rules are not supported.",
       "Use a cgroup rule or the per-app launcher instead." },
     { "history locked",
-      "The site history is locked.",
-      "Unlock the history with your passphrase first." },
+      "The site history list or store is locked.",
+      "Unlock the history list with your passphrase or saved key first." },
     { "wrong passphrase",
       "The history passphrase is wrong.",
       "Re-enter the passphrase and try again." },
@@ -2579,7 +2579,7 @@ int read_history(const char *socket_path, history_state *history)
 {
     static const char request[] = "{\"" MW_IPC_F_ID "\":13,\"" MW_IPC_F_CMD "\":\"" MW_IPC_CMD_HISTORY_STATUS "\"}";
     mw_json_obj reply;
-    uint64_t locked, exists, count, has_key = 0;
+    uint64_t locked, exists, count, has_key = 0, checks_on;
 
     if (call_daemon(socket_path, request, 13, &reply) != 1 ||
         !mw_json_uint(&reply, MW_IPC_F_LOCKED, &locked) ||
@@ -2587,9 +2587,12 @@ int read_history(const char *socket_path, history_state *history)
         !mw_json_uint(&reply, MW_IPC_F_COUNT, &count))
         return 0;
     (void)mw_json_uint(&reply, MW_IPC_F_HAS_KEY, &has_key);
+    checks_on = locked ? 0 : 1;
+    (void)mw_json_uint(&reply, MW_IPC_F_CHECKS_ON, &checks_on);
     history->locked = locked != 0;
     history->exists = exists != 0;
     history->has_key = has_key != 0;
+    history->checks_on = checks_on != 0;
     history->count = (size_t)count;
     return 1;
 }

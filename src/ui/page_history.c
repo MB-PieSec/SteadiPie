@@ -299,7 +299,9 @@ void draw_history(cui_ctx *ui, const char *socket_path,
                                 3);
                 }
                 cui_secondary(ui, history->exists
-                                      ? text.history_locked_detail
+                                      ? (history->checks_on
+                                             ? text.history_locked_checks_on_detail
+                                             : text.history_locked_detail)
                                       : text.history_create_detail);
             }
             cui_card(ui, .id = "history-unlock", .pad = MW_UI_SPACE_4,

@@ -506,6 +506,8 @@ mw_err daemon_persist(mw_win_daemon *d)
     }
     (void)snprintf(nbuf, sizeof nbuf, "%d", d->browser_mode);
     set_cfg_str(cfg, "browser_mode", nbuf);
+    (void)snprintf(nbuf, sizeof nbuf, "%d", d->history_locked);
+    set_cfg_str(cfg, "history_locked", nbuf);
     (void)snprintf(nbuf, sizeof nbuf, "%d", d->ui_theme);
     set_cfg_str(cfg, "ui_theme", nbuf);
     (void)snprintf(nbuf, sizeof nbuf, "%d", d->ui_accent);
@@ -750,6 +752,8 @@ static void load_config(mw_win_daemon *d)
     }
     if (cfg_int(cfg, "browser_mode", 0, 3, &n))
         d->browser_mode = (int)n;
+    if (cfg_int(cfg, "history_locked", 0, 1, &n))
+        d->history_locked = (int)n;
     if (cfg_int(cfg, "ui_theme", 0, MW_IPC_THEME_MAX, &n))
         d->ui_theme = (int)n;
     if (cfg_int(cfg, "ui_accent", 0, MW_IPC_ACCENT_MAX, &n))

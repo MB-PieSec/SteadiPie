@@ -275,6 +275,7 @@ typedef struct history_state {
     int locked;
     int exists;   /* a history file exists */
     int has_key;  /* the auto-unlock key file exists */
+    int checks_on; /* site checks are active even when the list is locked */
     size_t count; /* remembered sites, 0 while locked */
     char passphrase[MW_HISTORY_PASS_MAX + 1];
     /* The remembered sites (M7.4), read only while unlocked. sites_loaded is

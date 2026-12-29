@@ -423,6 +423,11 @@ int main(void)
         CHECK(strcmp(alerts[3].title, text.history_locked_banner) == 0);
         CHECK(strcmp(alerts[4].title, text.reputation_flagged) == 0);
         CHECK(strcmp(alerts[4].description, "service said so") == 0);
+        ad.history.checks_on = 1;
+        n = dash_collect_alerts(&ad, alerts, 6, 100.0);
+        CHECK(n == 5);
+        CHECK(strcmp(alerts[3].title,
+                     text.history_locked_banner_checks_on) == 0);
         n = dash_collect_alerts(&ad, alerts, 2, 100.0);
         CHECK(n == 2);
         CHECK(strcmp(alerts[0].title, text.panic_alert) == 0);

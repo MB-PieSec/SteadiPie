@@ -117,6 +117,8 @@ int main(void)
 
     MW_CHECK(mw_history_put(&h, "example.com", "203.0.113.7") == MW_OK);
     MW_CHECK(mw_history_put(&h, "bank.example", "203.0.113.7") == MW_OK);
+    MW_CHECK(mw_history_passphrase_matches(&h, passphrase) == 1);
+    MW_CHECK(mw_history_passphrase_matches(&h, wrong) == 0);
     /* Same host updates its IP instead of adding a second record. */
     MW_CHECK(mw_history_put(&h, "example.com", "198.51.100.4") == MW_OK);
     MW_CHECK(mw_history_count(&h) == 2);

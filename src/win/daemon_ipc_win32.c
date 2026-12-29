@@ -1625,13 +1625,17 @@ static void allow_remove_at(mw_win_daemon *d, size_t index)
 
 static void reply_history(mw_win_daemon *d, struct out *o, uint64_t id)
 {
+    int locked = d->history.locked || d->history_locked;
+    int checks_on = !d->history.locked;
+
     out_printf(o, "{\"" MW_IPC_F_ID "\":%llu,\"" MW_IPC_F_OK
                "\":1,\"" MW_IPC_F_LOCKED "\":%d,\"" MW_IPC_F_EXISTS
                "\":%d,\"" MW_IPC_F_COUNT "\":%llu,\""
-               MW_IPC_F_HAS_KEY "\":%d}",
-               (unsigned long long)id, d->history.locked, d->history.exists,
-               (unsigned long long)mw_history_count(&d->history),
-               mw_history_has_saved_key(&d->history) ? 1 : 0);
+               MW_IPC_F_HAS_KEY "\":%d,\"" MW_IPC_F_CHECKS_ON "\":%d}",
+               (unsigned long long)id, locked, d->history.exists,
+               (unsigned long long)(locked ? 0
+                                           : mw_history_count(&d->history)),
+               mw_history_has_saved_key(&d->history) ? 1 : 0, checks_on);
 }
 
 static void reply_mismatch(mw_win_daemon *d, struct out *o, uint64_t id)
@@ -1673,7 +1677,7 @@ static void reply_sites(mw_win_daemon *d, struct out *o,
     uint64_t offset = 0;
     size_t used = 0, i;
 
-    if (d->history.locked) {
+    if (d->history.locked || d->history_locked) {
         reply_error(o, id, "history locked");
         return;
     }
@@ -1744,6 +1748,22 @@ static int decode_passphrase(const char *hex, char *out, size_t cap)
     return 1;
 }
 
+static int persist_history_locked_win(mw_win_daemon *d, int value)
+{
+    int old = d->history_locked;
+    mw_err rc;
+
+    if (old == value)
+        return 1;
+    d->history_locked = value;
+    rc = daemon_persist(d);
+    if (!mw_err_committed(rc)) {
+        d->history_locked = old;
+        return 0;
+    }
+    return 1;
+}
+
 static void handle_history_pass(mw_win_daemon *d, struct out *o,
                                 const mw_json_obj *req, uint64_t id,
                                 int create)
@@ -1753,15 +1773,20 @@ static void handle_history_pass(mw_win_daemon *d, struct out *o,
     uint64_t use_key = 0;
     int keyed = !create &&
                 mw_json_uint(req, MW_IPC_F_USE_KEY, &use_key) && use_key;
+    int was_unlocked = mw_history_unlocked(&d->history);
 
     if (keyed) {
-        rc = mw_history_auto_unlock(&d->history);
-        if (!mw_err_committed(rc)) {
-            daemon_log(d, MW_LOG_WARN,
-                       "history: unlock with saved key failed: %s",
-                       mw_strerror(rc));
-            reply_error(o, id, "cannot unlock history");
-            return;
+        if (was_unlocked) {
+            rc = MW_OK;
+        } else {
+            rc = mw_history_auto_unlock(&d->history);
+            if (!mw_err_committed(rc)) {
+                daemon_log(d, MW_LOG_WARN,
+                           "history: unlock with saved key failed: %s",
+                           mw_strerror(rc));
+                reply_error(o, id, "cannot unlock history");
+                return;
+            }
         }
     } else {
         if (!decode_passphrase(mw_json_str(req, MW_IPC_F_PASSPHRASE_HEX),
@@ -1770,10 +1795,22 @@ static void handle_history_pass(mw_win_daemon *d, struct out *o,
             reply_error(o, id, "bad passphrase encoding");
             return;
         }
-        rc = create ? mw_history_create(&d->history, pass)
-                    : mw_history_unlock(&d->history, pass);
-        if (mw_err_committed(rc))
+        if (!create && was_unlocked) {
+            if (!mw_history_passphrase_matches(&d->history, pass)) {
+                mw_memzero(pass, sizeof pass);
+                daemon_log(d, MW_LOG_WARN,
+                           "history: unlock failed: wrong passphrase");
+                reply_error(o, id, "wrong passphrase");
+                return;
+            }
+            rc = MW_OK;
             key_rc = mw_history_save_key(&d->history, pass);
+        } else {
+            rc = create ? mw_history_create(&d->history, pass)
+                        : mw_history_unlock(&d->history, pass);
+            if (mw_err_committed(rc))
+                key_rc = mw_history_save_key(&d->history, pass);
+        }
         mw_memzero(pass, sizeof pass);
         if (!mw_err_committed(rc)) {
             daemon_log(d, MW_LOG_WARN, "history: %s failed: %s",
@@ -1800,22 +1837,40 @@ static void handle_history_pass(mw_win_daemon *d, struct out *o,
     d->store_warned = 0;
     allow_clear(d);
     daemon_apply_rules(d);
+    if (!persist_history_locked_win(d, 0)) {
+        daemon_log(d, MW_LOG_ERROR,
+                   "history: cannot save unlocked list state");
+        reply_error(o, id, "cannot save settings");
+        return;
+    }
     daemon_log(d, MW_LOG_INFO, "site history %s over ipc: %llu site(s)",
                create ? "created"
-                      : keyed ? "unlocked with saved key" : "unlocked",
+                      : was_unlocked ? "list unlocked"
+                                     : keyed ? "unlocked with saved key"
+                                             : "unlocked",
                (unsigned long long)mw_history_count(&d->history));
     reply_ok(o, id);
 }
 
 static void handle_history_lock(mw_win_daemon *d, struct out *o, uint64_t id)
 {
-    (void)mw_history_lock(&d->history);
-    d->mismatch_site[0] = '\0';
-    (void)snprintf(d->mismatch_outcome, sizeof d->mismatch_outcome, "%s",
-                   "cleared");
-    allow_clear(d);
-    daemon_apply_rules(d);
-    daemon_log(d, MW_LOG_INFO, "site history locked; site checks off");
+    if (!persist_history_locked_win(d, 1)) {
+        daemon_log(d, MW_LOG_ERROR, "history: cannot save locked list state");
+        reply_error(o, id, "cannot save settings");
+        return;
+    }
+    if (d->history.locked) {
+        d->mismatch_site[0] = '\0';
+        (void)snprintf(d->mismatch_outcome, sizeof d->mismatch_outcome, "%s",
+                       "cleared");
+        allow_clear(d);
+        daemon_apply_rules(d);
+        daemon_log(d, MW_LOG_INFO,
+                   "site history locked; site checks off (key unavailable)");
+    } else {
+        daemon_log(d, MW_LOG_INFO,
+                   "site history list locked; site checks stay on");
+    }
     reply_ok(o, id);
 }
 
@@ -1825,6 +1880,10 @@ static void handle_forget(mw_win_daemon *d, struct out *o,
     const char *host = mw_json_str(req, MW_IPC_F_HOST);
     mw_err rc;
 
+    if (d->history.locked || d->history_locked) {
+        reply_error(o, id, "history locked");
+        return;
+    }
     if (!host) {
         reply_error(o, id, "cannot forget site");
         return;
@@ -1849,8 +1908,13 @@ static void handle_forget(mw_win_daemon *d, struct out *o,
 
 static void handle_history_wipe(mw_win_daemon *d, struct out *o, uint64_t id)
 {
-    mw_err rc = mw_history_wipe_save(&d->history);
+    mw_err rc;
 
+    if (d->history.locked || d->history_locked) {
+        reply_error(o, id, "history locked");
+        return;
+    }
+    rc = mw_history_wipe_save(&d->history);
     if (!mw_err_committed(rc)) {
         reply_error(o, id, "cannot wipe history");
         return;

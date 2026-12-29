@@ -84,7 +84,7 @@ defined in `include/mw/*.h` and enforced in `src/daemon/main.c`.
 | Profiles | Profiles | `profiles` / `set-profiles` (`profiles`) | `profiles`, `profiles.conf` | `--profiles` | `/var/lib/<slug>/profiles.conf` | `name\|expect_ip\|country\|tz_mode\|tz\|locale`, 0..16 | `docs/BEHAVIOR_BASELINE.md` §7 |
 | Rules | Rules | `rules` / `set-rules` (`rules`) | `rules`, `rules.conf` | `--rules` | `/var/lib/<slug>/rules.conf` | `match\|pattern\|action\|target`, 0..64 | `docs/FIREWALL.md` |
 | Apps | Apps | `apps` / `set-apps` (`apps`) | `apps`, `apps.conf` | `--apps` | `/var/lib/<slug>/apps.conf` | `name\|command\|args\|profile\|netns`, 0..8 | `docs/LAUNCHER.md` |
-| Encrypted site history | History | `history-status`, `unlock-history`, `history-sites`, ... | `history`, `history.bin`, `history.bin.key` | `--history` | `/var/lib/<slug>/history.bin` | hostnames only; passphrase 8..255 bytes; auto-unlock key mode 0600/private ACL | `docs/BEHAVIOR_BASELINE.md` §7 |
+| Encrypted site history | History | `history-status`, `unlock-history`, `history-sites`, ... | `history`, `history.bin`, `history.bin.key`, `history_locked` in settings.conf | `--history` | `/var/lib/<slug>/history.bin` | hostnames only; passphrase 8..255 bytes; auto-unlock key mode 0600/private ACL; Lock now persists list lock while checks stay on with key available | `docs/BEHAVIOR_BASELINE.md` §7 |
 
 ## Startup-only / operational flags
 
