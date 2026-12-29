@@ -3,6 +3,22 @@
 All notable changes to SteadiPie are recorded here. Versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.4.3] - 2026-12-29
+
+### Added
+
+- Settings -> Network now shows the current public IP and a **Check my IP**
+  button that schedules an immediate check through the saved endpoints. The
+  new authenticated `ip-check` IPC command works on Linux and Windows; the
+  button is disabled while the endpoint form has unsaved edits or no endpoint
+  is saved.
+
+### Changed
+
+- Version bumped from 0.4.2 to 0.4.3.
+- Linux and Windows preview packages rebuilt for 0.4.3; Windows remains
+  unsigned and pending real elevated VM acceptance.
+
 ## [0.4.2] - 2026-12-29
 
 ### Fixed

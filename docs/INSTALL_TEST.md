@@ -4,7 +4,7 @@ Use a disposable VM or
 snapshot; these steps install and start the service, which changes firewall,
 DNS/timezone and systemd state.
 
-## Windows 10/11 x64 acceptance (0.4.2 preview)
+## Windows 10/11 x64 acceptance (0.4.3 preview)
 
 Windows uses a separate elevated VM checklist rather than the systemd/Linux
 steps below: see [Windows VM acceptance checklist](WINDOWS_VM.md) and
@@ -13,10 +13,10 @@ steps below: see [Windows VM acceptance checklist](WINDOWS_VM.md) and
 1. Fetch MSYS2 libraries with `scripts/fetch_windows_cross_deps.py`, cross-build
    Release (`-DCMAKE_BUILD_TYPE=Release`) and run CTest (under Wine or Windows
    MSYS2); run `python3 tests/test_windows_package.py --build-dir build-win`.
-2. Build `dist/windows/SteadiPie-0.4.2-windows-x64.zip` with
+2. Build `dist/windows/SteadiPie-0.4.3-windows-x64.zip` with
    `packaging/windows/build_package.py --build-dir build-win --output-dir dist/windows`,
-   then build `dist/windows/SteadiPie-0.4.2-windows-x64-setup.exe` with
-   `packaging/windows/build_setup.py --zip dist/windows/SteadiPie-0.4.2-windows-x64.zip --output-dir dist/windows`
+   then build `dist/windows/SteadiPie-0.4.3-windows-x64-setup.exe` with
+   `packaging/windows/build_setup.py --zip dist/windows/SteadiPie-0.4.3-windows-x64.zip --output-dir dist/windows`
    (requires `nsis`), and verify both `.sha256` sidecars and the tracked
    `packaging/windows/release.sha256`.
 3. On an elevated disposable Windows 10/11 x64 VM snapshot, test both the setup
@@ -24,7 +24,7 @@ steps below: see [Windows VM acceptance checklist](WINDOWS_VM.md) and
    `--dev-revert-after` drills, service stop/crash/DNS/timezone checks,
    UI/tray/launcher/browser/hotkey checks and upgrade/uninstall/purge tests in
    `WINDOWS_VM.md`.
-4. The 0.4.2 Windows preview setup `.exe` and ZIP are published as GitHub
+4. The 0.4.3 Windows preview setup `.exe` and ZIP are published as GitHub
    Release assets but are **unsigned** and real elevated VM acceptance is still
    pending. Sign with `tools\sign.ps1`, rebuild both artifacts and publish a
    signed release only after the VM run passes.
@@ -128,7 +128,7 @@ sudo dnf remove steadipie
   Chrome/Chromium native messaging manifests) are marked
   `%config(noreplace)` via `CPACK_RPM_USER_FILELIST` /
   `CPACK_RPM_RUNTIME_USER_FILELIST`.
-- 0.4.2 package generation is automated by the GitHub Actions `Linux Packages`
+- 0.4.3 package generation is automated by the GitHub Actions `Linux Packages`
   workflow in clean Fedora 42/Arch containers and Ubuntu runners. Previously
   verified at 0.3.3: the tree was built in a clean Fedora 42 x86_64 container
   with `rpm-build` (`steadipie-0.3.3-1.x86_64.rpm`),
@@ -190,7 +190,7 @@ steadipiectl status
   the extracted, checksum-verified CUI source, then builds; `package()` runs
   `DESTDIR="$pkgdir" cmake --install build --prefix /usr --component Runtime`
   so CUI's build-only install rules stay out of the package.
-- 0.4.2 package generation runs in the GitHub Actions `Linux Packages`
+- 0.4.3 package generation runs in the GitHub Actions `Linux Packages`
   workflow on current Arch Linux; previously verified at 0.3.3 on Arch x86_64
   (`makepkg` 7.1.0): it produced `steadipie-0.3.3-1-x86_64.pkg.tar.zst`;
   `pacman -Qip`, `.PKGINFO`
