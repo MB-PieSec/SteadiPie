@@ -355,7 +355,7 @@ def main():
                 if not found:
                     errors.append(f"missing required link: {url}")
             if f"releases/tag/v{version}" not in html_text:
-                errors.append("site does not link the 0.4.0 release notes")
+                errors.append(f"site does not link the {version} release notes")
             if windows_zip:
                 win_zip_url = (f"https://github.com/MB-PieSec/{product}/releases/download/"
                                f"v{version}/{windows_zip}")

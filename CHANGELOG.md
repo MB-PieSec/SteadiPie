@@ -3,6 +3,34 @@
 All notable changes to SteadiPie are recorded here. Versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.4.1] - 2026-12-29
+
+### Fixed
+
+- UI notices: successful settings saves, VPN reconnect runs and panic-hotkey
+  starts now clear the previous inline error, and dashboard error/warning
+  alerts clear when the reported kill-switch or connection state resolves.
+- Kill switch boot: blocked and ARMED_OK rulesets now always allow DHCPv4,
+  DHCPv6 and link-local IPv6 neighbor discovery so a booting host can renew a
+  lease and keep on-link discovery working. The kill-switch hints explain that
+  a VPN app connecting by hostname needs Allow LAN traffic or the local DNS
+  forwarder for its server lookup.
+- Security review follow-ups across the Debian, Arch, RPM and vulnerability
+  audit batches: stricter path/file ownership checks, transactional settings
+  and firewall updates, hardened IPC and service handling, DNS takeover and
+  restore recovery, credential handling and Windows native-host/packaging
+  fixes.
+- Final packaging checks: Debian lintian metadata and maintainer scripts,
+  Windows packaging copy/delete identity checks, sanitizer and Valgrind test
+  harness fixes, and updated namespace lab expectations.
+
+### Changed
+
+- Version bumped from 0.4.0 to 0.4.1.
+- Linux packages are rebuilt from the Debian 12, Fedora 42 and Arch containers
+  for 0.4.1; Windows preview ZIP and setup `.exe` remain unsigned and still
+  require real elevated Windows VM acceptance.
+
 ## [0.4.0] - 2026-12-28
 
 ### Added

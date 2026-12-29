@@ -14,7 +14,7 @@ History, Apps, Browser, Leak test, Event log, Health, Settings);
 `steadipie-win-svc.exe` is the Windows service. Windows desktop lifecycle
 (tray/single-instance/autostart), native messaging host, launcher/browser,
 hotkey helper and installer/packaging are implemented; CI, release
-packaging, docs and site are finalized for version 0.4.0. The Windows
+packaging, docs and site are finalized for version 0.4.1. The Windows
 release package remains unsigned and waits for
 real-VM acceptance ([Windows VM checklist](WINDOWS_VM.md)). Related:
 [Windows installation and first run](WINDOWS_INSTALL.md) ·
@@ -916,7 +916,7 @@ a real Windows host.
 
 ## CI, release, docs and site
 
-The project version is **0.4.0**. Windows x64 workflow coverage is in
+The project version is **0.4.1**. Windows x64 workflow coverage is in
 `.github/workflows/ci.yml`:
 
 - `windows-msys2` runs a native Windows MSYS2 MinGW-w64 Release configure,
@@ -934,8 +934,8 @@ It does **not** create or upload a GitHub Release; release publishing remains a
 manual, explicit step after Authenticode signing and the VM checklist.
 
 Tracked release metadata lives in `packaging/windows/release.sha256` (current
-`SteadiPie-0.4.0-windows-x64.zip` hash); `scripts/build_site.py` renders it on
-the landing page as an honest dev-preview artifact. The 0.4.0 GitHub Release
+`SteadiPie-0.4.1-windows-x64.zip` hash); `scripts/build_site.py` renders it on
+the landing page as an honest dev-preview artifact. The 0.4.1 GitHub Release
 publishes the unsigned Windows ZIP, the unsigned setup `.exe` wrapper, the
 Linux DEB/RPM/Arch packages and their SHA-256 sidecars/`SHA256SUMS`; landing
 page, README and docs link to those assets and to the install/VM guides. To

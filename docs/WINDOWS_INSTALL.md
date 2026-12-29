@@ -1,20 +1,20 @@
 # Windows installation and first run
 
-SteadiPie 0.4.0 for Windows 10/11 x64 is published on the
-[0.4.0 release](https://github.com/MB-PieSec/SteadiPie/releases/tag/v0.4.0) as
+SteadiPie 0.4.1 for Windows 10/11 x64 is published on the
+[0.4.1 release](https://github.com/MB-PieSec/SteadiPie/releases/tag/v0.4.1) as
 two unsigned preview downloads:
 
-- **Setup .exe:** `SteadiPie-0.4.0-windows-x64-setup.exe` with a sibling
+- **Setup .exe:** `SteadiPie-0.4.1-windows-x64-setup.exe` with a sibling
   `.sha256` sidecar
-  ([download setup](https://github.com/MB-PieSec/SteadiPie/releases/download/v0.4.0/SteadiPie-0.4.0-windows-x64-setup.exe) ·
-  [SHA-256 sidecar](https://github.com/MB-PieSec/SteadiPie/releases/download/v0.4.0/SteadiPie-0.4.0-windows-x64-setup.exe.sha256)).
+  ([download setup](https://github.com/MB-PieSec/SteadiPie/releases/download/v0.4.1/SteadiPie-0.4.1-windows-x64-setup.exe) ·
+  [SHA-256 sidecar](https://github.com/MB-PieSec/SteadiPie/releases/download/v0.4.1/SteadiPie-0.4.1-windows-x64-setup.exe.sha256)).
   The NSIS wrapper requests elevation, unpacks the same package payload into
   an administrators-only Program Files staging folder and runs its bundled
   `install.ps1` with default options (the staging folder is removed after).
-- **ZIP:** `SteadiPie-0.4.0-windows-x64.zip` with a sibling `.sha256` sidecar
+- **ZIP:** `SteadiPie-0.4.1-windows-x64.zip` with a sibling `.sha256` sidecar
   and `SHA256SUMS.txt` inside the archive
-  ([download ZIP](https://github.com/MB-PieSec/SteadiPie/releases/download/v0.4.0/SteadiPie-0.4.0-windows-x64.zip) ·
-  [SHA-256 sidecar](https://github.com/MB-PieSec/SteadiPie/releases/download/v0.4.0/SteadiPie-0.4.0-windows-x64.zip.sha256)).
+  ([download ZIP](https://github.com/MB-PieSec/SteadiPie/releases/download/v0.4.1/SteadiPie-0.4.1-windows-x64.zip) ·
+  [SHA-256 sidecar](https://github.com/MB-PieSec/SteadiPie/releases/download/v0.4.1/SteadiPie-0.4.1-windows-x64.zip.sha256)).
   Use the ZIP for manual extraction or the `install.ps1` options below.
 
 The source repository also tracks the current ZIP hash in
@@ -67,7 +67,7 @@ protected IPC commands; edit it from an elevated prompt, not as a normal user.
 1. Snapshot your VM or choose a disposable Windows 10/11 x64 machine.
 2. Verify the download against its `.sha256` sidecar (or `SHA256SUMS.txt`).
 3. Install with either:
-   - **Setup .exe:** double-click `SteadiPie-0.4.0-windows-x64-setup.exe`,
+   - **Setup .exe:** double-click `SteadiPie-0.4.1-windows-x64-setup.exe`,
      approve the UAC elevation prompt and follow the wizard. It runs
      `install.ps1` with default options.
    - **ZIP:** extract the archive (do not run from inside the ZIP preview),
@@ -136,9 +136,9 @@ only.
 
 ## Release artifact and upload
 
-The 0.4.0 Windows preview artifacts are published on GitHub Release `v0.4.0`:
-`SteadiPie-0.4.0-windows-x64-setup.exe` and
-`SteadiPie-0.4.0-windows-x64.zip`, each with a `.sha256` sidecar. They were
+The 0.4.1 Windows preview artifacts are published on GitHub Release `v0.4.1`:
+`SteadiPie-0.4.1-windows-x64-setup.exe` and
+`SteadiPie-0.4.1-windows-x64.zip`, each with a `.sha256` sidecar. They were
 uploaded unsigned before real-VM acceptance; the landing page and docs label
 them as unsigned previews requiring a disposable VM. To publish a fully signed
 release after Authenticode signing and real-VM acceptance:
@@ -147,12 +147,12 @@ release after Authenticode signing and real-VM acceptance:
 tools\sign.ps1 -Directory C:\path\to\build-win-release -CertificateThumbprint <THUMBPRINT>
 ```
 
-Then rebuild `SteadiPie-0.4.0-windows-x64.zip` with
+Then rebuild `SteadiPie-0.4.1-windows-x64.zip` with
 `packaging/windows/build_package.py`, rebuild the setup wrapper with
 `packaging/windows/build_setup.py --zip <zip> --output-dir dist/windows`,
 verify the sibling `.sha256` files, update
 `packaging/windows/release.sha256`, and upload/replace the release assets with
-`gh release upload v0.4.0 --clobber ...`. CI does not sign or publish
+`gh release upload v0.4.1 --clobber ...`. CI does not sign or publish
 releases; the release workflow only uploads a workflow artifact. The setup
 wrapper itself is not Authenticode-signed either; sign both the executables and
 the setup `.exe` before a signed public release.
@@ -191,7 +191,7 @@ python3 packaging/windows/build_package.py \
   --build-dir /path/to/build-win-release \
   --output-dir dist/windows
 python3 packaging/windows/build_setup.py \
-  --zip dist/windows/SteadiPie-0.4.0-windows-x64.zip \
+  --zip dist/windows/SteadiPie-0.4.1-windows-x64.zip \
   --output-dir dist/windows
 ```
 
