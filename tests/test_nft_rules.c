@@ -563,6 +563,46 @@ int main(void)
         MW_CHECK(live.ipv4_tunnel == 0);
         MW_CHECK(live.ipv6_allow_tunnel == 0);
         MW_CHECK(live.ipv6_drop == 1);
+        MW_CHECK(live.local_dns4[0] == '\0');
+
+        /* Local DNS bootstrap to the IPv4 gateway is blocked-only and parsed
+         * back as a ruleset fact. */
+        (void)snprintf(lcfg.local_dns4, sizeof lcfg.local_dns4,
+                       "192.168.100.1");
+        MW_CHECK(mw_nft_ruleset(&lcfg, text, sizeof text) == MW_OK);
+        MW_CHECK(strstr(text, "        ip daddr 192.168.100.1 udp dport"
+                              " 53 accept comment"
+                              " \"steadipie-dns-bootstrap\"\n") != NULL);
+        MW_CHECK(strstr(text, "        ip daddr 192.168.100.1 tcp dport"
+                              " 53 accept comment"
+                              " \"steadipie-dns-bootstrap\"\n") != NULL);
+        MW_CHECK(mw_nft_parse_live(text, &live) == MW_OK);
+        MW_CHECK(live.parsed == 1);
+        MW_CHECK(strcmp(live.local_dns4, "192.168.100.1") == 0);
+        MW_CHECK(mw_nft_ruleset_armed(&lcfg, "", text, sizeof text) == MW_OK);
+        MW_CHECK(strstr(text, "steadipie-dns-bootstrap") == NULL);
+        MW_CHECK(mw_nft_parse_live(text, &live) == MW_OK);
+        MW_CHECK(live.parsed == 1 && live.local_dns4[0] == '\0');
+        MW_CHECK(mw_nft_ruleset(&lcfg, text, sizeof text) == MW_OK);
+        {
+            char *udp = strstr(text, "        ip daddr 192.168.100.1 udp dport"
+                                     " 53 accept comment"
+                                     " \"steadipie-dns-bootstrap\"\n");
+
+            MW_CHECK(udp != NULL);
+            if (udp) {
+                char *nl = strchr(udp, '\n');
+
+                if (nl)
+                    memmove(udp, nl + 1, strlen(nl + 1) + 1);
+            }
+            MW_CHECK(mw_nft_parse_live(text, &live) == MW_OK);
+            MW_CHECK(live.parsed == 0);
+        }
+        (void)snprintf(lcfg.local_dns4, sizeof lcfg.local_dns4,
+                       "not-an-ip");
+        MW_CHECK(mw_nft_ruleset(&lcfg, text, sizeof text) == MW_ERR_INVALID);
+        lcfg.local_dns4[0] = '\0';
 
         /* DNS-takeover drops are a ruleset fact; a partial set fails closed. */
         lcfg.dns_takeover = 1;

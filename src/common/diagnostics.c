@@ -163,7 +163,8 @@ static int nft_tables_capture(const char *prog, char *out, size_t cap)
     return 0;
 }
 
-static void nft_tables_check(mw_diag_report *r, const char *prog)
+static void nft_tables_check(mw_diag_report *r, const char *prog,
+                             int ks_enabled)
 {
     char out[4096];
     char names[512];
@@ -250,10 +251,13 @@ static void nft_tables_check(mw_diag_report *r, const char *prog)
     } else if (count > 0) {
         (void)snprintf(detail, sizeof detail,
                        "product table absent; tables: %.460s", names);
-        set_check(r, "nft tables", MW_DIAG_WARN, detail,
-                  "If still offline, see docs/RECOVERY.md: a stopped VPN can"
-                  " leave its own table (e.g. inet sing-box); delete only that"
-                  " table, never flush ruleset");
+        if (ks_enabled == 0)
+            set_check(r, "nft tables", MW_DIAG_PASS, detail, "");
+        else
+            set_check(r, "nft tables", MW_DIAG_WARN, detail,
+                      "If still offline, see docs/RECOVERY.md: a stopped VPN can"
+                      " leave its own table (e.g. inet sing-box); delete only that"
+                      " table, never flush ruleset");
     } else {
         set_check(r, "nft tables", MW_DIAG_PASS,
                   "no nftables tables installed", "");
@@ -424,6 +428,12 @@ void mw_diag_run(mw_diag_report *r)
 
 void mw_diag_run_for(mw_diag_report *r, const char *socket_path)
 {
+    mw_diag_run_for_state(r, socket_path, -1);
+}
+
+void mw_diag_run_for_state(mw_diag_report *r, const char *socket_path,
+                           int kill_switch_enabled)
+{
     char sock[512], users[512], resolv[512], config[512], detail[512];
     char buf[4096];
     char resolvedir[256];
@@ -538,7 +548,7 @@ void mw_diag_run_for(mw_diag_report *r, const char *socket_path)
         set_check(r, "nft present", MW_DIAG_PASS,
                   nft_ok && nft_ok[0] ? nft_ok : "nft found on PATH", "");
 #ifndef _WIN32
-        nft_tables_check(r, prog);
+        nft_tables_check(r, prog, kill_switch_enabled);
 #else
         (void)prog;
         set_check(r, "nft tables", MW_DIAG_WARN, "not checked on Windows",

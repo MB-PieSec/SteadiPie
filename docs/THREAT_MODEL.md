@@ -113,7 +113,13 @@ Related: [firewall and kill switch](FIREWALL.md) · [DNS](DNS.md) ·
   configured exempt interfaces, pinned endpoints (tcp/udp), and IPv4 traffic
   over recognized
   tunnel interfaces (IPv6 over the tunnel only when `ipv6_allow_tunnel` is
-  enabled), plus optional LAN ranges and a final IPv6 drop; DNS-takeover
+  enabled), plus optional LAN ranges and a final IPv6 drop. The blocked form
+  additionally permits UDP/TCP 53 to the current IPv4 default-route gateway
+  (tracked from netlink route changes via a comment-tagged rule) so a VPN
+  client that resolves its server by hostname can reconnect while blocked;
+  this is a deliberate DNS-metadata exception while the tunnel is down (DNS
+  takeover drops still precede it, and the armed baseline does not include
+  it). DNS-takeover
   udp/tcp 53/853 drops come before compiled user cgroup rules, so a `direct`
   cgroup accept cannot bypass them; the live-ruleset truth parser records the
   all-four-drop-line fact, the IPv4/IPv6 tunnel pass-through pairs and the

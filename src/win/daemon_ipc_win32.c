@@ -1633,7 +1633,7 @@ static void reply_diagnostics(mw_win_daemon *d, struct out *o, uint64_t id)
     char esc[MW_JSON_STR_MAX];
 
     (void)d;
-    mw_diag_run_for(&report, NULL);
+    mw_diag_run_for_state(&report, NULL, d->ks_enabled ? 1 : 0);
     if (!mw_diag_report_serialize(&report, entries, sizeof entries)) {
         reply_error(o, id, "reply too large");
         return;

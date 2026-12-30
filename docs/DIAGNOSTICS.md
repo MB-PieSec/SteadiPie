@@ -28,7 +28,11 @@ if the daemon is unreachable they fall back to running the checks locally:
 Every check reports PASS/WARN/FAIL with a plain-language detail and a fix for
 non-PASS results. `steadipiectl doctor` exits non-zero when any check FAILs.
 The daemon report is returned as `count` plus a tab/newline-separated `entries`
-text field and parsed back into the same report structure.
+text field and parsed back into the same report structure. When the daemon
+reports the kill switch is disabled, an absent product nftables table is a
+normal PASS (other tables such as an active VPN's `inet sing-box` are listed
+in the detail without stale-VPN recovery guidance); the warning applies only
+when the kill switch is enabled or the report is a local fallback.
 
 ## Windows checks
 

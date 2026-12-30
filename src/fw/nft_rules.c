@@ -113,6 +113,31 @@ static mw_err put_pin(struct out *o, const mw_nft_pin *pin)
     return MW_OK;
 }
 
+/* Narrow VPN-reconnect bootstrap: permit DNS to the current IPv4 default
+ * gateway only while the ruleset is blocked, so VPN clients that resolve a
+ * server hostname can start without enabling all LAN traffic. */
+static mw_err put_local_dns(struct out *o, const char *addr)
+{
+    char canon[INET_ADDRSTRLEN];
+    char line[160];
+    struct in_addr a;
+
+    if (!addr || addr[0] == '\0')
+        return MW_OK;
+    if (inet_pton(AF_INET, addr, &a) != 1 ||
+        !inet_ntop(AF_INET, &a, canon, sizeof canon))
+        return MW_ERR_INVALID;
+    snprintf(line, sizeof line,
+             "        ip daddr %s udp dport 53 accept"
+             " comment \"steadipie-dns-bootstrap\"\n", canon);
+    put(o, line);
+    snprintf(line, sizeof line,
+             "        ip daddr %s tcp dport 53 accept"
+             " comment \"steadipie-dns-bootstrap\"\n", canon);
+    put(o, line);
+    return MW_OK;
+}
+
 /* Tunnel interface name patterns recognized across backends (WireGuard,
  * OpenVPN/generic tun, PPP, TAP, IPsec, Tailscale, NordVPN, generic
  * utun/zt). Shared by the IPv6-over-tunnel allowance in the blocked
@@ -203,6 +228,9 @@ mw_err mw_nft_ruleset(const mw_nft_config *cfg, char *out, size_t cap)
         put(&o, "        udp dport 853 drop\n");
         put(&o, "        tcp dport 853 drop\n");
     }
+
+    if (put_local_dns(&o, cfg->local_dns4) != MW_OK)
+        return MW_ERR_INVALID;
 
     if (cfg->ipv6_allow_tunnel) {
         put(&o, "        meta nfproto ipv6 meta oifkind { ");
@@ -586,6 +614,8 @@ mw_err mw_nft_parse_live(const char *text, mw_nft_live *out)
     const char *p;
     int found_header = 0, found_chain = 0, found_policy = 0, malformed = 0;
     int lan_v4 = 0, lan_v6 = 0;
+    int boot_udp = 0, boot_tcp = 0;
+    char boot_addr[MW_FW_ADDR_MAX] = "";
     int v4_tunnel_kind = 0, v4_tunnel_name = 0;
     int v6_tunnel_kind = 0, v6_tunnel_name = 0;
     int ipv6_drop = 0;
@@ -697,6 +727,63 @@ mw_err mw_nft_parse_live(const char *text, mw_nft_live *out)
             if (!nft_take_rank(&last_rank, 8))
                 malformed = 1;
             lan_v6 = 1;
+            continue;
+        }
+        if (nft_line_starts(s, len, "ip daddr ") &&
+            (nft_line_ends(s, len,
+                           " udp dport 53 accept"
+                           " comment \"steadipie-dns-bootstrap\"") ||
+             nft_line_ends(s, len,
+                           " tcp dport 53 accept"
+                           " comment \"steadipie-dns-bootstrap\""))) {
+            static const char bpre[] = "ip daddr ";
+            static const char bsuf_u[] =
+                " udp dport 53 accept comment \"steadipie-dns-bootstrap\"";
+            static const char bsuf_t[] =
+                " tcp dport 53 accept comment \"steadipie-dns-bootstrap\"";
+            const char *suf = NULL;
+            int *flag = NULL;
+            size_t slen = 0, alen;
+            char addrbuf[MW_FW_ADDR_MAX];
+            struct in_addr a4;
+            char canon[INET_ADDRSTRLEN];
+
+            if (nft_line_ends(s, len, bsuf_u)) {
+                suf = bsuf_u;
+                flag = &boot_udp;
+            } else if (nft_line_ends(s, len, bsuf_t)) {
+                suf = bsuf_t;
+                flag = &boot_tcp;
+            }
+            if (!suf) {
+                malformed = 1;
+                continue;
+            }
+            slen = strlen(suf);
+            alen = len - (sizeof bpre - 1) - slen;
+            if (len <= (sizeof bpre - 1) + slen || alen == 0 ||
+                alen >= sizeof addrbuf) {
+                malformed = 1;
+                continue;
+            }
+            memcpy(addrbuf, s + (sizeof bpre - 1), alen);
+            addrbuf[alen] = '\0';
+            if (inet_pton(AF_INET, addrbuf, &a4) != 1 ||
+                !inet_ntop(AF_INET, &a4, canon, sizeof canon)) {
+                malformed = 1;
+                continue;
+            }
+            if (boot_addr[0] == '\0')
+                (void)snprintf(boot_addr, sizeof boot_addr, "%s", canon);
+            else if (strcmp(boot_addr, canon) != 0)
+                malformed = 1;
+            *flag = 1;
+            if (!nft_take_rank(&last_rank, 5))
+                malformed = 1;
+            continue;
+        }
+        if (nft_line_starts(s, len, "ip daddr { ")) {
+            malformed = 1;
             continue;
         }
         if (nft_line_starts(s, len, "ip6 daddr ")) {
@@ -835,13 +922,16 @@ mw_err mw_nft_parse_live(const char *text, mw_nft_live *out)
     if (v4_tunnel_kind != v4_tunnel_name || v6_tunnel_kind != v6_tunnel_name)
         malformed = 1;
     if (malformed || !found_header || !found_chain || !found_policy ||
-        lan_v4 != lan_v6) {
+        lan_v4 != lan_v6 || (boot_udp != boot_tcp)) {
         memset(out, 0, sizeof *out);
         out->parsed = 0;
         return MW_OK;
     }
     out->parsed = 1;
     out->allow_lan = lan_v4 && lan_v6;
+    if (boot_udp && boot_tcp)
+        (void)snprintf(out->local_dns4, sizeof out->local_dns4, "%s",
+                       boot_addr);
     out->dns_takeover = dns_drops == 15u;
     out->ipv4_tunnel = v4_tunnel_kind && v4_tunnel_name;
     out->ipv6_allow_tunnel = v6_tunnel_kind && v6_tunnel_name;

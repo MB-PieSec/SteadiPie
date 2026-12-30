@@ -1216,7 +1216,8 @@ changed in A4):
 - **Armed baseline (BUG-140/141, Fix-V2):** `ARMED_OK` always installs the
   persistent default-deny baseline rendered by `mw_nft_ruleset_armed()`
   (policy `drop`; loopback, daemon mark, DHCPv4/DHCPv6 and link-local ICMPv6
-  discovery, exempt interfaces, pins, DNS-takeover 53/853 drops when enabled,
+  discovery, exempt interfaces, pins, blocked-only DNS-to-default-gateway
+  bootstrap (UDP/TCP 53, comment `steadipie-dns-bootstrap`), DNS-takeover 53/853 drops when enabled,
   user cgroup statements, IPv4 tunnel accept, IPv6
   tunnel accept only with `ipv6_allow_tunnel`, optional LAN, final IPv6 drop).
   DNS-takeover drops precede user cgroup rules. The controller targets the

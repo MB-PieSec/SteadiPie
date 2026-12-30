@@ -3257,7 +3257,10 @@ static void reply_diagnostics(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
     char buf[MW_JSON_STR_MAX + 200];
     int n;
 
-    mw_diag_run_for(&report, d->socket_path);
+    int table_expected = d->ks_enabled &&
+                         mw_ksctl_state(&d->ksctl) != MW_KS_PAUSED_BY_USER;
+
+    mw_diag_run_for_state(&report, d->socket_path, table_expected);
     if (!mw_diag_report_serialize(&report, entries, sizeof entries)) {
         reply_error(d, conn, id, "reply too large");
         return;
@@ -5233,12 +5236,49 @@ static void ip_check_failed(struct daemon *d, const char *reason, mw_err rc)
     }
 }
 
+/* Keep the blocked ruleset's narrow local-DNS bootstrap exception pointed at
+ * the current IPv4 default gateway, so a VPN client that resolves its server
+ * by hostname can start while the kill switch is fail-closed. Re-syncs the
+ * live ruleset when the gateway changes and the kill switch is active. */
+static void refresh_local_dns_gateway(struct daemon *d)
+{
+    char gw[MW_IP_TEXT_MAX] = "";
+    char old[sizeof d->nft_cfg.local_dns4];
+    mw_err rc;
+
+    rc = mw_gwmon_default_gateway_v4(gw, sizeof gw);
+    if (rc != MW_OK)
+        gw[0] = '\0';
+    if (strcmp(d->nft_cfg.local_dns4, gw) == 0)
+        return;
+    (void)snprintf(old, sizeof old, "%s", d->nft_cfg.local_dns4);
+    (void)snprintf(d->nft_cfg.local_dns4, sizeof d->nft_cfg.local_dns4,
+                   "%s", gw);
+    if (d->ks_enabled && d->ksctl.fw) {
+        mw_err krc = mw_ksctl_set_config(&d->ksctl, &d->nft_cfg);
+
+        if (krc != MW_OK) {
+            (void)snprintf(d->nft_cfg.local_dns4,
+                           sizeof d->nft_cfg.local_dns4, "%s", old);
+            log_line(d, MW_LOG_WARN,
+                     "kill switch: cannot apply local DNS bootstrap gateway "
+                     "%s: %s", gw[0] ? gw : "none", mw_strerror(krc));
+            return;
+        }
+        log_line(d, MW_LOG_INFO,
+                 "kill switch: local DNS bootstrap gateway %s",
+                 gw[0] ? gw : "none");
+    }
+}
+
 static void apply_ip_result(struct daemon *d, const char *reason, mw_err rc,
                             const mw_public_ip *result_ip)
 {
     mw_public_ip ip;
     time_t now;
 
+    if (d->ks_enabled)
+        refresh_local_dns_gateway(d);
     if (rc != MW_OK) {
         ip_check_failed(d, reason, rc);
         return;
@@ -8846,6 +8886,7 @@ int main(int argc, char **argv)
         }
         /* Backend is opened even while ks_enabled=0 so a later
          * set-kill-switch enabled=1 can arm without a daemon restart. */
+        refresh_local_dns_gateway(&d);
         if (!d.ks_enabled) {
             int stale = 0;
             int armed = 0;
@@ -9625,6 +9666,8 @@ int main(int argc, char **argv)
             if (mw_netmon_poll(d.netmon, &events) != MW_OK) {
                 log_line(&d, MW_LOG_WARN, "netlink monitor failed");
             } else {
+                if ((events & (MW_NET_EVENT_LINK | MW_NET_EVENT_ROUTE)) != 0)
+                    refresh_local_dns_gateway(&d);
                 if ((events & (MW_NET_EVENT_LINK | MW_NET_EVENT_ROUTE)) != 0 &&
                     d.resolved && !d.resolved_restore_pending) {
                     if (apply_resolved(&d, "link change") == MW_OK) {

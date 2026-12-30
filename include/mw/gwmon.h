@@ -77,6 +77,11 @@ typedef struct mw_gw_state {
  * GetIpForwardTable2; WireGuard peer endpoints are not available there, so a
  * gateway-less tunnel reports peers.count==0 and ksctl fails closed. */
 mw_err mw_gwmon_lookup(mw_ip_family family, mw_gw_state *out);
+/* Returns the current IPv4 default-route gateway on any interface (the
+ * local/LAN resolver VPN clients can use for bootstrap DNS while blocked).
+ * MW_ERR_NOTFOUND when there is no default route or no gateway; the output
+ * string is empty on error. */
+mw_err mw_gwmon_default_gateway_v4(char *out, size_t cap);
 
 /* Pure parser for one RTM_GETROUTE dump reply buffer (a sequence of
  * nlmsghdr), for tests: no socket, no real routes or root needed. Scans for

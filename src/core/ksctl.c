@@ -958,6 +958,10 @@ void mw_ksctl_rules_truth_pair(const mw_ksctl *c, const char **ruleset_truth,
             live.ipv4_tunnel != expect_v4_tunnel ||
             live.ipv6_allow_tunnel != c->cfg.ipv6_allow_tunnel ||
             !live.ipv6_drop ||
+            strcmp(live.local_dns4,
+                   (logical_rules || !logical_applied)
+                       ? ""
+                       : c->cfg.local_dns4) != 0 ||
             !exempt_sets_equal(&c->cfg, &live) ||
             !pin_sets_equal(&c->cfg, &live))
             *ruleset_truth = "mismatch";

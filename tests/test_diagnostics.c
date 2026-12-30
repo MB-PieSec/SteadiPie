@@ -141,6 +141,17 @@ int main(void)
           strstr(c->detail, "product table absent") != NULL &&
           strstr(c->detail, "inet sing-box") != NULL &&
           strstr(c->fix, "RECOVERY.md") != NULL);
+    /* With the kill switch deliberately disabled, the absent product table
+     * next to a VPN's own table is normal PASS, not the stale-VPN warning. */
+    mw_diag_run_for_state(&r, sock, 0);
+    drain_server(server);
+    c = find_check(&r, "nft tables");
+    CHECK(c && c->status == MW_DIAG_PASS &&
+          strstr(c->detail, "product table absent") != NULL);
+    mw_diag_run_for_state(&r, sock, 1);
+    drain_server(server);
+    c = find_check(&r, "nft tables");
+    CHECK(c && c->status == MW_DIAG_WARN);
     put(fake_nft,
         "#!/bin/sh\nprintf '%s\\n' 'table inet filter' 'table inet steadipie'\n",
         0755);

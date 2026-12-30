@@ -40,7 +40,8 @@ mw_err mw_nft_pin_parse(const char *text, mw_nft_pin *out);
 mw_err mw_nft_pin_format(const mw_nft_pin *pin, char *out, size_t cap);
 
 /* Renders the "blocked" ruleset: drop all output except loopback, DHCP and
- * link-local neighbor discovery bootstrap, the pinned endpoints, exempt
+ * link-local neighbor discovery bootstrap, the pinned endpoints, local DNS
+ * to the current IPv4 gateway when set (for VPN reconnect bootstrap), exempt
  * interfaces, and (optionally) LAN ranges. The text replaces the product's
  * table as a whole. MW_ERR_INVALID for bad arguments/pins/names, MW_ERR_RANGE
  * when out is too small. */

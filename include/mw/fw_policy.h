@@ -31,6 +31,10 @@ typedef struct mw_fw_policy {
     int allow_lan;
     int dns_takeover;      /* drop direct 53/853 outside the tunnel */
     int ipv6_allow_tunnel; /* permit IPv6 only over recognized tunnels */
+    /* IPv4 default-route gateway allowed on UDP/TCP 53 in the blocked
+     * ruleset so a VPN client can resolve its server hostname while the kill
+     * switch is fail-closed (Throne/sing-box, etc.). Empty disables. */
+    char local_dns4[MW_FW_ADDR_MAX];
     size_t pin_count;
     mw_fw_pin pins[MW_FW_MAX_PINS];
     /* Interfaces exempted from the kill switch. Empty protects every
@@ -60,6 +64,7 @@ typedef struct mw_fw_live {
     int ipv4_tunnel;
     int ipv6_allow_tunnel;
     int ipv6_drop;
+    char local_dns4[MW_FW_ADDR_MAX];
     size_t exempt_count;
     char exempt[MW_FW_MAX_EXEMPT][MW_FW_IFNAME_MAX];
     size_t pin_count;

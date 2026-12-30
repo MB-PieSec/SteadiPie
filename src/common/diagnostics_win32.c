@@ -589,12 +589,19 @@ void mw_diag_run(mw_diag_report *r)
 
 void mw_diag_run_for(mw_diag_report *r, const char *socket_path)
 {
+    mw_diag_run_for_state(r, socket_path, -1);
+}
+
+void mw_diag_run_for_state(mw_diag_report *r, const char *socket_path,
+                           int kill_switch_enabled)
+{
     char sock[512];
     char detail[512];
     const char *env;
     mw_ipc_conn *conn = NULL;
     mw_err rc;
 
+    (void)kill_switch_enabled;
     if (!r)
         return;
     memset(r, 0, sizeof *r);

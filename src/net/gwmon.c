@@ -715,3 +715,91 @@ mw_err mw_gwmon_lookup(mw_ip_family family, mw_gw_state *out)
     }
     return MW_OK;
 }
+
+mw_err mw_gwmon_default_gateway_v4(char *out, size_t cap)
+{
+    union {
+        char bytes[MW_GWMON_BUF];
+        unsigned long align;
+    } buf;
+    struct {
+        struct nlmsghdr nlh;
+        struct rtmsg rtm;
+    } req;
+    struct sockaddr_nl addr;
+    unsigned ifindex = 0;
+    char gwtext[MW_IP_TEXT_MAX];
+    char tmp[MW_IP_TEXT_MAX];
+    int fd;
+    int reads;
+    int found = 0;
+    long long deadline;
+
+    if (!out || cap == 0)
+        return MW_ERR_INVALID;
+    out[0] = '\0';
+    fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_ROUTE);
+    if (fd < 0)
+        return MW_ERR_IO;
+    memset(&addr, 0, sizeof addr);
+    addr.nl_family = AF_NETLINK;
+    if (bind(fd, (struct sockaddr *)&addr, sizeof addr) != 0) {
+        close(fd);
+        return MW_ERR_IO;
+    }
+    memset(&req, 0, sizeof req);
+    req.nlh.nlmsg_len = NLMSG_LENGTH(sizeof req.rtm);
+    req.nlh.nlmsg_type = RTM_GETROUTE;
+    req.nlh.nlmsg_flags = NLM_F_REQUEST | NLM_F_DUMP;
+    req.nlh.nlmsg_seq = 2;
+    req.rtm.rtm_family = AF_INET;
+    if (send(fd, &req, req.nlh.nlmsg_len, 0) < 0) {
+        close(fd);
+        return MW_ERR_IO;
+    }
+    deadline = wg_mono_ms();
+    if (deadline < 0) {
+        close(fd);
+        return MW_ERR_IO;
+    }
+    deadline += MW_GWMON_ROUTE_TIMEOUT_MS;
+    for (reads = 0; reads < MW_GWMON_MAX_READS; reads++) {
+        ssize_t got;
+
+        if (!wg_recv_ready(fd, deadline)) {
+            close(fd);
+            return MW_ERR_TIMEOUT;
+        }
+        got = recv(fd, buf.bytes, sizeof buf.bytes, 0);
+        if (got < 0) {
+            if (errno == EINTR) {
+                reads--;
+                continue;
+            }
+            close(fd);
+            return MW_ERR_IO;
+        }
+        if (got == 0)
+            break;
+        tmp[0] = '\0';
+        if (mw_gwmon_parse(buf.bytes, (size_t)got, MW_IP_V4, &ifindex,
+                           tmp, sizeof tmp) && tmp[0] != '\0') {
+            found = 1;
+            (void)snprintf(gwtext, sizeof gwtext, "%s", tmp);
+            break;
+        }
+        if (chunk_done(buf.bytes, (size_t)got))
+            break;
+    }
+    close(fd);
+    if (!found) {
+        out[0] = '\0';
+        return MW_ERR_NOTFOUND;
+    }
+    if (strlen(gwtext) >= cap) {
+        out[0] = '\0';
+        return MW_ERR_RANGE;
+    }
+    (void)snprintf(out, cap, "%s", gwtext);
+    return MW_OK;
+}

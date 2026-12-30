@@ -40,6 +40,10 @@ typedef struct mw_diag_bundle_input {
 
 void mw_diag_run(mw_diag_report *report);
 void mw_diag_run_for(mw_diag_report *report, const char *socket_path);
+/* Daemon-side variant: kill_switch_enabled tells the nft check whether an
+ * absent product table is normal (kill switch disabled) or a warning. */
+void mw_diag_run_for_state(mw_diag_report *report, const char *socket_path,
+                           int kill_switch_enabled);
 /* Text representation used by the diagnostics IPC: one
  * "STATUS<TAB>name<TAB>detail<TAB>fix\n" line per check. */
 int mw_diag_report_serialize(const mw_diag_report *report, char *out,

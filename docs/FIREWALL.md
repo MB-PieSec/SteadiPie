@@ -63,6 +63,13 @@ table inet steadipie {
   discovery working. DHCPv4 is limited to IPv4 source port 68 and destination
   port 67; DHCPv6 and discovery are limited to the DHCP client/server ports and
   `fe80::/10`/`ff02::/16` destinations, never ordinary LAN or internet traffic.
+- While blocked, UDP/TCP port 53 to the current IPv4 default-route gateway is
+  allowed as a marked bootstrapping exception (`steadipie-dns-bootstrap`) so a
+  VPN client that resolves its server by hostname can reconnect; the rule is
+  emitted only in the blocked ruleset, never in the `ARMED_OK` baseline, and
+  is removed when the gateway disappears. DNS-takeover drops still come before
+  it, so active DNS takeover continues to block direct LAN DNS. Other LAN
+  traffic remains blocked unless `--allow-lan` is set.
 - `--pin IP:PORT` allows tcp and udp to that literal address and port (covers
   WireGuard and OpenVPN). Hostnames are rejected: resolving DNS to find the
   kill-switch exception would defeat it.
@@ -253,9 +260,10 @@ If it is not, the machine is offline until you run `steadipiectl disarm`. A
 wrong expected IP keeps the machine offline after reboot until you stop the
 service, disarm and fix the configuration. That failure mode is the point of a
 kill switch, but it is sharp; do not turn it on for a machine you cannot get a
-console on. DHCP/NDP bootstrap is always allowed, but unmarked DNS to the
-router is not: a VPN app that connects by hostname needs "Allow LAN traffic"
-or the local DNS forwarder so it can resolve its server while blocked.
+console on. DHCP/NDP bootstrap is always allowed, and while blocked the current
+IPv4 default-route gateway is allowed on UDP/TCP port 53 so a VPN client that
+connects by hostname can resolve its server. Other LAN traffic still needs
+"Allow LAN traffic"; active DNS takeover still drops direct 53/853 first.
 
 ## Testing policy
 

@@ -224,3 +224,13 @@ mw_err mw_gwmon_lookup(mw_ip_family family, mw_gw_state *out)
     WSACleanup();
     return MW_OK;
 }
+
+mw_err mw_gwmon_default_gateway_v4(char *out, size_t cap)
+{
+    if (!out || cap == 0)
+        return MW_ERR_INVALID;
+    out[0] = '\0';
+    /* Bootstrap DNS is currently a Linux ruleset exception; the Windows WFP
+     * plan does not expose a local-DNS bypass yet. */
+    return MW_ERR_NOTFOUND;
+}
