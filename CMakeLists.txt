@@ -6,7 +6,7 @@ cmake_minimum_required(VERSION 3.14)
 set(MW_PRODUCT_NAME "SteadiPie")
 set(MW_PRODUCT_SLUG "steadipie")
 
-project(${MW_PRODUCT_NAME} VERSION 0.4.6 LANGUAGES C)
+project(${MW_PRODUCT_NAME} VERSION 0.4.7 LANGUAGES C)
 
 # Browser extension identity (shared by Linux and Windows manifests/tests).
 # The Chromium key fixes the unpacked extension id (BUG-076); recompute the

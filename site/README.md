@@ -31,7 +31,7 @@ assets (self-hosted Inter and Geist Mono, screenshots, logo, CSS and JS).
     python3 tests/test_site.py
 
 The check covers template placeholders, local asset references, docs pages,
-internal links and anchors, the tracked Windows 0.4.6 ZIP name/SHA-256,
+internal links and anchors, the tracked Windows 0.4.7 ZIP name/SHA-256,
 published Windows setup/ZIP and Debian/RPM/Arch release and SHA256SUMS links,
 honest unsigned/preview notes, restrictive CSP, honesty copy and forbidden
 claims.

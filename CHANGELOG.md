@@ -3,6 +3,26 @@
 All notable changes to SteadiPie are recorded here. Versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.4.7] - 2026-12-30
+
+### Fixed
+
+- Fresh-boot kill switch no longer blocks a VPN client's hostname bootstrap:
+  while the ruleset is blocked, UDP/TCP port 53 to the current IPv4
+  default-route gateway is allowed by a comment-tagged bootstrap rule
+  (`steadipie-dns-bootstrap`). The armed baseline does not include this
+  exception, DNS-takeover drops still precede it, and the gateway is refreshed
+  at startup, on link/route events and on IP-check results.
+- Health diagnostics no longer warn about an absent SteadiPie nftables table
+  when the kill switch is deliberately disabled or paused; other tables such
+  as an active VPN's `inet sing-box` are listed as normal PASS.
+
+### Changed
+
+- Version bumped from 0.4.6 to 0.4.7.
+- Linux and Windows preview packages rebuilt for 0.4.7; Windows remains
+  unsigned and pending real elevated VM acceptance.
+
 ## [0.4.6] - 2026-12-30
 
 ### Changed
