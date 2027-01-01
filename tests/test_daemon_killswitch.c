@@ -231,6 +231,26 @@ static pid_t start_daemon(const char *socket_path, const char *log_path,
     _exit(127);
 }
 
+/* Fresh boot with auto-resume disabled: only the first expected-IP check
+ * should arm without a manual Resume. */
+static pid_t start_daemon_boot(const char *socket_path, const char *log_path,
+                               const char *profiles_path, const char *rules_path,
+                               const char *apps_path, const char *history_path,
+                               const char *config_path, const char *endpoint)
+{
+    pid_t pid = fork();
+
+    if (pid != 0)
+        return pid;
+    execl(MW_DAEMON_PATH, MW_DAEMON_PATH, "--socket", socket_path,
+          "--log", log_path, "--profiles", profiles_path, "--rules",
+          rules_path, "--apps", apps_path, "--history", history_path,
+          "--config", config_path, "--kill-switch", "--expect-ip",
+          "198.51.100.7", "--auto-resume", "0", "--fw-backend", "mock",
+          "--endpoint", endpoint, "--interval", "1", (char *)NULL);
+    _exit(127);
+}
+
 /* Starts the daemon with stderr redirected to err_path, for startup-failure
  * paths that must report retained firewall rules (BUG-132). */
 static pid_t start_daemon_stderr(const char *socket_path, const char *log_path,
@@ -932,6 +952,72 @@ int main(int argc, char **argv)
                 MW_CHECK(len > 0 &&
                          strstr(buf, "resync pending") == NULL);
             }
+
+            /* 4b. Fresh boot with auto-resume 0: the first checks see the
+             * physical IP (mismatch), then the VPN's expected IP appears.
+             * That first expected-IP observation must arm automatically;
+             * this is not a post-arm runtime IP change. */
+            (void)unlink(socket_path);
+            (void)unlink(log_path);
+            (void)unlink(config_path);
+            (void)unlink(state_path);
+            MW_CHECK(write_text_file(answer_path, "203.0.113.55\n", 0644));
+            pid = start_daemon_boot(socket_path, log_path, profiles_path,
+                                    rules_path, apps_path, history_path,
+                                    config_path, endpoint);
+            MW_CHECK(pid > 0);
+            if (pid > 0) {
+                int tries;
+
+                MW_CHECK(wait_listen(socket_path));
+                for (tries = 0; tries < 500; tries++) {
+                    if (send_json(socket_path,
+                                  "{\"id\":1,\"cmd\":\"status\"}",
+                                  1, &reply) == 1 &&
+                        mw_json_str(&reply, "killswitch") != NULL &&
+                        strcmp(mw_json_str(&reply, "killswitch"),
+                               "blocked-ip-changed") == 0)
+                        break;
+                    wait_ms(20);
+                }
+                MW_CHECK(send_json(socket_path,
+                                   "{\"id\":1,\"cmd\":\"status\"}",
+                                   1, &reply) == 1);
+                MW_CHECK_STR(mw_json_str(&reply, "killswitch"),
+                             "blocked-ip-changed");
+                len = read_file(state_path, buf, sizeof buf);
+                MW_CHECK(len > 0 && strstr(buf, "policy drop") != NULL);
+
+                /* The tunnel comes up and the expected IP appears. */
+                MW_CHECK(write_text_file(answer_path, "198.51.100.7\n",
+                                         0644));
+                for (tries = 0; tries < 500; tries++) {
+                    if (send_json(socket_path,
+                                  "{\"id\":1,\"cmd\":\"status\"}",
+                                  1, &reply) == 1 &&
+                        mw_json_str(&reply, "killswitch") != NULL &&
+                        strcmp(mw_json_str(&reply, "killswitch"),
+                               "armed-ok") == 0)
+                        break;
+                    wait_ms(20);
+                }
+                MW_CHECK(send_json(socket_path,
+                                   "{\"id\":1,\"cmd\":\"status\"}",
+                                   1, &reply) == 1);
+                MW_CHECK_STR(mw_json_str(&reply, "killswitch"), "armed-ok");
+                len = read_file(state_path, buf, sizeof buf);
+                MW_CHECK(len > 0 &&
+                         strstr(buf, "armed-baseline ruleset") != NULL &&
+                         strstr(buf, "generated kill-switch ruleset") == NULL);
+                len = read_file(log_path, buf, sizeof buf);
+                MW_CHECK(len > 0 &&
+                         strstr(buf, "resume confirmed by user") == NULL);
+                MW_CHECK(stop_daemon(pid));
+            }
+            (void)unlink(socket_path);
+            (void)unlink(log_path);
+            (void)unlink(config_path);
+            (void)unlink(state_path);
 
             if (server_pid > 0) {
                 (void)kill(server_pid, SIGTERM);

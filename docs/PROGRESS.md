@@ -28,6 +28,7 @@ The owner, not the agent, marks a task `confirmed`. The agent moves a task to
 | M3.5  | Persistence across daemon crash + fail-closed at boot (systemd ordering)                                                                        | confirmed |
 | M3.6  | Integration test in a network namespace                                                                                                         | confirmed |
 | M3.7  | Fresh-boot kill-switch local DNS bootstrap to default gateway + Health nft check when disabled                                                  | confirmed |
+| M3.8  | Fresh-boot kill-switch auto-arm when expected IP appears (startup wait; post-arm mismatch still needs resume)                                     | confirmed |
 | M4.1  | Local resolver/forwarder (plain DNS first)                                                                                                      | confirmed |
 | M4.2a | resolv.conf takeover + restore (symlink-aware, crash-recoverable)                                                                               | confirmed |
 | M4.2b | systemd-resolved integration via resolvectl (revert + re-apply on link events)                                                                  | confirmed |

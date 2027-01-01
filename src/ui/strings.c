@@ -125,8 +125,8 @@ const ui_strings text = {
     "Paused",
     "Blocked",
     "Your public IP is the expected one and the kill switch is armed.",
-    "Your public IP changed. All traffic is blocked until you resume.",
-    "The network connection dropped. All traffic stays blocked until you resume.",
+    "Your public IP changed. All traffic is blocked until you resume or the expected IP is confirmed.",
+    "The network connection dropped. All traffic stays blocked until you resume or the expected IP is confirmed.",
     "Arm the kill switch in Settings, Kill switch to protect this device.",
 #ifdef _WIN32
     "%s Start the service from an elevated prompt: %s-win-svc.exe start",
@@ -506,7 +506,7 @@ const ui_strings text = {
     "Could not build diagnostics. Check that the daemon is reachable and try again.",
     "Run the checks to see installation health.",
     "Arm the kill switch at startup",
-    "Off by default. When on, the service arms the kill switch when it starts, using the expected IP and pins on this tab; a wrong expected IP leaves the machine blocked until you resume or run the disarm command. If your VPN connects by hostname, enable Allow LAN traffic or the DNS forwarder so it can resolve its server.",
+    "Off by default. When on, the service arms the kill switch when it starts, using the expected IP and pins on this tab. At startup it blocks until the expected IP is confirmed; a wrong expected IP leaves the machine blocked until the expected IP appears, you resume, or you run the disarm command. If your VPN connects by hostname, enable Allow LAN traffic or the DNS forwarder so it can resolve its server.",
     "Set up IP checks",
     "No IP-check endpoint is configured yet, so " MW_PRODUCT_NAME
     " cannot see your public IP or know what to align. Nothing is contacted until you choose an endpoint.",

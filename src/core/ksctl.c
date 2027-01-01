@@ -284,6 +284,7 @@ mw_err mw_ksctl_init(mw_ksctl *c, mw_fw_backend *fw, const mw_fw_policy *cfg,
             memset(c, 0, sizeof *c);
         return rc;
     }
+    c->startup_wait = 1;
     rc = sync_fw(c, 0);
     if (rc != MW_OK) {
         if (old.fw) {
@@ -353,6 +354,19 @@ static void reset_failed_result(const mw_ksctl *old, mw_ks_result *out)
     out->changed = 0;
 }
 
+/* Startup waiting for the VPN/network is not a runtime IP change: before
+ * the first ARMED_OK, observing the expected IP may arm without auto-resume
+ * or a manual resume. A panic latch still wins. */
+static int startup_can_arm(const mw_ksctl *c, const mw_public_ip *observed)
+{
+    return c->startup_wait && !c->resync_pending &&
+           c->expected.address[0] != '\0' &&
+           !mw_ks_panic_latched(&c->ks) &&
+           (c->ks.state == MW_KS_BLOCKED_IP_CHANGED ||
+            c->ks.state == MW_KS_BLOCKED_NO_CONNECTION) &&
+           same_ip(&c->expected, observed);
+}
+
 mw_err mw_ksctl_observe(mw_ksctl *c, const mw_public_ip *ip,
                         unsigned long long now, mw_ks_result *out)
 {
@@ -379,10 +393,17 @@ mw_err mw_ksctl_observe(mw_ksctl *c, const mw_public_ip *ip,
         if (rc != MW_OK)
             return rc;
     }
-    rc = mw_ks_step(&c->ks,
-                    same_ip(&c->expected, &observed) ? MW_KS_EV_CONNECTION_OK
-                                                    : MW_KS_EV_IP_CHANGED,
-                    now, &step);
+    if (startup_can_arm(c, &observed)) {
+        rc = mw_ks_step(&c->ks, MW_KS_EV_USER_RESUME, now, &step);
+    } else {
+        int matches = c->expected.address[0] != '\0' &&
+                      same_ip(&c->expected, &observed);
+
+        rc = mw_ks_step(&c->ks,
+                        matches ? MW_KS_EV_CONNECTION_OK
+                                : MW_KS_EV_IP_CHANGED,
+                        now, &step);
+    }
     if (rc != MW_OK)
         return rc;
 
@@ -396,6 +417,8 @@ mw_err mw_ksctl_observe(mw_ksctl *c, const mw_public_ip *ip,
     if (rc != MW_OK) {
         restore_failed_transition(c, &old, old_applied, old_rules);
         reset_failed_result(&old, out);
+    } else if (c->ks.state == MW_KS_ARMED_OK) {
+        c->startup_wait = 0;
     }
     return rc;
 }
@@ -496,6 +519,8 @@ mw_err mw_ksctl_resume(mw_ksctl *c, unsigned long long now,
     if (rc != MW_OK) {
         restore_failed_transition(c, &old, old_applied, old_rules);
         reset_failed_result(&old, out);
+    } else if (c->ks.state == MW_KS_ARMED_OK) {
+        c->startup_wait = 0;
     }
     return rc;
 }

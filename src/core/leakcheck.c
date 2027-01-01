@@ -489,6 +489,7 @@ void mw_leakcheck_drill(const mw_fw_policy *cfg,
     char fix[MW_LEAK_FIX_MAX];
     mw_err rc;
     int blocked = 0;
+    int waiting = 0;
     int restored = 0;
 
     if (!cfg || !expected || !out)
@@ -532,19 +533,27 @@ void mw_leakcheck_drill(const mw_fw_policy *cfg,
         gw.policy_routed = 1;
         mw_ksctl_set_gateway(&ks, &gw);
     }
-    /* A simulated IP change must install the blocking ruleset. */
-    rc = mw_ksctl_observe(&ks, &fake, 1, &result);
-    if (rc == MW_OK && mw_ksctl_state(&ks) == MW_KS_BLOCKED_IP_CHANGED &&
-        mw_ksctl_applied(&ks))
-        blocked = 1;
-    /* Put it back: the expected IP first, then an explicit resume because
-     * auto-resume is off in the drill. */
-    rc = mw_ksctl_observe(&ks, expected, 2, &result);
-    if (rc == MW_OK)
-        rc = mw_ksctl_resume(&ks, 3, &result);
-    if (blocked && rc == MW_OK && mw_ksctl_state(&ks) == MW_KS_ARMED_OK &&
-        !mw_ksctl_applied(&ks) && mw_ksctl_rules_applied(&ks))
-        restored = 1;
+    /* Arm once first so the simulated change is a post-arm runtime mismatch,
+     * not the startup wait. */
+    rc = mw_ksctl_observe(&ks, expected, 1, &result);
+    if (rc == MW_OK && mw_ksctl_state(&ks) == MW_KS_ARMED_OK) {
+        /* A simulated IP change must install the blocking ruleset. */
+        rc = mw_ksctl_observe(&ks, &fake, 2, &result);
+        if (rc == MW_OK && mw_ksctl_state(&ks) == MW_KS_BLOCKED_IP_CHANGED &&
+            mw_ksctl_applied(&ks))
+            blocked = 1;
+        /* Expected IP alone must stay blocked (auto-resume is off); an
+         * explicit resume restores the baseline. */
+        rc = mw_ksctl_observe(&ks, expected, 3, &result);
+        if (rc == MW_OK && mw_ksctl_state(&ks) == MW_KS_BLOCKED_IP_CHANGED)
+            waiting = 1;
+        if (rc == MW_OK)
+            rc = mw_ksctl_resume(&ks, 4, &result);
+        if (blocked && waiting && rc == MW_OK &&
+            mw_ksctl_state(&ks) == MW_KS_ARMED_OK &&
+            !mw_ksctl_applied(&ks) && mw_ksctl_rules_applied(&ks))
+            restored = 1;
+    }
     mw_fw_close(fw);
 
     if (blocked && restored) {

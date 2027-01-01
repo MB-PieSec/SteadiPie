@@ -264,8 +264,19 @@ int main(void)
         MW_CHECK(mw_fw_is_armed(fw, &armed) == MW_OK && armed == 1);
         MW_CHECK(mw_ksctl_observe(&ctl, &expected, 9, &r) == MW_OK);
         MW_CHECK(mw_ksctl_state(&ctl) == MW_KS_BLOCKED_IP_CHANGED);
+        /* Blocked startup with empty expected must not auto-arm on a zeroed
+         * observation through startup_can_arm(). */
+        MW_CHECK(mw_ksctl_observe(&ctl, &empty, 10, &r) == MW_OK);
+        MW_CHECK(mw_ksctl_state(&ctl) == MW_KS_BLOCKED_IP_CHANGED);
+        MW_CHECK(ctl.startup_wait == 1);
         MW_CHECK(mw_ksctl_resume(&ctl, 10, &r) == MW_ERR_INVALID);
         MW_CHECK(mw_ksctl_state(&ctl) == MW_KS_BLOCKED_IP_CHANGED);
+        /* Empty expected (BUG-152) must never arm even if the observed
+         * address is also zeroed. */
+        MW_CHECK(mw_ksctl_init(&ctl, fw, &cfg, &empty, 0) == MW_OK);
+        MW_CHECK(mw_ksctl_observe(&ctl, &empty, 11, &r) == MW_OK);
+        MW_CHECK(mw_ksctl_state(&ctl) == MW_KS_BLOCKED_IP_CHANGED);
+        MW_CHECK(ctl.startup_wait == 1);
         MW_CHECK(mw_ksctl_init(&ctl, fw, &cfg, &expected, 0) == MW_OK);
     }
     bad_cfg = cfg;
@@ -318,6 +329,160 @@ int main(void)
     MW_CHECK(!r.changed && mw_ksctl_state(&ctl) == MW_KS_BLOCKED_IP_CHANGED);
     MW_CHECK(mw_ksctl_applied(&ctl) == 1);
     MW_CHECK(fw_armed(fw) == 1);
+
+    /* Startup wait: before the first ARMED_OK, a VPN still coming up at boot
+     * is not a runtime IP change. The expected IP appearing later arms even
+     * with auto-resume disabled; after that first arm, a later mismatch needs
+     * auto-resume or manual resume again. */
+    {
+        mw_ks_result boot;
+
+        MW_CHECK(mw_ksctl_init(&ctl, fw, &cfg, &expected, 0) == MW_OK);
+        gw_match_pin(&ctl);
+        MW_CHECK(ctl.startup_wait == 1);
+        MW_CHECK(mw_ksctl_observe(&ctl, &other, 20, &boot) == MW_OK);
+        MW_CHECK(boot.changed && boot.from == MW_KS_INIT &&
+                 boot.to == MW_KS_BLOCKED_IP_CHANGED);
+        MW_CHECK(ctl.startup_wait == 1);
+        MW_CHECK(mw_ksctl_observe(&ctl, &expected, 21, &boot) == MW_OK);
+        MW_CHECK(boot.changed && boot.from == MW_KS_BLOCKED_IP_CHANGED &&
+                 boot.to == MW_KS_ARMED_OK);
+        MW_CHECK(ctl.startup_wait == 0);
+        MW_CHECK(mw_ksctl_applied(&ctl) == 0);
+        MW_CHECK(mw_ksctl_rules_applied(&ctl) == 1);
+        MW_CHECK(fw_armed(fw) == 1);
+
+        /* Post-arm mismatch keeps the normal fail-closed resume rule. */
+        MW_CHECK(mw_ksctl_observe(&ctl, &other, 22, &boot) == MW_OK);
+        MW_CHECK(boot.changed && boot.to == MW_KS_BLOCKED_IP_CHANGED);
+        MW_CHECK(mw_ksctl_observe(&ctl, &expected, 23, &boot) == MW_OK);
+        MW_CHECK(!boot.changed &&
+                 mw_ksctl_state(&ctl) == MW_KS_BLOCKED_IP_CHANGED);
+        MW_CHECK(fw_armed(fw) == 1);
+
+        /* A failed first check also waits for the expected IP at startup. */
+        MW_CHECK(mw_ksctl_init(&ctl, fw, &cfg, &expected, 0) == MW_OK);
+        gw_match_pin(&ctl);
+        MW_CHECK(mw_ksctl_connection_lost(&ctl, 30, &boot) == MW_OK);
+        MW_CHECK(boot.changed && boot.from == MW_KS_INIT &&
+                 boot.to == MW_KS_BLOCKED_NO_CONNECTION);
+        MW_CHECK(ctl.startup_wait == 1);
+        MW_CHECK(mw_ksctl_observe(&ctl, &expected, 31, &boot) == MW_OK);
+        MW_CHECK(boot.changed && boot.from == MW_KS_BLOCKED_NO_CONNECTION &&
+                 boot.to == MW_KS_ARMED_OK);
+        MW_CHECK(ctl.startup_wait == 0);
+
+        /* Panic during startup is still latched: seeing the expected IP does
+         * not auto-arm until an explicit resume. */
+        MW_CHECK(mw_ksctl_init(&ctl, fw, &cfg, &expected, 0) == MW_OK);
+        gw_match_pin(&ctl);
+        MW_CHECK(mw_ksctl_panic(&ctl, 40, &boot) == MW_OK);
+        MW_CHECK(mw_ksctl_observe(&ctl, &expected, 41, &boot) == MW_OK);
+        MW_CHECK(!boot.changed &&
+                 mw_ksctl_state(&ctl) == MW_KS_BLOCKED_NO_CONNECTION);
+        MW_CHECK(ctl.startup_wait == 1);
+        MW_CHECK(mw_ksctl_resume(&ctl, 42, &boot) == MW_OK);
+        MW_CHECK(mw_ksctl_state(&ctl) == MW_KS_ARMED_OK);
+        MW_CHECK(ctl.startup_wait == 0);
+
+        /* A pin mismatch during startup retries on later expected-IP checks
+         * instead of requiring manual resume, and still never arms early. */
+        MW_CHECK(mw_ksctl_init(&ctl, fw, &cfg, &expected, 0) == MW_OK);
+        {
+            mw_gw_state bad_gw, good_gw;
+
+            memset(&bad_gw, 0, sizeof bad_gw);
+            bad_gw.known = 1;
+            bad_gw.gw = ip_of("203.0.113.99");
+            mw_ksctl_set_gateway(&ctl, &bad_gw);
+            MW_CHECK(mw_ksctl_observe(&ctl, &expected, 50, &boot) == MW_OK);
+            MW_CHECK(mw_ksctl_state(&ctl) == MW_KS_BLOCKED_IP_CHANGED);
+            MW_CHECK(mw_ksctl_pin_blocked(&ctl) == 1);
+            MW_CHECK(ctl.startup_wait == 1);
+            memset(&good_gw, 0, sizeof good_gw);
+            good_gw.known = 1;
+            good_gw.gw = ip_of("203.0.113.9");
+            mw_ksctl_set_gateway(&ctl, &good_gw);
+            MW_CHECK(mw_ksctl_observe(&ctl, &expected, 51, &boot) == MW_OK);
+            MW_CHECK(mw_ksctl_state(&ctl) == MW_KS_ARMED_OK);
+            MW_CHECK(ctl.startup_wait == 0);
+        }
+
+        /* A pending resync blocks startup auto-arm until its retry succeeds. */
+        {
+            struct rec_fw rec;
+            mw_fw_backend fwrec;
+            mw_nft_config rcfg = config();
+            mw_ksctl sctl = {0};
+            mw_ks_result sr;
+
+            rcfg.dns_takeover = 0;
+            fwrec.ops = &rec_ops;
+            fwrec.ctx = &rec;
+            memset(&rec, 0, sizeof rec);
+            MW_CHECK(mw_ksctl_init(&sctl, &fwrec, &rcfg, &expected, 0) ==
+                     MW_OK);
+            gw_match_pin(&sctl);
+            MW_CHECK(mw_ksctl_observe(&sctl, &other, 60, &sr) == MW_OK);
+            MW_CHECK(mw_ksctl_state(&sctl) == MW_KS_BLOCKED_IP_CHANGED);
+            MW_CHECK(sctl.startup_wait == 1);
+
+            /* Double failure leaves a pending blocked resync; observing the
+             * expected IP must repair sync without also auto-arming. */
+            rec.fail_applies = 2;
+            MW_CHECK(mw_ksctl_observe(&sctl, &expected, 61, &sr) ==
+                     MW_ERR_IO);
+            MW_CHECK(sctl.resync_pending == 1);
+            MW_CHECK(sctl.resync_target == MW_KS_RESYNC_BLOCKED);
+            MW_CHECK(mw_ksctl_state(&sctl) == MW_KS_BLOCKED_IP_CHANGED);
+            MW_CHECK(sctl.startup_wait == 1);
+            rec.fail_applies = 0;
+            MW_CHECK(mw_ksctl_observe(&sctl, &expected, 62, &sr) == MW_OK);
+            MW_CHECK(!sr.changed);
+            MW_CHECK(sctl.resync_pending == 0);
+            MW_CHECK(mw_ksctl_state(&sctl) == MW_KS_BLOCKED_IP_CHANGED);
+            MW_CHECK(sctl.startup_wait == 1);
+            MW_CHECK(mw_ksctl_observe(&sctl, &expected, 63, &sr) == MW_OK);
+            MW_CHECK(sr.changed && sr.to == MW_KS_ARMED_OK);
+            MW_CHECK(sctl.startup_wait == 0);
+
+            /* A failed transition restores the blocked snapshot including
+             * startup_wait, so the next expected-IP check still arms. */
+            memset(&rec, 0, sizeof rec);
+            memset(&sctl, 0, sizeof sctl);
+            MW_CHECK(mw_ksctl_init(&sctl, &fwrec, &rcfg, &expected, 0) ==
+                     MW_OK);
+            gw_match_pin(&sctl);
+            MW_CHECK(mw_ksctl_observe(&sctl, &other, 70, &sr) == MW_OK);
+            rec.fail_applies = 1;
+            MW_CHECK(mw_ksctl_observe(&sctl, &expected, 71, &sr) ==
+                     MW_ERR_IO);
+            MW_CHECK(sctl.resync_pending == 0);
+            MW_CHECK(mw_ksctl_state(&sctl) == MW_KS_BLOCKED_IP_CHANGED);
+            MW_CHECK(sctl.startup_wait == 1);
+            rec.fail_applies = 0;
+            MW_CHECK(mw_ksctl_observe(&sctl, &expected, 72, &sr) == MW_OK);
+            MW_CHECK(sr.changed && sr.to == MW_KS_ARMED_OK);
+            MW_CHECK(sctl.startup_wait == 0);
+
+            /* Failed init rollback also preserves the old startup_wait. */
+            memset(&rec, 0, sizeof rec);
+            memset(&sctl, 0, sizeof sctl);
+            MW_CHECK(mw_ksctl_init(&sctl, &fwrec, &rcfg, &expected, 0) ==
+                     MW_OK);
+            gw_match_pin(&sctl);
+            MW_CHECK(mw_ksctl_observe(&sctl, &other, 80, &sr) == MW_OK);
+            rec.fail_applies = 1;
+            MW_CHECK(mw_ksctl_init(&sctl, &fwrec, &rcfg, &expected, 0) ==
+                     MW_ERR_IO);
+            MW_CHECK(mw_ksctl_state(&sctl) == MW_KS_BLOCKED_IP_CHANGED);
+            MW_CHECK(sctl.startup_wait == 1);
+            rec.fail_applies = 0;
+            MW_CHECK(mw_ksctl_observe(&sctl, &expected, 81, &sr) == MW_OK);
+            MW_CHECK(sr.changed && sr.to == MW_KS_ARMED_OK);
+            MW_CHECK(sctl.startup_wait == 0);
+        }
+    }
 
     /* With a window, the expected IP returning reinstalls the armed baseline. */
     MW_CHECK(mw_fw_open("mock", &fw2) == MW_OK);

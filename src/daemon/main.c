@@ -9277,8 +9277,8 @@ int main(int argc, char **argv)
         else
             log_line(&d, MW_LOG_INFO,
                      "kill switch on (backend %s, expected %s, pins %zu, lan"
-                     " %s, auto-resume %us; blocked until the first check "
-                     "matches)",
+                     " %s, auto-resume %us; blocked until the expected IP "
+                     "is observed)",
                      d.fw_backend, expected_text, d.nft_cfg.pin_count,
                      d.nft_cfg.allow_lan ? "allowed" : "blocked",
                      d.auto_resume);

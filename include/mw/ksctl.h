@@ -54,6 +54,11 @@ typedef struct mw_ksctl {
      * 0 otherwise, including when cfg.pin_count == 0. Lets the daemon log a
      * reason distinguishable from an ordinary expected-IP mismatch. */
     int pin_blocked;
+    /* 1 until this controller first reaches ARMED_OK after init. Startup
+     * blocks while the network/VPN is still coming up are not runtime IP
+     * changes: observing the expected IP once may arm without auto-resume or
+     * manual resume. Panic still latches against it. Cleared on ARMED_OK. */
+    int startup_wait;
 } mw_ksctl;
 
 /* Installs the blocking ruleset immediately (INIT is fail-closed) and returns

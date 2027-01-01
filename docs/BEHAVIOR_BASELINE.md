@@ -154,7 +154,8 @@ IP changes and a known public IP is available, the
 handler re-observes that IP inside the same transaction (rollback on failure)
 and schedules an immediate check when endpoints exist; without a known IP it
 keeps state awaiting the next check, and a blocked state changing to match the
-known IP still stays blocked unless auto-resume/user resume allows it. The
+known IP still stays blocked unless auto-resume/user resume allows it (before
+the controller's first `ARMED_OK`, startup wait permits that match to arm). The
 controller init storage contract requires zero-initialized fresh storage;
 re-init is transactional, and fresh zeroed init failure explicitly clears the
 attempted backend; if clear fails, retained attempted cfg/expected/fw state
@@ -1213,6 +1214,12 @@ changed in A4):
   refuses with `MW_ERR_BUSY` while that lock is held by a live daemon, and is a
   no-op without a backup; the CLI's `dns-restore --help|-h` prints usage and
   exits 0.
+- **Startup wait (M3.8):** until a controller first reaches `ARMED_OK` after
+  `mw_ksctl_init()`, an expected-IP observation may arm from `blocked-ip-changed`
+  or `blocked-no-connection` without auto-resume or manual resume, provided no
+  resync is pending and the panic latch is clear. The first `ARMED_OK` clears
+  `startup_wait`; later blocked transitions keep the normal auto-resume/user
+  resume rule. Init rollback preserves the snapshot's `startup_wait`.
 - **Armed baseline (BUG-140/141, Fix-V2):** `ARMED_OK` always installs the
   persistent default-deny baseline rendered by `mw_nft_ruleset_armed()`
   (policy `drop`; loopback, daemon mark, DHCPv4/DHCPv6 and link-local ICMPv6

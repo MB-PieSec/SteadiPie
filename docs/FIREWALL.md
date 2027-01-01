@@ -136,10 +136,16 @@ pass it.)
 
 - **Startup is fail-closed.** The blocking ruleset is installed before the first
   check, with the current pins, so a restart while a block was left behind
-  cannot forget them. The first successful check either keeps the block (the
-  address differs) or installs the persistent armed baseline (`armed-ok`). If
-  that check cannot run yet (network down, VPN still connecting), the machine
-  stays offline, as intended.
+  cannot forget them. A check that sees a different address or fails keeps the
+  block (network down, VPN still connecting). Until the controller has reached
+  `armed-ok` once after startup, the first check that observes the expected IP
+  and verifies the pins installs the persistent armed baseline automatically,
+  even with `--auto-resume 0`; waiting for the VPN at boot is not a runtime IP
+  change. A panic latch still blocks that automatic first arm. After the first
+  `armed-ok`, a later mismatch only re-arms through `--auto-resume` or an
+  explicit resume. A wrong expected IP keeps the machine offline until the
+  expected IP appears, you resume, you fix the expected IP in settings, or you
+  disarm.
 - `ARMED_OK` always installs a persistent default-deny armed baseline
   (`mw_nft_ruleset_armed()`), even when no user cgroup rules exist. It is not
   policy-accept and not unfiltered. Output policy is `drop`; first-match order
@@ -255,13 +261,12 @@ network:
   `PR_SET_NO_NEW_PRIVS` at startup; see `docs/PRIVILEGES.md`.
 
 Enabling "Arm at startup" is a deliberate decision: with no VPN integration
-the first check can only succeed if the expected IP is already the real one.
-If it is not, the machine is offline until you run `steadipiectl disarm`. A
-wrong expected IP keeps the machine offline after reboot until you stop the
-service, disarm and fix the configuration. That failure mode is the point of a
-kill switch, but it is sharp; do not turn it on for a machine you cannot get a
-console on. DHCP/NDP bootstrap is always allowed, and while blocked the current
-IPv4 default-route gateway is allowed on UDP/TCP port 53 so a VPN client that
+the machine stays offline until a check actually sees the expected IP (or you
+run `steadipiectl disarm`). A wrong expected IP keeps the machine offline after
+reboot until you stop the service, disarm and fix the configuration. That
+failure mode is the point of a kill switch, but it is sharp; do not turn it on
+for a machine you cannot get a console on. DHCP/NDP bootstrap is always
+allowed, and while blocked the current IPv4 default-route gateway is allowed on UDP/TCP port 53 so a VPN client that
 connects by hostname can resolve its server. Other LAN traffic still needs
 "Allow LAN traffic"; active DNS takeover still drops direct 53/853 first.
 
