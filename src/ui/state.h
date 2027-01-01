@@ -20,6 +20,7 @@
 #include <mw/tz.h>
 
 #define MW_UI_NOTICE_MAX 384
+#define MW_UI_NOTICE_LINGER_SEC 60.0
 
 typedef struct settings_state {
     char endpoints[MW_ENDPOINT_MAX][MW_ENDPOINT_URL_MAX];
@@ -371,6 +372,9 @@ typedef struct dashboard_state {
     const cui_ctx *brand_ui;
     cui_tone notice_tone;
     const char *notice;
+    /* Monotonic deadline for the dashboard action notice (0 = no deadline).
+     * Transient notices fade out after MW_UI_NOTICE_LINGER_SEC. */
+    double notice_until;
     char error_notice[MW_UI_NOTICE_MAX];
 } dashboard_state;
 

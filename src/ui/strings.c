@@ -231,7 +231,6 @@ const ui_strings text = {
     "One encrypted file remembers hostnames and IPs. Site checks start automatically from the private key file; Lock now hides the site list until you unlock it.",
     "Could not read the site history from the daemon.",
     "Site history is locked. Site checks are off: block and require rules are not enforced in the DNS resolver until you unlock it.",
-    "Site history list is locked. Site checks stay on; unlock it to view remembered sites.",
     "No history file yet. Pick a passphrase to create it; it cannot be recovered if you forget it.",
     "Create history",
     "Passphrase",

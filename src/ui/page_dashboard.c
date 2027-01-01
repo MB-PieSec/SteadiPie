@@ -341,26 +341,47 @@ static int dash_control_worker(const char *socket_path, void *arg)
     return send_control(socket_path, dash_panic_request, 38);
 }
 
+static void dash_clear_notice(dashboard_state *dashboard)
+{
+    dashboard->notice = NULL;
+    dashboard->notice_tone = CUI_TONE_NEUTRAL;
+    dashboard->notice_until = 0.0;
+}
+
+static void dash_set_notice(cui_ctx *ui, dashboard_state *dashboard,
+                            const char *notice, cui_tone tone)
+{
+    dashboard->notice = notice;
+    dashboard->notice_tone = notice ? tone : CUI_TONE_NEUTRAL;
+    dashboard->notice_until = (notice && ui)
+        ? (double)cui_time(ui) + MW_UI_NOTICE_LINGER_SEC : 0.0;
+}
+
 static void dash_control_done(cui_ctx *ui, dashboard_state *dashboard,
                               int rc, void *arg, const char *socket_path)
 {
     int kind = *(int *)arg;
 
-    (void)ui;
     (void)socket_path;
     if (kind == DASH_PAUSE) {
-        dashboard->notice = rc > 0 ? NULL
-            : daemon_client_error_into(dashboard->error_notice,
-                                       sizeof dashboard->error_notice,
-                                       text.action_failed);
-        dashboard->notice_tone = rc > 0 ? CUI_TONE_WARNING : CUI_TONE_DANGER;
+        if (rc > 0)
+            dash_clear_notice(dashboard);
+        else
+            dash_set_notice(ui, dashboard,
+                            daemon_client_error_into(dashboard->error_notice,
+                                                     sizeof dashboard->error_notice,
+                                                     text.action_failed),
+                            CUI_TONE_DANGER);
         dashboard->pause_dialog = 0;
     } else if (kind == DASH_RESUME) {
-        dashboard->notice = rc > 0 ? text.resume_notice
-            : daemon_client_error_into(dashboard->error_notice,
-                                       sizeof dashboard->error_notice,
-                                       text.action_failed);
-        dashboard->notice_tone = rc > 0 ? CUI_TONE_INFO : CUI_TONE_DANGER;
+        if (rc > 0)
+            dash_set_notice(ui, dashboard, text.resume_notice, CUI_TONE_INFO);
+        else
+            dash_set_notice(ui, dashboard,
+                            daemon_client_error_into(dashboard->error_notice,
+                                                     sizeof dashboard->error_notice,
+                                                     text.action_failed),
+                            CUI_TONE_DANGER);
         dashboard->resume_dialog = 0;
     } else if (kind == DASH_STOP_SERVICE) {
         dashboard->service_stop_dialog = 0;
@@ -371,23 +392,26 @@ static void dash_control_done(cui_ctx *ui, dashboard_state *dashboard,
             dashboard->link_state = UI_LINK_CONNECTING;
             dashboard->link_backoff_ms = 0;
             dashboard->link_retry_at = 0.0;
-            dashboard->notice = NULL;
+            dash_clear_notice(dashboard);
             if (ui)
                 cui_toast(ui, text.service_stopped_toast,
                           .tone = CUI_TONE_SUCCESS);
         } else {
-            dashboard->notice = text.service_stop_failed;
-            dashboard->notice_tone = CUI_TONE_DANGER;
+            dash_set_notice(ui, dashboard, text.service_stop_failed,
+                            CUI_TONE_DANGER);
             if (ui)
                 cui_toast(ui, text.service_stop_failed,
                           .tone = CUI_TONE_DANGER);
         }
     } else {
-        dashboard->notice = rc > 0 ? NULL
-            : daemon_client_error_into(dashboard->error_notice,
-                                       sizeof dashboard->error_notice,
-                                       text.action_failed);
-        dashboard->notice_tone = CUI_TONE_DANGER;
+        if (rc > 0)
+            dash_clear_notice(dashboard);
+        else
+            dash_set_notice(ui, dashboard,
+                            daemon_client_error_into(dashboard->error_notice,
+                                                     sizeof dashboard->error_notice,
+                                                     text.action_failed),
+                            CUI_TONE_DANGER);
     }
     dashboard->refresh_now = 1;
 }
@@ -396,10 +420,8 @@ static void dash_control_submit(cui_ctx *ui, const char *socket_path,
                                 dashboard_state *dashboard, int kind)
 {
     if (!ui_action_submit(ui, dashboard, socket_path, dash_control_worker,
-                          &kind, sizeof kind, dash_control_done)) {
-        dashboard->notice = text.action_failed;
-        dashboard->notice_tone = CUI_TONE_DANGER;
-    }
+                          &kind, sizeof kind, dash_control_done))
+        dash_set_notice(ui, dashboard, text.action_failed, CUI_TONE_DANGER);
 }
 
 static int service_start_worker(const char *socket_path, void *arg)
@@ -417,7 +439,7 @@ static void service_start_done(cui_ctx *ui, dashboard_state *dashboard,
     if (rc > 0) {
         dashboard->service_start_failed = 0;
         dashboard->service_stopping = 0;
-        dashboard->notice = NULL;
+        dash_clear_notice(dashboard);
         dashboard->link_backoff_ms = 0;
         dashboard->link_retry_at = 0.0;
         dashboard->refresh_now = 1;
@@ -426,8 +448,8 @@ static void service_start_done(cui_ctx *ui, dashboard_state *dashboard,
                       .tone = CUI_TONE_SUCCESS);
     } else {
         dashboard->service_start_failed = 1;
-        dashboard->notice = text.service_start_failed;
-        dashboard->notice_tone = CUI_TONE_DANGER;
+        dash_set_notice(ui, dashboard, text.service_start_failed,
+                        CUI_TONE_DANGER);
         if (ui)
             cui_toast(ui, text.service_start_failed, .tone = CUI_TONE_DANGER);
     }
@@ -437,12 +459,12 @@ static void service_start_submit(cui_ctx *ui, const char *socket_path,
                                  dashboard_state *dashboard)
 {
     dashboard->service_start_failed = 0;
-    dashboard->notice = NULL;
+    dash_clear_notice(dashboard);
     if (!ui_action_submit(ui, dashboard, socket_path, service_start_worker,
                           NULL, 0, service_start_done)) {
         dashboard->service_start_failed = 1;
-        dashboard->notice = text.service_start_failed;
-        dashboard->notice_tone = CUI_TONE_DANGER;
+        dash_set_notice(ui, dashboard, text.service_start_failed,
+                        CUI_TONE_DANGER);
         if (ui)
             cui_toast(ui, text.service_start_failed, .tone = CUI_TONE_DANGER);
     }
@@ -757,7 +779,8 @@ static void alert_add(dash_alert *out, int *count, int max,
 }
 
 /* Collects the dashboard alerts in severity order: panic first, then the
- * last action notice, stale data, locked history and a flagged reputation. */
+ * last action notice, stale data, a locked history with checks off, and a
+ * flagged reputation. */
 static int dash_collect_alerts(const dashboard_state *dashboard,
                                dash_alert *out, int max, double now)
 {
@@ -772,7 +795,9 @@ static int dash_collect_alerts(const dashboard_state *dashboard,
         mw_json_uint(&dashboard->status, MW_IPC_F_PANIC, &panic) && panic)
         alert_add(out, &count, max, text.panic_alert,
                   text.panic_description, CUI_TONE_DANGER);
-    if (dashboard->notice && dashboard->notice[0])
+    if (dashboard->notice && dashboard->notice[0] &&
+        !(dashboard->notice_until > 0.0 &&
+          now >= dashboard->notice_until))
         alert_add(out, &count, max, dashboard->notice, NULL,
                   dashboard->notice_tone);
     if (ui_link_state_of(dashboard) == UI_LINK_CONNECTED &&
@@ -780,12 +805,9 @@ static int dash_collect_alerts(const dashboard_state *dashboard,
         alert_add(out, &count, max, text.status_stale_banner, NULL,
                   CUI_TONE_WARNING);
     if (dashboard->connected && dashboard->history.ok &&
-        dashboard->history.locked)
-        alert_add(out, &count, max,
-                  dashboard->history.checks_on
-                      ? text.history_locked_banner_checks_on
-                      : text.history_locked_banner,
-                  NULL, CUI_TONE_WARNING);
+        dashboard->history.locked && !dashboard->history.checks_on)
+        alert_add(out, &count, max, text.history_locked_banner, NULL,
+                  CUI_TONE_WARNING);
     rep = mw_json_str(&dashboard->status, MW_IPC_F_REPUTATION);
     if (dashboard->connected && rep && strcmp(rep, "flagged") == 0) {
         detail = mw_json_str(&dashboard->status,

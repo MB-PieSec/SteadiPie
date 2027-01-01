@@ -602,8 +602,15 @@ int main(void)
                      &(fake_opts){ .pid_value = 3334,
                                    .ks = "paused-by-user",
                                    .events = "notice" }, NULL));
+    d.notice_until = 15.0 + MW_UI_NOTICE_LINGER_SEC;
     dashboard_refresh(fake.path, &d, 15.0);
     CHECK(d.notice != NULL && d.notice_tone == CUI_TONE_INFO);
+    dashboard_refresh(fake.path, &d,
+                      15.0 + MW_UI_NOTICE_LINGER_SEC - 0.1);
+    CHECK(d.notice != NULL && d.notice_tone == CUI_TONE_INFO);
+    dashboard_refresh(fake.path, &d, 15.0 + MW_UI_NOTICE_LINGER_SEC);
+    CHECK(d.notice == NULL && d.notice_tone == CUI_TONE_NEUTRAL &&
+          d.notice_until == 0.0);
     stop_fake(&fake);
 
     /* Version mismatch is distinct from unreachable and recovers after the

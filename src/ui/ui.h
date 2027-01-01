@@ -213,7 +213,6 @@ typedef struct ui_strings {
     const char *history_description;
     const char *history_unavailable;
     const char *history_locked_banner;
-    const char *history_locked_banner_checks_on;
     const char *history_create_hint;
     const char *history_create;
     const char *history_passphrase;

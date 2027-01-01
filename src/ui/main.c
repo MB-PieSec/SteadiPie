@@ -268,6 +268,11 @@ int main(int argc, char **argv)
             quitting = 1;
             break;
         }
+        /* A recreated CUI context resets cui_time(); do not carry a notice
+         * whose 60-second deadline was measured with the previous clock. */
+        dashboard.notice = NULL;
+        dashboard.notice_tone = CUI_TONE_NEUTRAL;
+        dashboard.notice_until = 0.0;
         if (!demo)
             ui_action_set_async(1);
         applied_theme = -1;

@@ -394,7 +394,8 @@ int main(void)
     }
 
     /* Alert collection order: panic first, then notice, stale, locked history
-     * and flagged reputation; max caps the list. */
+     * with checks off, and flagged reputation; max caps the list. A list-only
+     * lock (checks on) is expected and raises no dashboard warning. */
     {
         dashboard_state ad;
         dash_alert alerts[6];
@@ -410,6 +411,7 @@ int main(void)
         ad.status_checked = 1;
         ad.notice = "Notice";
         ad.notice_tone = CUI_TONE_INFO;
+        ad.notice_until = 160.0;
         ad.have_updated = 1;
         ad.last_updated = 50.0;
         ad.history.ok = 1;
@@ -425,9 +427,21 @@ int main(void)
         CHECK(strcmp(alerts[4].description, "service said so") == 0);
         ad.history.checks_on = 1;
         n = dash_collect_alerts(&ad, alerts, 6, 100.0);
-        CHECK(n == 5);
-        CHECK(strcmp(alerts[3].title,
-                     text.history_locked_banner_checks_on) == 0);
+        CHECK(n == 4);
+        CHECK(strcmp(alerts[0].title, text.panic_alert) == 0);
+        CHECK(strcmp(alerts[1].title, "Notice") == 0);
+        CHECK(strcmp(alerts[2].title, text.status_stale_banner) == 0);
+        CHECK(strcmp(alerts[3].title, text.reputation_flagged) == 0);
+        /* The action notice disappears at its 60-second deadline. */
+        n = dash_collect_alerts(&ad, alerts, 6, 159.9);
+        CHECK(n == 4);
+        CHECK(strcmp(alerts[1].title, "Notice") == 0);
+        n = dash_collect_alerts(&ad, alerts, 6, 160.0);
+        CHECK(n == 3);
+        CHECK(strcmp(alerts[0].title, text.panic_alert) == 0);
+        CHECK(strcmp(alerts[1].title, text.status_stale_banner) == 0);
+        CHECK(strcmp(alerts[2].title, text.reputation_flagged) == 0);
+        ad.notice_until = 160.0;
         n = dash_collect_alerts(&ad, alerts, 2, 100.0);
         CHECK(n == 2);
         CHECK(strcmp(alerts[0].title, text.panic_alert) == 0);
@@ -479,6 +493,16 @@ int main(void)
                     CHECK(inact.refresh_now == 1);
                 }
             }
+            /* Action notices receive a 60-second deadline; clearing resets it. */
+            dash_set_notice(ui, &inact, text.resume_notice, CUI_TONE_INFO);
+            CHECK(inact.notice == text.resume_notice);
+            CHECK(inact.notice_tone == CUI_TONE_INFO);
+            CHECK(inact.notice_until ==
+                  (double)cui_time(ui) + MW_UI_NOTICE_LINGER_SEC);
+            dash_clear_notice(&inact);
+            CHECK(inact.notice == NULL &&
+                  inact.notice_tone == CUI_TONE_NEUTRAL &&
+                  inact.notice_until == 0.0);
         }
         if (ui)
             cui_destroy(ui);

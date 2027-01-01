@@ -94,6 +94,7 @@ static void clear_remote_data(dashboard_state *d, int offline_checked)
     d->service_stop_dialog = false;
     d->notice = NULL;
     d->notice_tone = CUI_TONE_NEUTRAL;
+    d->notice_until = 0.0;
 }
 
 static ui_link_state last_error_state(void)
@@ -164,6 +165,11 @@ void dashboard_refresh(const char *socket_path, dashboard_state *d, double now)
 
     if (!socket_path || !d || !ui_link_is_due(d, now))
         return;
+    if (d->notice && d->notice_until > 0.0 && now >= d->notice_until) {
+        d->notice = NULL;
+        d->notice_tone = CUI_TONE_NEUTRAL;
+        d->notice_until = 0.0;
+    }
     old_connected = d->connected;
     old_ks_text = mw_json_str(&d->status, MW_IPC_F_KILLSWITCH);
     if (old_ks_text)
@@ -430,6 +436,7 @@ void dashboard_refresh(const char *socket_path, dashboard_state *d, double now)
             (new_ks && strcmp(old_ks, new_ks) != 0)) {
             d->notice = NULL;
             d->notice_tone = CUI_TONE_NEUTRAL;
+            d->notice_until = 0.0;
         }
     }
 out:
