@@ -3,6 +3,29 @@
 All notable changes to SteadiPie are recorded here. Versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.4.8] - 2027-01-01
+
+### Fixed
+
+- Fresh-boot kill switch no longer stays blocked after the VPN brings up the
+  expected IP: before the first `armed-ok` after startup, a matching
+  expected-IP check arms automatically even with auto-resume set to 0. Post-arm
+  IP changes still require Resume or the configured auto-resume window, and
+  panic/pending-resync/empty-expected guards remain fail-closed.
+- Dashboard action notices such as "Resume request accepted." now auto-dismiss
+  after 60 seconds; reopening the window from the tray clears any old deadline.
+- Dashboard no longer shows the expected site-history list-lock warning while
+  site checks stay on. The legacy warning for a locked store with checks off
+  remains.
+
+### Changed
+
+- Leak self-test drill now exercises a real post-arm mismatch and explicit
+  resume path.
+- Version bumped from 0.4.7 to 0.4.8.
+- Linux and Windows preview packages rebuilt for 0.4.8; Windows remains
+  unsigned and pending real elevated VM acceptance.
+
 ## [0.4.7] - 2026-12-30
 
 ### Fixed

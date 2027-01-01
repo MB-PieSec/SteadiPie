@@ -896,8 +896,8 @@ Related: [firewall and kill switch](FIREWALL.md) · [DNS](DNS.md) ·
   `.github/workflows/release-windows.yml` builds the Release ZIP, runs package
   checks and verifies the `.sha256` sidecar, but only uploads a workflow
   artifact: it never creates a GitHub Release and holds no secrets.
-  `packaging/windows/release.sha256` tracks the local 0.4.7 Windows ZIP hash
-  for the landing page dev-preview row; the 0.4.7 GitHub Release publishes the
+  `packaging/windows/release.sha256` tracks the local 0.4.8 Windows ZIP hash
+  for the landing page dev-preview row; the 0.4.8 GitHub Release publishes the
   unsigned ZIP and setup `.exe` wrapper plus the Linux packages and SHA-256
   sidecars/`SHA256SUMS`, and the site links to them and to the install/VM
   docs. What this does not cover: the Windows artifacts are unsigned, and
