@@ -8,7 +8,7 @@
 #include "../src/ui/daemon_client.c"
 /* Capture every cui_text line page_settings draws so the D4 override notes
  * can be asserted by exact text and tab placement. */
-static char captured_text[128][320];
+static char captured_text[128][1024];
 static int captured_text_count;
 static void capture_text(const char *line)
 {
